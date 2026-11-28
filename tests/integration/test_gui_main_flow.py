@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from PySide6.QtWidgets import QFileDialog
 
+from git_visualizer.application.errors import NotAGitRepositoryError
 from git_visualizer.application.services.branch_service import BranchService
 from git_visualizer.application.services.changes_service import ChangesService
 from git_visualizer.application.services.commit_service import CommitService
@@ -28,6 +29,7 @@ from git_visualizer.infrastructure.git.git_runner import GitRunner
 from git_visualizer.presentation.controllers.repository_controller import (
     RepositoryController,
 )
+from git_visualizer.presentation.error_texts import user_message
 from git_visualizer.presentation.windows.main_window import MainWindow
 
 
@@ -785,6 +787,123 @@ def test_gui_conflicted_file_flow(
             lambda: any(change.is_conflicted for change in panel.changes),
         )
         assert git(path, "rev-parse", "HEAD").strip() == head_before
+    finally:
+        window.close()
+
+
+def test_gui_nested_folder_opens_repository_root(
+    qt_app,
+    make_repo,
+    monkeypatch,
+    app_settings,
+) -> None:
+    """Выбор вложенной папки открывает корень репозитория (FR-REPO-03)."""
+    root = make_repo("nested-gui", commits=2)
+    nested = root / "src" / "package" / "deep"
+    nested.mkdir(parents=True)
+
+    monkeypatch.setattr(
+        QFileDialog, "getExistingDirectory", lambda *args, **kwargs: str(nested)
+    )
+    controller = build_controller()
+    window = MainWindow(controller, app_settings)
+
+    try:
+        window.start_screen.open_button.click()
+        wait_until(
+            qt_app,
+            lambda: window.workspace_page.workspace_data is not None
+            and window.workspace_page.graph_view.commit_count == 2,
+        )
+
+        data = window.workspace_page.workspace_data
+        assert data is not None
+        assert data.repository.path.samefile(root)
+        assert data.repository.name == "nested-gui"
+        assert window.windowTitle() == "Git Visualizer — nested-gui"
+        assert (
+            window.workspace_page.top_bar.repository_name_label.text()
+            == "nested-gui"
+        )
+        assert window.stack.currentWidget() is window.workspace_page
+    finally:
+        window.close()
+
+
+def test_gui_repository_without_remote_disables_network_actions(
+    qt_app,
+    make_repo,
+    monkeypatch,
+    app_settings,
+) -> None:
+    """Репозиторий без remote открывается, сетевые действия недоступны."""
+    path = make_repo("gui-no-remote", commits=1)
+    monkeypatch.setattr(
+        QFileDialog, "getExistingDirectory", lambda *args, **kwargs: str(path)
+    )
+    controller = build_controller()
+    window = MainWindow(controller, app_settings)
+
+    try:
+        window.start_screen.open_button.click()
+        wait_until(
+            qt_app,
+            lambda: window.workspace_page.workspace_data is not None,
+        )
+
+        data = window.workspace_page.workspace_data
+        assert data is not None
+        assert data.remotes == ()
+        bar = window.workspace_page.top_bar
+        wait_until(qt_app, lambda: not bar.is_busy and bar.remote_names == ())
+        assert bar.remote_names == ()
+        assert not bar.remote_combo.isEnabled()
+        assert not bar.fetch_button.isEnabled()
+        assert not bar.pull_button.isEnabled()
+        assert not bar.push_button.isEnabled()
+        assert "ни один remote" in bar.fetch_button.toolTip()
+        assert "ни один remote" in bar.pull_button.toolTip()
+        assert "ни один remote" in bar.push_button.toolTip()
+        assert controller.repository is not None
+        assert window.stack.currentWidget() is window.workspace_page
+    finally:
+        window.close()
+
+
+def test_gui_invalid_folder_keeps_start_screen_and_shows_error(
+    qt_app,
+    tmp_path,
+    monkeypatch,
+    app_settings,
+) -> None:
+    """Обычная папка без Git: понятная ошибка, приложение остаётся на старте."""
+    plain = tmp_path / "not-a-repository"
+    plain.mkdir()
+
+    monkeypatch.setattr(
+        QFileDialog, "getExistingDirectory", lambda *args, **kwargs: str(plain)
+    )
+    controller = build_controller()
+    window = MainWindow(controller, app_settings)
+    shown: list[tuple[str, BaseException]] = []
+    monkeypatch.setattr(
+        window,
+        "_show_error",
+        lambda title, error, **kwargs: shown.append((title, error)),
+    )
+
+    try:
+        window.start_screen.open_button.click()
+        wait_until(qt_app, lambda: bool(shown))
+
+        title, error = shown[0]
+        assert title == "Не удалось открыть репозиторий"
+        assert isinstance(error, NotAGitRepositoryError)
+        assert "нет Git-репозитория" in user_message(error)
+        assert window.stack.currentWidget() is window.start_screen
+        assert controller.repository is None
+        assert window.workspace_page.workspace_data is None
+        assert window.start_screen.open_button.isEnabled()
     finally:
         window.close()
 

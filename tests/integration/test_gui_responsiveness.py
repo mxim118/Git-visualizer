@@ -44,6 +44,7 @@ HEARTBEAT_INTERVAL_MS = 20
 # Запас на медленную CI-машину: проверяем именно многократное зависание,
 # а не точное время загрузки. Секунда без обработки событий уже заметна.
 MAX_SLOW_LOG_GAP_SECONDS = 1.0
+MAX_SLOW_REMOTE_GAP_SECONDS = 1.0
 MAX_EVENT_LOOP_GAP_SECONDS = 2.0
 
 
@@ -267,6 +268,78 @@ def test_gui_loads_large_history_without_long_event_loop_stalls(
         assert heartbeat.max_gap < MAX_EVENT_LOOP_GAP_SECONDS, (
             f"event loop стоял {heartbeat.max_gap:.3f} с при загрузке "
             f"{LARGE_HISTORY_COMMITS} коммитов; всего {elapsed:.2f} с"
+        )
+    finally:
+        heartbeat.stop()
+        window.close()
+
+
+def test_gui_stays_responsive_while_fetch_is_slow(
+    qt_app,
+    make_repo,
+    git,
+    monkeypatch,
+    app_settings,
+) -> None:
+    """Медленный Fetch выполняется в фоне и не останавливает event loop.
+
+    Сам сетевой ``git fetch`` подменён медленным успешным ответом: в песочнице
+    DSH локальный remote transport падает на ``sh.exe`` (signal pipe), а этот
+    тест проверяет именно фоновое выполнение операции и отзывчивость GUI.
+    Реальный Fetch/Pull/Push проверяется отдельно на живом remote (P1).
+    """
+    path = make_repo("slow-fetch", commits=1)
+    git(path, "remote", "add", "origin", "https://example.invalid/repo.git")
+
+    real_run = subprocess.run
+
+    def slow_run(command, **kwargs):
+        # Замедляем только сетевую команду; открытие, версия и reload — быстрые.
+        if list(command)[1:2] == ["fetch"]:
+            time.sleep(1.5)
+            return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
+        return real_run(command, **kwargs)
+
+    controller = build_controller(GitRunner(process_runner=slow_run))
+    window = MainWindow(controller, app_settings)
+    shown: list[tuple[str, BaseException]] = []
+    monkeypatch.setattr(
+        window,
+        "_show_error",
+        lambda title, error, **kwargs: shown.append((title, error)),
+    )
+    heartbeat = EventLoopHeartbeat()
+
+    try:
+        open_repository(qt_app, window, path, monkeypatch, timeout=20.0)
+        wait_until(
+            qt_app,
+            lambda: window.workspace_page.top_bar.fetch_button.isEnabled(),
+            timeout=10.0,
+        )
+
+        heartbeat.start()
+        started_at = time.perf_counter()
+        window.workspace_page.top_bar.fetch_button.click()
+        wait_until(
+            qt_app,
+            lambda: "Fetch «origin»: выполнено."
+            in window.workspace_page.top_bar.remote_status_label.text(),
+            timeout=20.0,
+        )
+        elapsed = time.perf_counter() - started_at
+        heartbeat.stop()
+
+        assert shown == []
+        # Задержка действительно сработала, иначе тест не проверил бы медленный Fetch.
+        assert elapsed >= 1.4
+        assert heartbeat.tick_count >= 20, (
+            f"GUI почти не обрабатывал события за {elapsed:.2f} с: "
+            f"{heartbeat.tick_count} тиков"
+        )
+        assert heartbeat.max_gap < MAX_SLOW_REMOTE_GAP_SECONDS, (
+            f"event loop стоял {heartbeat.max_gap:.3f} с при медленном Fetch; "
+            f"всего {elapsed:.2f} с"
         )
     finally:
         heartbeat.stop()
