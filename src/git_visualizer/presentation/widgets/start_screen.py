@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from git_visualizer import __version__
 from git_visualizer.application.services.git_environment_service import GitEnvironment
 from git_visualizer.presentation.error_texts import GIT_INSTALL_URL
 
@@ -107,6 +108,12 @@ class StartScreen(QWidget):
         )
         self.git_status_label.setStyleSheet(f"color: {_NEUTRAL_COLOR};")
 
+        self.version_label = QLabel(f"Версия {__version__}", card)
+        self.version_label.setObjectName("start_screen_version")
+        self.version_label.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        self.version_label.setToolTip("Версия приложения Git Visualizer")
+        self.version_label.setStyleSheet("color: #64748b; font-size: 12px;")
+
         buttons = QHBoxLayout()
         buttons.setSpacing(8)
         buttons.addStretch(1)
@@ -126,6 +133,7 @@ class StartScreen(QWidget):
         card_layout.addWidget(hint)
         card_layout.addWidget(self.recent_section)
         card_layout.addWidget(self.git_status_label)
+        card_layout.addWidget(self.version_label)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(24, 24, 24, 24)

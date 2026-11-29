@@ -1,6 +1,10 @@
 import importlib
+import tomllib
+from pathlib import Path
 
 import pytest
+
+from git_visualizer import __version__
 
 PACKAGES = [
     "git_visualizer",
@@ -22,3 +26,12 @@ PACKAGES = [
 @pytest.mark.parametrize("package", PACKAGES)
 def test_package_is_importable(package: str) -> None:
     importlib.import_module(package)
+
+
+def test_application_version_matches_pyproject() -> None:
+    """Версия для UI и версия пакета не должны расходиться."""
+    pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
+    with pyproject.open("rb") as file:
+        project = tomllib.load(file)["project"]
+
+    assert project["version"] == __version__

@@ -10,6 +10,7 @@ from pathlib import Path
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 
+from git_visualizer import __version__
 from git_visualizer.application.ports import GitRepositoryFactory
 from git_visualizer.application.services.branch_service import BranchService
 from git_visualizer.application.services.changes_service import ChangesService
@@ -63,6 +64,7 @@ def main() -> int:
     # Организация и приложение задают платформенное место хранения QSettings.
     app.setOrganizationName("GitVisualizer")
     app.setApplicationName("GitVisualizer")
+    app.setApplicationVersion(__version__)
 
     window = MainWindow(build_repository_controller(), AppSettings.from_default())
     window.show()

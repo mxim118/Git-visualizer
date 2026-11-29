@@ -14,6 +14,7 @@ from PySide6.QtCore import QSettings, QSize, QTimer
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import QFileDialog, QFrame, QLabel
 
+from git_visualizer import __version__
 from git_visualizer.application.errors import NotAGitRepositoryError
 from git_visualizer.application.services.git_environment_service import GitEnvironment
 from git_visualizer.application.services.graph_service import GraphService
@@ -567,6 +568,18 @@ def test_main_window_starts_on_start_screen(qt_app) -> None:
         assert window.stack.currentWidget() is window.start_screen
         assert window.start_screen.open_button.text() == "Открыть репозиторий"
         assert window.start_screen.open_button.isEnabled()
+
+
+def test_start_screen_shows_application_version(qt_app) -> None:
+    controller, _ = build_controller(
+        repository=make_repository(Path("repo"), head_commit=None)
+    )
+
+    with opened_window(controller) as window:
+        label = window.start_screen.version_label
+        assert label.objectName() == "start_screen_version"
+        assert label.text() == f"Версия {__version__}"
+        assert label.isVisibleTo(window.start_screen)
 
 
 def test_start_screen_texts_fit_and_do_not_overlap(qt_app) -> None:
