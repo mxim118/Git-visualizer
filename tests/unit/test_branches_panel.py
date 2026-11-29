@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QDialog
 
 from git_visualizer.domain.models import Branch, Commit, Remote
 from git_visualizer.presentation.widgets.branches_panel import BranchesPanel
@@ -56,6 +57,31 @@ def find_branch_item(panel: BranchesPanel, name: str):
             if isinstance(branch, Branch) and branch.name == name:
                 return child
     return None
+
+
+def install_dialog(
+    panel: BranchesPanel,
+    *,
+    name: str = "feature/new",
+    start_point_hash: object = None,
+    result: QDialog.DialogCode = QDialog.DialogCode.Accepted,
+) -> list[Commit | None]:
+    """Подменяет модальное окно и возвращает список переданных ему коммитов."""
+    commits: list[Commit | None] = []
+
+    class FakeDialog:
+        branch_name = name
+        start_point = start_point_hash
+
+        def exec(self) -> QDialog.DialogCode:
+            return result
+
+    def make_dialog() -> FakeDialog:
+        commits.append(panel._selected_commit)
+        return FakeDialog()
+
+    panel._create_branch_dialog = make_dialog  # type: ignore[method-assign]
+    return commits
 
 
 def test_panel_shows_local_and_remote_branches_and_highlights_current(qt_app) -> None:
@@ -130,58 +156,93 @@ def test_double_click_local_branch_emits_switch(qt_app) -> None:
         panel.close()
 
 
-def test_create_branch_from_head_emits_name_without_start_point(qt_app) -> None:
+def test_create_button_opens_dialog_and_emits_accepted_values(qt_app) -> None:
     panel = make_panel()
     requested: list[tuple[str, object]] = []
     panel.create_branch_requested.connect(
         lambda name, start_point: requested.append((name, start_point))
     )
+    commits = install_dialog(panel)
     try:
-        panel.branch_name_edit.setText("feature/new")
         assert panel.create_button.isEnabled()
+        assert "окно создания" in panel.create_button.toolTip()
 
         panel.create_button.click()
 
+        assert commits == [None]
         assert requested == [("feature/new", None)]
-        # Поле не очищается виджетом: это делает MainWindow только после успеха.
-        assert panel.branch_name == "feature/new"
     finally:
         panel.close()
 
 
-def test_create_branch_from_selected_commit_emits_its_hash(qt_app) -> None:
+def test_create_dialog_gets_selected_commit_and_its_start_point(qt_app) -> None:
     panel = make_panel()
     commit = make_commit()
     requested: list[tuple[str, object]] = []
     panel.create_branch_requested.connect(
         lambda name, start_point: requested.append((name, start_point))
     )
+    commits = install_dialog(
+        panel, name="from-selected", start_point_hash=commit.hash
+    )
     try:
         panel.set_selected_commit(commit)
-        assert panel.from_commit_checkbox.isEnabled()
-        assert commit.short_hash in panel.from_commit_checkbox.text()
+        assert panel.create_button.isEnabled()
+        assert commit.short_hash in panel.create_button.toolTip()
 
-        panel.branch_name_edit.setText("from-selected")
-        panel.from_commit_checkbox.setChecked(True)
         panel.create_button.click()
 
+        assert commits == [commit]
         assert requested == [("from-selected", commit.hash)]
     finally:
         panel.close()
 
 
-def test_create_requires_a_name_and_clears_after_success(qt_app) -> None:
+def test_cancelled_create_dialog_emits_nothing(qt_app) -> None:
+    panel = make_panel()
+    requested: list[tuple[str, object]] = []
+    panel.create_branch_requested.connect(
+        lambda name, start_point: requested.append((name, start_point))
+    )
+    install_dialog(panel, result=QDialog.DialogCode.Rejected)
+    try:
+        panel.create_button.click()
+
+        assert requested == []
+    finally:
+        panel.close()
+
+
+def test_disabled_create_button_does_not_open_dialog(qt_app) -> None:
+    panel = make_panel()
+    install_dialog(panel)
+    opened: list[bool] = []
+    original = panel._create_branch_dialog
+
+    def track() -> object:
+        opened.append(True)
+        return original()
+
+    panel._create_branch_dialog = track  # type: ignore[method-assign]
+    try:
+        panel.set_busy(True)
+        assert not panel.create_button.isEnabled()
+        panel.create_button.click()
+
+        assert opened == []
+    finally:
+        panel.close()
+
+
+def test_delete_and_rename_are_disabled_placeholders(qt_app) -> None:
     panel = make_panel()
     try:
-        assert not panel.create_button.isEnabled()
-        panel.branch_name_edit.setText("   ")
-        assert not panel.create_button.isEnabled()
-
-        panel.branch_name_edit.setText("feature")
-        assert panel.create_button.isEnabled()
-        panel.clear_branch_name()
-        assert panel.branch_name == ""
-        assert not panel.create_button.isEnabled()
+        assert not panel.delete_button.isEnabled()
+        assert not panel.rename_button.isEnabled()
+        assert panel.delete_button.text() == "Удалить"
+        assert panel.rename_button.text() == "Переименовать"
+        assert "не реализована" in panel.delete_button.toolTip()
+        assert "не реализована" in panel.rename_button.toolTip()
     finally:
         panel.close()
 
@@ -194,13 +255,12 @@ def test_busy_panel_blocks_actions_but_keeps_the_list(qt_app) -> None:
 
         assert not panel.create_button.isEnabled()
         assert not panel.switch_button.isEnabled()
-        assert not panel.branch_name_edit.isEnabled()
         assert panel.tree.topLevelItem(0).childCount() == 2
 
         panel.set_busy(False)
 
         assert panel.switch_button.isEnabled()
-        assert panel.branch_name_edit.isEnabled()
+        assert panel.create_button.isEnabled()
     finally:
         panel.close()
 
@@ -209,14 +269,13 @@ def test_clear_resets_list_and_actions(qt_app) -> None:
     panel = make_panel()
     try:
         panel.set_selected_commit(make_commit())
-        panel.branch_name_edit.setText("feature")
         panel.clear()
 
         assert panel.tree.topLevelItemCount() == 0
-        assert panel.branch_name == ""
         assert panel.selected_branch is None
         assert not panel.create_button.isEnabled()
         assert not panel.switch_button.isEnabled()
-        assert not panel.from_commit_checkbox.isEnabled()
+        assert not panel.delete_button.isEnabled()
+        assert not panel.rename_button.isEnabled()
     finally:
         panel.close()

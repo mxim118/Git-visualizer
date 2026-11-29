@@ -1,0 +1,144 @@
+"""Диалог создания локальной ветки.
+
+Виджет не запускает Git: он только собирает имя ветки и начальную точку.
+``None`` в качестве начальной точки означает текущий ``HEAD``; выбранный в
+графе коммит можно указать явно. Значения передаются в MainWindow/Application,
+где имя проверяется, а ветку создаёт ``git switch -c``.
+"""
+
+from __future__ import annotations
+
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QDialog,
+    QDialogButtonBox,
+    QLabel,
+    QLineEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
+from git_visualizer.domain.models import Commit
+
+_INFO_COLOR = "#64748b"
+
+
+class CreateBranchDialog(QDialog):
+    """Поля «Имя новой ветки» и выбор коммита, от которого её создать."""
+
+    def __init__(
+        self,
+        *,
+        commit: Commit | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._commit = commit
+        self.setObjectName("create_branch_dialog")
+        self.setWindowTitle("Новая ветка")
+        self.setModal(True)
+        self.setMinimumWidth(480)
+
+        title = QLabel("Новая ветка", self)
+        title.setObjectName("create_branch_title")
+        title.setStyleSheet("font-size: 16px; font-weight: 600;")
+
+        self.name_edit = QLineEdit(self)
+        self.name_edit.setObjectName("create_branch_name_edit")
+        self.name_edit.setPlaceholderText("Например, feature/new")
+        self.name_edit.setAccessibleName("Имя новой ветки")
+        self.name_edit.setMaxLength(255)
+
+        self.from_commit_checkbox = QCheckBox(
+            "Создать от выбранного коммита", self
+        )
+        self.from_commit_checkbox.setObjectName("create_branch_from_commit")
+        if commit is not None:
+            self.from_commit_checkbox.setText(
+                f"Создать от коммита {commit.short_hash}"
+            )
+            self.from_commit_checkbox.setToolTip(
+                f"{commit.hash}\n{commit.subject}"
+            )
+        else:
+            self.from_commit_checkbox.setEnabled(False)
+            self.from_commit_checkbox.setToolTip(
+                "Сначала выберите коммит в графе истории."
+            )
+
+        self.hint_label = QLabel(self)
+        self.hint_label.setObjectName("create_branch_hint")
+        self.hint_label.setWordWrap(True)
+        self.hint_label.setStyleSheet(f"color: {_INFO_COLOR};")
+
+        self.buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save
+            | QDialogButtonBox.StandardButton.Cancel,
+            self,
+        )
+        self.buttons.setObjectName("create_branch_buttons")
+        self.create_button = self.buttons.button(
+            QDialogButtonBox.StandardButton.Save
+        )
+        self.create_button.setText("Создать")
+        self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(
+            "Отмена"
+        )
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 20, 20, 20)
+        layout.setSpacing(12)
+        layout.addWidget(title)
+        layout.addWidget(self.name_edit)
+        layout.addWidget(self.from_commit_checkbox)
+        layout.addWidget(self.hint_label)
+        layout.addWidget(self.buttons)
+
+        self.name_edit.textChanged.connect(self._update_actions)
+        self.from_commit_checkbox.toggled.connect(self._update_hint)
+        # Enter в поле имени создаёт ветку, если имя введено.
+        self.name_edit.returnPressed.connect(self._accept_if_valid)
+        self._update_actions()
+        self._update_hint()
+        self.name_edit.setFocus()
+
+    @property
+    def branch_name(self) -> str:
+        return self.name_edit.text().strip()
+
+    @property
+    def start_point(self) -> str | None:
+        """Hash коммита, если выбрано создание от него, иначе текущий ``HEAD``."""
+        if self._commit is None or not self.from_commit_checkbox.isChecked():
+            return None
+        return self._commit.hash
+
+    def _update_actions(self) -> None:
+        self.create_button.setEnabled(bool(self.branch_name))
+
+    def _update_hint(self, *_args: object) -> None:
+        safety = (
+            "Незакоммиченные изменения не удаляются: при конфликте Git "
+            "откажет в создании ветки."
+        )
+        if self._commit is None:
+            self.hint_label.setText(
+                "Ветка создаётся от текущего HEAD и сразу становится текущей. "
+                f"{safety}"
+            )
+        elif self.from_commit_checkbox.isChecked():
+            self.hint_label.setText(
+                f"Ветка будет создана от коммита {self._commit.short_hash} "
+                f"и сразу станет текущей. {safety}"
+            )
+        else:
+            self.hint_label.setText(
+                "Ветка создаётся от текущего HEAD. Отметьте пункт выше, чтобы "
+                f"создать её от коммита {self._commit.short_hash}. {safety}"
+            )
+
+    def _accept_if_valid(self) -> None:
+        if self.create_button.isEnabled():
+            self.accept()

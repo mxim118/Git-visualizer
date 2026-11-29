@@ -7,6 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QFileDialog
 
 from git_visualizer.application.services.branch_service import BranchService
@@ -25,6 +26,9 @@ from git_visualizer.infrastructure.git.git_repository import GitRepository
 from git_visualizer.infrastructure.git.git_runner import GitRunner
 from git_visualizer.presentation.controllers.repository_controller import (
     RepositoryController,
+)
+from git_visualizer.presentation.dialogs.create_branch_dialog import (
+    CreateBranchDialog,
 )
 from git_visualizer.presentation.windows.main_window import MainWindow
 
@@ -308,9 +312,20 @@ def test_gui_creates_and_switches_branch_and_refreshes_graph_refs_changes(
     path = make_repo("gui-branches", commits=2)
     window = open_window(qt_app, path, monkeypatch, app_settings)
     panel = window.workspace_page.branches_panel
+    seen: list[object] = []
     try:
-        panel.branch_name_edit.setText("feature/gui")
+        def fill_dialog() -> None:
+            dialog = window.findChild(CreateBranchDialog) or qt_app.activeModalWidget()
+            seen.append(dialog)
+            if dialog is None:
+                return
+            dialog.name_edit.setText("feature/gui")
+            dialog.accept()
+
+        QTimer.singleShot(0, fill_dialog)
         panel.create_button.click()
+        assert len(seen) == 1
+        assert isinstance(seen[0], CreateBranchDialog)
 
         wait_until(
             qt_app,
@@ -318,7 +333,6 @@ def test_gui_creates_and_switches_branch_and_refreshes_graph_refs_changes(
             and window.workspace_page.workspace_data.repository.current_branch
             == "feature/gui",
         )
-        wait_until(qt_app, lambda: panel.branch_name == "" and not panel.create_button.isEnabled())
 
         data = window.workspace_page.workspace_data
         assert data is not None
@@ -365,18 +379,28 @@ def test_gui_creates_branch_from_selected_commit(
     selected = rev(git, path, "HEAD~1")
     window = open_window(qt_app, path, monkeypatch, app_settings)
     panel = window.workspace_page.branches_panel
+    dialog_state: dict[str, object] = {}
     try:
         assert window.workspace_page.graph_view.select_commit(
             selected, emit_signal=True
         )
-        wait_until(
-            qt_app,
-            lambda: panel.from_commit_checkbox.isEnabled()
-            and selected[:7] in panel.from_commit_checkbox.text(),
-        )
-        panel.from_commit_checkbox.setChecked(True)
-        panel.branch_name_edit.setText("from-selected")
+
+        def fill_dialog() -> None:
+            dialog = window.findChild(CreateBranchDialog) or qt_app.activeModalWidget()
+            if dialog is None:
+                return
+            dialog_state["checkbox_enabled"] = (
+                dialog.from_commit_checkbox.isEnabled()
+            )
+            dialog_state["checkbox_text"] = dialog.from_commit_checkbox.text()
+            dialog.from_commit_checkbox.setChecked(True)
+            dialog.name_edit.setText("from-selected")
+            dialog.accept()
+
+        QTimer.singleShot(0, fill_dialog)
         panel.create_button.click()
+        assert dialog_state["checkbox_enabled"] is True
+        assert selected[:7] in str(dialog_state["checkbox_text"])
 
         wait_until(
             qt_app,

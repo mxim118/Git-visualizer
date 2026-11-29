@@ -2,10 +2,13 @@
 
 Виджет не запускает Git. Список веток и признак текущей приходят из
 ``BranchService``, а нажатия кнопок только испускают сигналы: создание и
-переключение выполняет MainWindow через Application Services. Remote-tracking
-ветки в MVP показываются без переключения: создание tracking branch не
-реализовано. Незакоммиченные изменения панель не трогает — безопасность
-переключения обеспечивает Git, который отказывает, если они конфликтуют.
+переключение выполняет MainWindow через Application Services. Имя новой ветки
+и начальный коммит собирает отдельное окно ``CreateBranchDialog`` — панель
+лишь открывает его. Remote-tracking ветки в MVP показываются без переключения:
+создание tracking branch не реализовано. Кнопки «Удалить» и «Переименовать» —
+заглушки без функциональности. Незакоммиченные изменения панель не трогает —
+безопасность переключения обеспечивает Git, который отказывает, если они
+конфликтуют.
 """
 
 from __future__ import annotations
@@ -14,10 +17,9 @@ from collections.abc import Iterable
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QCheckBox,
-    QHBoxLayout,
+    QDialog,
+    QGridLayout,
     QLabel,
-    QLineEdit,
     QPushButton,
     QTreeWidget,
     QTreeWidgetItem,
@@ -26,19 +28,24 @@ from PySide6.QtWidgets import (
 )
 
 from git_visualizer.domain.models import Branch, Commit, Remote
+from git_visualizer.presentation.dialogs.create_branch_dialog import (
+    CreateBranchDialog,
+)
 
 _EMPTY_ITEM_TEXT = "(нет)"
-_INFO_COLOR = "#64748b"
+_STUB_TOOLTIP = "Функция пока не реализована."
 
 
 class BranchesPanel(QWidget):
-    """Список веток, форма создания локальной ветки и кнопка переключения.
+    """Список веток и кнопки действий над ветками.
 
     ``create_branch_requested(name, start_point)`` — создать ветку от текущего
-    ``HEAD`` (``start_point is None``) или от выбранного коммита. ``switch_branch_requested``
-    — переключиться на выбранную локальную ветку. Оба сигнала испускаются только
-    для допустимых на уровне UI действий; окончательную проверку имени и
-    безопасность переключения выполняет Application/Git.
+    ``HEAD`` (``start_point is None``) или от выбранного коммита. Значения
+    приходят из окна создания ветки. ``switch_branch_requested`` — переключиться
+    на выбранную локальную ветку. Оба сигнала испускаются только для допустимых
+    на уровне UI действий; окончательную проверку имени и безопасность
+    переключения выполняет Application/Git. «Удалить» и «Переименовать» —
+    заглушки: они всегда недоступны и ничего не делают.
     """
 
     create_branch_requested = Signal(str, object)  # имя, hash коммита или None
@@ -69,51 +76,29 @@ class BranchesPanel(QWidget):
         self.switch_button.setObjectName("branches_switch_button")
         self.switch_button.clicked.connect(self._request_switch)
 
-        form_title = QLabel("Новая ветка", self)
-        form_title.setObjectName("branches_form_title")
-        form_title.setStyleSheet("font-weight: 600;")
-
-        self.branch_name_edit = QLineEdit(self)
-        self.branch_name_edit.setObjectName("branches_name_edit")
-        self.branch_name_edit.setPlaceholderText("Имя новой ветки")
-        self.branch_name_edit.setAccessibleName("Имя новой ветки")
-        self.branch_name_edit.setMaxLength(255)
-        self.branch_name_edit.textChanged.connect(self._update_actions)
-
-        self.from_commit_checkbox = QCheckBox(
-            "Создать от выбранного коммита", self
-        )
-        self.from_commit_checkbox.setObjectName("branches_from_commit")
-        self.from_commit_checkbox.setEnabled(False)
-        self.from_commit_checkbox.setToolTip(
-            "Сначала выберите коммит в графе истории."
-        )
-        self.from_commit_checkbox.toggled.connect(self._update_hint)
-
         self.create_button = QPushButton("Создать", self)
         self.create_button.setObjectName("branches_create_button")
         self.create_button.clicked.connect(self._request_create)
 
-        self.hint_label = QLabel(self)
-        self.hint_label.setObjectName("branches_hint")
-        self.hint_label.setWordWrap(True)
-        self.hint_label.setStyleSheet(f"color: {_INFO_COLOR}; font-size: 11px;")
-        self.hint_label.setText(
-            "Текущая ветка выделена жирным. Незакоммиченные изменения не "
-            "удаляются: при конфликте Git откажет в переключении."
-        )
+        # Заглушки: функциональность удаления и переименования не реализована.
+        self.delete_button = QPushButton("Удалить", self)
+        self.delete_button.setObjectName("branches_delete_button")
+        self.delete_button.setToolTip(_STUB_TOOLTIP)
+        self.delete_button.setEnabled(False)
 
-        create_row = QHBoxLayout()
-        create_row.setContentsMargins(0, 0, 0, 0)
-        create_row.setSpacing(6)
-        create_row.addWidget(self.create_button)
-        create_row.addStretch(1)
+        self.rename_button = QPushButton("Переименовать", self)
+        self.rename_button.setObjectName("branches_rename_button")
+        self.rename_button.setToolTip(_STUB_TOOLTIP)
+        self.rename_button.setEnabled(False)
 
-        buttons = QHBoxLayout()
+        buttons = QGridLayout()
         buttons.setContentsMargins(0, 0, 0, 0)
-        buttons.setSpacing(6)
-        buttons.addWidget(self.switch_button)
-        buttons.addStretch(1)
+        buttons.setHorizontalSpacing(6)
+        buttons.setVerticalSpacing(6)
+        buttons.addWidget(self.switch_button, 0, 0)
+        buttons.addWidget(self.create_button, 0, 1)
+        buttons.addWidget(self.delete_button, 1, 0)
+        buttons.addWidget(self.rename_button, 1, 1)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
@@ -121,11 +106,6 @@ class BranchesPanel(QWidget):
         layout.addWidget(title)
         layout.addWidget(self.tree, 1)
         layout.addLayout(buttons)
-        layout.addWidget(form_title)
-        layout.addWidget(self.branch_name_edit)
-        layout.addWidget(self.from_commit_checkbox)
-        layout.addLayout(create_row)
-        layout.addWidget(self.hint_label)
 
         self.clear()
 
@@ -164,34 +144,19 @@ class BranchesPanel(QWidget):
         )
         self.tree.expandAll()
         self._update_actions()
-        self._update_hint()
 
     def set_selected_commit(self, commit: Commit | None) -> None:
-        """Обновляет коммит, от которого можно создать ветку.
+        """Запоминает коммит, от которого можно создать ветку в окне создания.
 
-        ``None`` — в графе ничего не выбрано: пункт отключается. Иначе ветку можно
-        создать от выбранного коммита вместо текущего ``HEAD``.
+        ``None`` — в графе ничего не выбрано: окно предложит текущий ``HEAD``.
         """
         self._selected_commit = commit
-        if commit is None:
-            self.from_commit_checkbox.setChecked(False)
-            self.from_commit_checkbox.setText("Создать от выбранного коммита")
-            self.from_commit_checkbox.setToolTip(
-                "Сначала выберите коммит в графе истории."
-            )
-        else:
-            self.from_commit_checkbox.setText(f"Создать от коммита {commit.short_hash}")
-            self.from_commit_checkbox.setToolTip(
-                f"{commit.hash}\n{commit.subject}"
-            )
         self._update_actions()
-        self._update_hint()
 
     def set_busy(self, busy: bool) -> None:
         """Блокирует действия, пока выполняется операция с ветками."""
         self._busy = busy
         self._update_actions()
-        self._update_hint()
 
     def select_branch(self, name: str, *, remote: bool = False) -> bool:
         """Выбирает ветку в списке (например, для теста или будущих действий)."""
@@ -206,18 +171,12 @@ class BranchesPanel(QWidget):
                 return True
         return False
 
-    def clear_branch_name(self) -> None:
-        """Очищает поле имени (после успешного создания ветки)."""
-        self.branch_name_edit.clear()
-
     def clear(self) -> None:
         """Сбрасывает панель (репозиторий закрыт или ещё не загружен)."""
         self.tree.clear()
         self._loaded = False
         self._busy = False
         self._selected_commit = None
-        self.branch_name_edit.clear()
-        self.set_selected_commit(None)
         self._update_actions()
 
     @property
@@ -227,16 +186,6 @@ class BranchesPanel(QWidget):
             return None
         branch = item.data(0, Qt.ItemDataRole.UserRole)
         return branch if isinstance(branch, Branch) else None
-
-    @property
-    def branch_name(self) -> str:
-        return self.branch_name_edit.text()
-
-    @property
-    def create_from_selected_commit(self) -> bool:
-        return self._selected_commit is not None and (
-            self.from_commit_checkbox.isChecked()
-        )
 
     # --- внутренняя реализация ---
 
@@ -305,13 +254,7 @@ class BranchesPanel(QWidget):
     def _update_actions(self) -> None:
         ready = self._loaded and not self._busy
         branch = self.selected_branch
-        self.branch_name_edit.setEnabled(ready)
-        self.from_commit_checkbox.setEnabled(
-            ready and self._selected_commit is not None
-        )
-        self.create_button.setEnabled(
-            ready and bool(self.branch_name_edit.text().strip())
-        )
+        self.create_button.setEnabled(ready)
         self.create_button.setToolTip(self._create_tooltip(ready))
         self.switch_button.setEnabled(
             ready
@@ -326,15 +269,12 @@ class BranchesPanel(QWidget):
             return "Репозиторий ещё не загружен."
         if self._busy:
             return "Выполняется операция с ветками…"
-        if not self.branch_name_edit.text().strip():
-            return "Введите имя новой ветки."
-        if self.create_from_selected_commit:
-            assert self._selected_commit is not None
+        if self._selected_commit is not None:
             return (
-                f"Создать ветку от коммита {self._selected_commit.short_hash} "
-                "и переключиться на неё."
+                "Открыть окно создания ветки от текущего HEAD или от "
+                f"выбранного коммита {self._selected_commit.short_hash}."
             )
-        return "Создать локальную ветку от текущего HEAD и переключиться на неё."
+        return "Открыть окно создания ветки от текущего HEAD."
 
     @staticmethod
     def _switch_tooltip(branch: Branch | None) -> str:
@@ -352,31 +292,9 @@ class BranchesPanel(QWidget):
             "удаляются: Git откажет, если они конфликтуют с переключением."
         )
 
-    def _update_hint(self, *_args: object) -> None:
-        if not self._loaded:
-            self.hint_label.setText(
-                "История и ветки ещё не загружены."
-            )
-            return
-        if self._busy:
-            self.hint_label.setText("Выполняется операция с ветками…")
-            return
-        if self._selected_commit is None:
-            self.hint_label.setText(
-                "Ветка создаётся от текущего HEAD. Незакоммиченные изменения "
-                "не удаляются: при конфликте Git откажет в переключении."
-            )
-            return
-        if self.from_commit_checkbox.isChecked():
-            self.hint_label.setText(
-                "Ветка будет создана от коммита "
-                f"{self._selected_commit.short_hash} и станет текущей."
-            )
-        else:
-            self.hint_label.setText(
-                "Ветка создаётся от текущего HEAD; отметьте пункт выше, чтобы "
-                "создать её от выбранного коммита."
-            )
+    def _create_branch_dialog(self) -> CreateBranchDialog:
+        """Создаёт окно создания ветки с выбранным в графе коммитом."""
+        return CreateBranchDialog(commit=self._selected_commit, parent=self)
 
     def _on_current_item_changed(
         self, current: QTreeWidgetItem | None, previous: QTreeWidgetItem | None
@@ -400,12 +318,10 @@ class BranchesPanel(QWidget):
     def _request_create(self) -> None:
         if not self.create_button.isEnabled():
             return
-        start_point = (
-            self._selected_commit.hash
-            if self.create_from_selected_commit and self._selected_commit is not None
-            else None
-        )
-        self.create_branch_requested.emit(self.branch_name_edit.text(), start_point)
+        dialog = self._create_branch_dialog()
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self.create_branch_requested.emit(dialog.branch_name, dialog.start_point)
 
     def _request_switch(self) -> None:
         branch = self.selected_branch

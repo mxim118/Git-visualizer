@@ -1444,7 +1444,6 @@ class MainWindow(QMainWindow):
 
     def _on_branch_operation_succeeded(self, operation: str, name: str) -> None:
         if operation == "create":
-            self.workspace_page.branches_panel.clear_branch_name()
             self._pending_workspace_status = (
                 f"Ветка «{name}» создана и стала текущей."
             )
