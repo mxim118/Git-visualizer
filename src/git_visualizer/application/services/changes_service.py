@@ -18,12 +18,22 @@ Stage/Unstage не отменяют изменения рабочей дирек
 длины командной строки на больших наборах файлов.
 """
 
+import time
 from collections.abc import Sequence
 
 from git_visualizer.application.errors import UntrackedFileDeleteError
 from git_visualizer.application.ports import GitRepositoryFactory
 from git_visualizer.application.services.diff_service import DEFAULT_MAX_DIFF_CHARS
 from git_visualizer.domain.models import ChangedFile, Diff, Repository
+from git_visualizer.infrastructure.git.git_errors import GitCommandError
+
+# Паузы перед повтором ``git status`` после временного отказа чтения ``.git/config``.
+# На Windows ``git remote add/rename/set-url/remove`` переписывает конфигурацию через
+# lock-файл и замену файла; параллельный ``git status`` может в этот момент получить
+# «Permission denied» на чтении ``.git/config`` и код 128. Это длится миллисекунды,
+# поэтому пауза в 50–100 мс возвращает нормальный результат. Настоящая проблема прав
+# (ACL, занятый файл) повторится и после пауз и будет показана как обычно.
+_CONFIG_READ_RETRY_DELAYS: tuple[float, ...] = (0.05, 0.1)
 
 
 class ChangesService:
@@ -49,11 +59,26 @@ class ChangesService:
         изменение (``staged_change``) и рабочее (``unstaged_change``) могут быть
         заполнены одновременно, ``is_untracked``/``is_conflicted`` — отдельные флаги.
 
+        Отказ Git прочитать ``.git/config`` (``Permission denied``, код 128)
+        повторяется после короткой паузы: на Windows он возникает, когда другой
+        процесс приложения параллельно переписывает конфигурацию remote. Это не
+        ошибка пользователя и не повод показывать диалог, если повтор удался.
+        Повтор выполняется в фоновой задаче, поэтому пауза не блокирует GUI.
+
         :raises GitError: ошибка запуска или выполнения Git (пробрасывается без изменений).
         :raises GitOutputParseError: вывод Git не удалось разобрать.
         """
         git = self._git_repository_factory(repository.path)
-        return git.get_status()
+        attempts = len(_CONFIG_READ_RETRY_DELAYS) + 1
+        for attempt in range(attempts):
+            try:
+                return git.get_status()
+            except GitCommandError as error:
+                is_last_attempt = attempt == attempts - 1
+                if is_last_attempt or not _is_transient_config_read_failure(error):
+                    raise
+                time.sleep(_CONFIG_READ_RETRY_DELAYS[attempt])
+        raise AssertionError("unreachable: the loop returns or re-raises")
 
     @staticmethod
     def stageable(changes: Sequence[ChangedFile]) -> tuple[ChangedFile, ...]:
@@ -220,6 +245,21 @@ def _bulk_paths(changes: Sequence[ChangedFile]) -> tuple[str, ...]:
         for path in _operation_paths(change):
             paths.setdefault(path)
     return tuple(paths)
+
+
+def _is_transient_config_read_failure(error: GitCommandError) -> bool:
+    """Временный отказ чтения ``.git/config`` из-за параллельной перезаписи.
+
+    Сигнатура из Windows/Git: код 128 и stderr вида
+    ``warning: unable to access '.git/config': Permission denied`` +
+    ``fatal: unknown error occurred while reading the configuration files``.
+    Другие отказы с ``Permission denied`` (например, ``.git/index``) сюда не
+    попадают: они не проходят и не должны маскироваться повтором.
+    """
+    if error.returncode != 128:
+        return False
+    stderr = error.stderr.lower()
+    return ".git/config" in stderr and "permission denied" in stderr
 
 
 def _check_section(changed_file: ChangedFile, *, staged: bool) -> None:

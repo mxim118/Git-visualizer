@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from git_visualizer.application.services import changes_service as changes_module
 from git_visualizer.application.services.changes_service import ChangesService
 from git_visualizer.application.services.diff_service import DEFAULT_MAX_DIFF_CHARS
 from git_visualizer.domain.enums import FileChangeType
@@ -25,15 +26,21 @@ class FakeGit:
         status: tuple[ChangedFile, ...] = (),
         diff: Diff | None = None,
         status_error: BaseException | None = None,
+        status_errors: tuple[BaseException, ...] = (),
         diff_error: BaseException | None = None,
     ) -> None:
         self.status = status
         self.diff = diff
         self.status_error = status_error
+        self.status_errors = list(status_errors)
         self.diff_error = diff_error
+        self.status_calls = 0
         self.diff_calls: list[dict[str, object]] = []
 
     def get_status(self):
+        self.status_calls += 1
+        if self.status_errors:
+            raise self.status_errors.pop(0)
         if self.status_error is not None:
             raise self.status_error
         return self.status
@@ -144,3 +151,89 @@ def test_git_errors_are_propagated() -> None:
     with pytest.raises(GitCommandError) as diff_raised:
         service.get_file_diff(REPOSITORY, changed_file, staged=False)
     assert diff_raised.value is diff_error
+
+
+def _config_read_error() -> GitCommandError:
+    """Реальный stderr Windows-Git при чтении .git/config во время перезаписи."""
+    return GitCommandError(
+        128,
+        command=("git", "--no-optional-locks", "status"),
+        stderr=(
+            "warning: unable to access '.git/config': Permission denied\n"
+            "fatal: unknown error occurred while reading the configuration files\n"
+        ),
+    )
+
+
+def _no_sleep(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    delays: list[float] = []
+    monkeypatch.setattr(changes_module.time, "sleep", delays.append)
+    return delays
+
+
+def test_transient_config_read_error_is_retried_until_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    delays = _no_sleep(monkeypatch)
+    changed = (ChangedFile(path="file.txt", unstaged_change=FileChangeType.MODIFIED),)
+    git = FakeGit(
+        status=changed,
+        status_errors=(_config_read_error(), _config_read_error()),
+    )
+
+    assert build_service(git).get_status(REPOSITORY) == changed
+    assert git.status_calls == 3
+    assert delays == list(changes_module._CONFIG_READ_RETRY_DELAYS)
+
+
+def test_transient_config_read_error_is_reported_after_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    delays = _no_sleep(monkeypatch)
+    errors = tuple(_config_read_error() for _ in range(3))
+    git = FakeGit(status_errors=errors)
+
+    with pytest.raises(GitCommandError) as raised:
+        build_service(git).get_status(REPOSITORY)
+
+    assert raised.value is errors[-1]
+    assert git.status_calls == 3
+    assert delays == list(changes_module._CONFIG_READ_RETRY_DELAYS)
+
+
+def test_permission_error_on_another_file_is_not_retried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    delays = _no_sleep(monkeypatch)
+    error = GitCommandError(
+        128,
+        command=("git", "status"),
+        stderr="warning: unable to access '.git/index': Permission denied\n",
+    )
+    git = FakeGit(status_error=error)
+
+    with pytest.raises(GitCommandError) as raised:
+        build_service(git).get_status(REPOSITORY)
+
+    assert raised.value is error
+    assert git.status_calls == 1
+    assert delays == []
+
+
+def test_config_read_error_with_non_128_exit_code_is_not_retried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    delays = _no_sleep(monkeypatch)
+    error = GitCommandError(
+        129,
+        command=("git", "status"),
+        stderr="warning: unable to access '.git/config': Permission denied\n",
+    )
+    git = FakeGit(status_error=error)
+
+    with pytest.raises(GitCommandError) as raised:
+        build_service(git).get_status(REPOSITORY)
+
+    assert raised.value is error
+    assert git.status_calls == 1
+    assert delays == []
