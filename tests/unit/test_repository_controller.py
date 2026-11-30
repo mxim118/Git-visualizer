@@ -24,13 +24,21 @@ from git_visualizer.application.services.remote_service import (
     RemoteConfigurationResult,
     RemoteOperationResult,
 )
-from git_visualizer.domain.enums import FileChangeType
+from git_visualizer.application.services.identity_service import (
+    IdentityUpdateResult,
+)
+from git_visualizer.domain.enums import (
+    FileChangeType,
+    IdentityScope,
+)
 from git_visualizer.domain.models import (
     Branch,
     ChangedFile,
     Commit,
     Diff,
     FileChange,
+    GitIdentity,
+    GitIdentityValue,
     Remote,
     Repository,
 )
@@ -423,6 +431,55 @@ class FakeRemoteService:
         )
 
 
+class FakeIdentityService:
+    def __init__(
+        self,
+        *,
+        identity: GitIdentity | None = None,
+        read_error: BaseException | None = None,
+        update_error: BaseException | None = None,
+    ) -> None:
+        self.identity = identity or GitIdentity(
+            local=GitIdentityValue(),
+            global_scope=GitIdentityValue(
+                name="Global", email="global@example.com"
+            ),
+            effective=GitIdentityValue(
+                name="Global", email="global@example.com"
+            ),
+        )
+        self.read_error = read_error
+        self.update_error = update_error
+        self.read_requests = 0
+        self.updates: list[tuple[IdentityScope, str, str]] = []
+
+    def read(self, repository: Repository) -> GitIdentity:
+        self.read_requests += 1
+        if self.read_error is not None:
+            raise self.read_error
+        return self.identity
+
+    def update_local(
+        self, repository: Repository, *, name: str, email: str
+    ) -> IdentityUpdateResult:
+        self.updates.append((IdentityScope.LOCAL, name, email))
+        if self.update_error is not None:
+            raise self.update_error
+        return IdentityUpdateResult(
+            scope=IdentityScope.LOCAL, identity=self.identity
+        )
+
+    def update_global(
+        self, repository: Repository, *, name: str, email: str
+    ) -> IdentityUpdateResult:
+        self.updates.append((IdentityScope.GLOBAL, name, email))
+        if self.update_error is not None:
+            raise self.update_error
+        return IdentityUpdateResult(
+            scope=IdentityScope.GLOBAL, identity=self.identity
+        )
+
+
 def build_controller(
     *,
     repository: Repository,
@@ -440,6 +497,7 @@ def build_controller(
     changes_service: FakeChangesService | None = None,
     commit_service: FakeCommitService | None = None,
     remote_service: FakeRemoteService | None = None,
+    identity_service: FakeIdentityService | None = None,
     history_limit: int = DEFAULT_HISTORY_LIMIT,
 ) -> tuple[
     RepositoryController,
@@ -463,6 +521,7 @@ def build_controller(
         changes_service=changes_service or FakeChangesService(),
         commit_service=commit_service or FakeCommitService(),
         remote_service=remote_service or FakeRemoteService(),
+        identity_service=identity_service or FakeIdentityService(),
         git_environment_service=FakeEnvironmentService(
             environment=environment, error=environment_error
         ),
@@ -1757,3 +1816,89 @@ def test_older_history_failure_keeps_loaded_history(
     # Уже загруженная история остаётся: догрузку можно повторить.
     assert controller.workspace is loaded[0]
     controller.wait_for_done()
+
+
+# --- Git Identity через контроллер ---
+
+
+def test_identity_is_loaded_in_background(qt_app, tmp_path: Path) -> None:
+    commit = make_commit("only")
+    identity_service = FakeIdentityService()
+    controller, _, _, _ = build_controller(
+        repository=make_repository(tmp_path, head_commit=commit.hash),
+        commits=(commit,),
+        identity_service=identity_service,
+    )
+    loaded: list[GitIdentity] = []
+    loading: list[bool] = []
+    controller.identity_loaded.connect(loaded.append)
+    controller.identity_loading.connect(lambda: loading.append(True))
+    controller.open_repository(str(tmp_path))
+    wait_until(qt_app, lambda: controller.workspace is not None)
+
+    assert controller.load_identity() is True
+    assert controller.load_identity() is False  # чтение уже выполняется
+    wait_until(qt_app, lambda: bool(loaded))
+
+    assert loading == [True]
+    assert loaded == [identity_service.identity]
+    assert identity_service.read_requests == 1
+    controller.wait_for_done()
+
+
+def test_identity_local_and_global_updates_delegate_to_service(
+    qt_app, tmp_path: Path
+) -> None:
+    commit = make_commit("only")
+    identity_service = FakeIdentityService()
+    controller, _, _, _ = build_controller(
+        repository=make_repository(tmp_path, head_commit=commit.hash),
+        commits=(commit,),
+        identity_service=identity_service,
+    )
+    started: list[IdentityScope] = []
+    results: list[IdentityUpdateResult] = []
+    controller.identity_update_started.connect(started.append)
+    controller.identity_update_succeeded.connect(results.append)
+    controller.open_repository(str(tmp_path))
+    wait_until(qt_app, lambda: controller.workspace is not None)
+
+    assert controller.update_local_identity("Local", "local@example.com") is True
+    wait_until(qt_app, lambda: len(results) == 1)
+    assert controller.update_global_identity("Global", "global@example.com") is True
+    wait_until(qt_app, lambda: len(results) == 2)
+
+    assert started == [IdentityScope.LOCAL, IdentityScope.GLOBAL]
+    assert identity_service.updates == [
+        (IdentityScope.LOCAL, "Local", "local@example.com"),
+        (IdentityScope.GLOBAL, "Global", "global@example.com"),
+    ]
+    controller.wait_for_done()
+
+
+def test_identity_update_is_blocked_while_another_operation_runs(
+    qt_app, tmp_path: Path
+) -> None:
+    commit = make_commit("only")
+    controller, _, _, _ = build_controller(
+        repository=make_repository(tmp_path, head_commit=commit.hash),
+        commits=(commit,),
+    )
+    controller.open_repository(str(tmp_path))
+    wait_until(qt_app, lambda: controller.workspace is not None)
+    changed = ChangedFile(path="file.txt", unstaged_change=FileChangeType.MODIFIED)
+    assert controller.stage_file(changed) is True
+
+    assert controller.update_local_identity("Local", "local@example.com") is False
+    assert controller.update_global_identity("Global", "global@example.com") is False
+    controller.wait_for_done()
+
+
+def test_identity_operations_require_open_repository(qt_app) -> None:
+    controller, _, _, _ = build_controller(
+        repository=make_repository(Path("repo"), head_commit=None)
+    )
+
+    assert controller.load_identity() is False
+    assert controller.update_local_identity("Local", "local@example.com") is False
+    assert controller.update_global_identity("Global", "global@example.com") is False

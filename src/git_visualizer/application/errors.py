@@ -7,6 +7,9 @@
 
 from pathlib import Path
 
+from git_visualizer.domain.enums import IdentityField, IdentityScope
+from git_visualizer.domain.models import GitIdentity
+
 
 class RepositoryOpenError(Exception):
     """Базовый класс отказов при открытии репозитория."""
@@ -103,3 +106,98 @@ class UpstreamNotConfiguredError(RemoteOperationValidationError):
     def __init__(self, branch_name: str) -> None:
         super().__init__(f"Branch has no configured upstream: {branch_name!r}")
         self.branch_name = branch_name
+
+
+class IdentityValueInvalidError(ValueError):
+    """Недопустимое имя или email Git Identity: запись не выполнялась."""
+
+    def __init__(self, field: IdentityField) -> None:
+        super().__init__(
+            f"Git Identity {field.value} must not be empty or contain "
+            "control characters"
+        )
+        self.field = field
+
+
+class IdentityWriteError(Exception):
+    """Запись Git Identity не удалась; частичный успех не откатывается.
+
+    ``saved_fields`` — поля, которые уже записаны до отказа. ``identity`` —
+    значения Local/Global/Effective, перечитанные после отказа; ``None``, если
+    перечитать не удалось (``refresh_error``). Автоматический rollback не
+    выполняется: вызывающий показывает частичный успех и свежие значения.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        scope: IdentityScope,
+        saved_fields: tuple[IdentityField, ...],
+        failed_field: IdentityField,
+        identity: GitIdentity | None,
+        refresh_error: BaseException | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.scope = scope
+        self.saved_fields = saved_fields
+        self.failed_field = failed_field
+        self.identity = identity
+        self.refresh_error = refresh_error
+
+    def technical_details(self) -> str:
+        lines = [
+            str(self),
+            f"Scope: {self.scope.value}",
+            "Saved fields: "
+            + (", ".join(field.value for field in self.saved_fields) or "none"),
+            f"Failed field: {self.failed_field.value}",
+        ]
+        cause = self.__cause__
+        details = getattr(cause, "technical_details", None)
+        if callable(details):
+            try:
+                lines.append(str(details()))
+            except Exception:  # noqa: BLE001 - форматирование не должно скрывать сбой
+                pass
+        elif cause is not None:
+            lines.append(f"{type(cause).__name__}: {cause}")
+        if self.refresh_error is not None:
+            lines.append(
+                "Failed to re-read identity: "
+                f"{type(self.refresh_error).__name__}: {self.refresh_error}"
+            )
+        return "\n".join(lines)
+
+
+class IdentityRefreshError(Exception):
+    """Git Identity записан, но перечитать Local/Global/Effective не удалось."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        scope: IdentityScope,
+        saved_fields: tuple[IdentityField, ...],
+    ) -> None:
+        super().__init__(message)
+        self.scope = scope
+        self.saved_fields = saved_fields
+
+    def technical_details(self) -> str:
+        lines = [
+            str(self),
+            f"Scope: {self.scope.value}",
+            "Saved fields: "
+            + (", ".join(field.value for field in self.saved_fields) or "none"),
+        ]
+        cause = self.__cause__
+        details = getattr(cause, "technical_details", None)
+        if callable(details):
+            try:
+                lines.append(str(details()))
+            except Exception:  # noqa: BLE001
+                pass
+        elif cause is not None:
+            lines.append(f"{type(cause).__name__}: {cause}")
+        return "\n".join(lines)

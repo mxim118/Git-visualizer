@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from git_visualizer.application.errors import (
     BareRepositoryNotSupportedError,
+    IdentityValueInvalidError,
     NotAGitRepositoryError,
     PathDoesNotExistError,
     PathIsNotDirectoryError,
@@ -16,6 +17,7 @@ from git_visualizer.application.errors import (
     UnsafeRepositoryError,
     UntrackedFileDeleteError,
 )
+from git_visualizer.domain.enums import IdentityField
 from git_visualizer.infrastructure.git.git_errors import (
     GitCommandError,
     GitError,
@@ -115,6 +117,16 @@ def user_message(error: BaseException) -> str:
             "Возможно, он уже удалён, занят другой программой или нет прав на "
             "запись. Технические подробности доступны в разделе «Подробнее»."
         )
+    if isinstance(error, IdentityValueInvalidError):
+        if error.field is IdentityField.NAME:
+            subject = "имя не должно быть пустым"
+        else:
+            subject = "email не должен быть пустым"
+        return (
+            f"Git Identity не сохранён: {subject} или состоять только из "
+            "пробелов, а также содержать переводы строк и управляющие символы. "
+            "Значения не изменены."
+        )
 
     if isinstance(error, GitNotFoundError):
         return _GIT_NOT_FOUND_TEXT
@@ -145,6 +157,13 @@ def user_message(error: BaseException) -> str:
             return _REPOSITORY_NOT_WRITABLE_TEXT
         if error.kind is GitErrorKind.INDEX_LOCKED:
             return _INDEX_LOCKED_TEXT
+        if error.kind is GitErrorKind.CONFIG_WRITE_FAILED:
+            return (
+                "Не удалось сохранить настройки Git: конфигурационный файл "
+                "недоступен для записи или заблокирован другим процессом. "
+                "Проверьте права на файл конфигурации; технические подробности "
+                "доступны в разделе «Подробнее»."
+            )
         return (
             f"Git завершился с ошибкой (код {error.returncode}). "
             "Технические подробности доступны в разделе «Подробнее»."

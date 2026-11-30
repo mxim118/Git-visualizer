@@ -4,12 +4,14 @@ from pathlib import Path
 
 from git_visualizer.application.errors import (
     BareRepositoryNotSupportedError,
+    IdentityValueInvalidError,
     NotAGitRepositoryError,
     PathDoesNotExistError,
     PathIsNotDirectoryError,
     UnsafeRepositoryError,
     UntrackedFileDeleteError,
 )
+from git_visualizer.domain.enums import IdentityField
 from git_visualizer.infrastructure.git.git_errors import (
     GitCommandError,
     GitErrorKind,
@@ -81,6 +83,34 @@ def test_untracked_delete_error_explains_what_failed() -> None:
     assert "«new.txt»" in message
     assert "занят другой программой" in message
     assert "PermissionError: Permission denied" in technical_details(error)
+
+
+def test_identity_value_invalid_message_is_russian() -> None:
+    name_message = user_message(
+        IdentityValueInvalidError(IdentityField.NAME)
+    )
+    email_message = user_message(
+        IdentityValueInvalidError(IdentityField.EMAIL)
+    )
+
+    assert "Git Identity не сохранён" in name_message
+    assert "имя" in name_message
+    assert "email" in email_message
+    assert "Значения не изменены" in name_message
+
+
+def test_config_write_failed_message_is_russian() -> None:
+    message = user_message(
+        GitCommandError(
+            255,
+            stderr=(
+                "error: could not lock config file "
+                r"C:\Users\user\.gitconfig: Permission denied" "\n"
+            ),
+        )
+    )
+
+    assert "Не удалось сохранить настройки Git" in message
 
 
 def test_missing_git_message_contains_download_url() -> None:

@@ -20,6 +20,24 @@ class FileChangeType(Enum):
     TYPE_CHANGED = "type_changed"
 
 
+class IdentityScope(Enum):
+    """Область Git Identity, которую приложение может изменять.
+
+    ``EFFECTIVE`` не является хранимой областью: это вычисленное Git значение,
+    которое только читается, поэтому в перечислении его нет.
+    """
+
+    LOCAL = "local"
+    GLOBAL = "global"
+
+
+class IdentityField(Enum):
+    """Поле Git Identity, хранимое в конфигурации Git."""
+
+    NAME = "name"
+    EMAIL = "email"
+
+
 class RefKind(Enum):
     """Вид ссылки, для которой на графе рисуется метка (``RefLabel``).
 

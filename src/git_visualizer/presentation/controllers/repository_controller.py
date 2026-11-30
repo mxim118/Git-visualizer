@@ -28,6 +28,10 @@ from git_visualizer.application.services.history_service import (
     DEFAULT_HISTORY_LIMIT,
     HistoryService,
 )
+from git_visualizer.application.services.identity_service import (
+    IdentityService,
+    IdentityUpdateResult,
+)
 from git_visualizer.application.services.repository_service import RepositoryService
 from git_visualizer.application.services.remote_service import (
     RemoteConfigurationContext,
@@ -36,12 +40,14 @@ from git_visualizer.application.services.remote_service import (
     RemoteOperationResult,
     RemoteService,
 )
+from git_visualizer.domain.enums import IdentityScope
 from git_visualizer.domain.models import (
     Branch,
     ChangedFile,
     Commit,
     Diff,
     FileChange,
+    GitIdentity,
     GraphLayout,
     RefLabel,
     Remote,
@@ -123,6 +129,14 @@ class RepositoryController(QObject):
     remote_configuration_succeeded = Signal(object)  # RemoteConfigurationResult
     remote_configuration_failed = Signal(object, object)  # контекст, TaskFailure
 
+    identity_loading = Signal()
+    identity_loaded = Signal(object)  # GitIdentity
+    identity_load_failed = Signal(object)  # TaskFailure
+
+    identity_update_started = Signal(object)  # IdentityScope
+    identity_update_succeeded = Signal(object)  # IdentityUpdateResult
+    identity_update_failed = Signal(object, object)  # IdentityScope, TaskFailure
+
     worktree_diff_loading = Signal(str, bool)  # path, staged
     worktree_diff_loaded = Signal(str, bool, object)  # path, staged, Diff
     worktree_diff_failed = Signal(str, bool, object)  # path, staged, TaskFailure
@@ -140,6 +154,7 @@ class RepositoryController(QObject):
         changes_service: ChangesService,
         commit_service: CommitService,
         remote_service: RemoteService,
+        identity_service: IdentityService,
         git_environment_service: GitEnvironmentService,
         history_limit: int = DEFAULT_HISTORY_LIMIT,
         task_runner: TaskRunner | None = None,
@@ -156,6 +171,7 @@ class RepositoryController(QObject):
         self._changes_service = changes_service
         self._commit_service = commit_service
         self._remote_service = remote_service
+        self._identity_service = identity_service
         self._git_environment_service = git_environment_service
         self._history_limit = history_limit
         self._runner = task_runner or TaskRunner(self)
@@ -634,6 +650,133 @@ class RepositoryController(QObject):
             context,
             partial(self._remote_service.remove_remote, repository, name),
         )
+
+    # --- Git Identity ---
+
+    def load_identity(self) -> bool:
+        """Запускает чтение Local/Global/Effective Git Identity в фоне.
+
+        :return: ``True``, если задача поставлена; ``False`` — репозиторий не
+            открыт или чтение уже выполняется.
+        """
+        repository = self._repository
+        if repository is None:
+            return False
+        session = self._session
+        task = self._runner.submit(
+            partial(self._identity_service.read, repository),
+            name="identity-load",
+            key=f"identity-load:{session}",
+        )
+        if task is None:
+            return False
+        self.identity_loading.emit()
+        task.succeeded.connect(partial(self._handle_identity_loaded, session))
+        task.failed.connect(
+            partial(self._handle_identity_load_failed, session)
+        )
+        return True
+
+    def update_local_identity(self, name: str, email: str) -> bool:
+        """Запускает сохранение Local Git Identity в фоне.
+
+        :return: ``True``, если задача поставлена; ``False`` — репозиторий не
+            открыт или другая операция Git уже выполняется.
+        """
+        repository = self._repository
+        if repository is None:
+            return False
+        return self._submit_identity_update(
+            IdentityScope.LOCAL,
+            partial(
+                self._identity_service.update_local,
+                repository,
+                name=name,
+                email=email,
+            ),
+        )
+
+    def update_global_identity(self, name: str, email: str) -> bool:
+        """Запускает сохранение Global Git Identity в фоне.
+
+        Подтверждение влияния на другие репозитории запрашивает Presentation до
+        вызова этого метода.
+
+        :return: ``True``, если задача поставлена; ``False`` — репозиторий не
+            открыт или другая операция Git уже выполняется.
+        """
+        repository = self._repository
+        if repository is None:
+            return False
+        return self._submit_identity_update(
+            IdentityScope.GLOBAL,
+            partial(
+                self._identity_service.update_global,
+                repository,
+                name=name,
+                email=email,
+            ),
+        )
+
+    def _submit_identity_update(
+        self,
+        scope: IdentityScope,
+        work: Callable[[], object],
+    ) -> bool:
+        """Запускает запись Git Identity, не параллеля её с другими операциями Git.
+
+        Запись меняет конфигурацию репозитория (Local) или пользователя (Global),
+        поэтому используется общий ключ с операциями с индексом, коммитом,
+        ветками и remote: параллельный Git не должен видеть промежуточное
+        состояние конфигурации.
+        """
+        session = self._session
+        task = self._runner.submit(
+            work,
+            name=f"identity-update-{scope.value}",
+            key=f"changes-operation:{session}",
+        )
+        if task is None:
+            return False
+        self.identity_update_started.emit(scope)
+        task.succeeded.connect(
+            partial(self._handle_identity_update_succeeded, session)
+        )
+        task.failed.connect(
+            partial(self._handle_identity_update_failed, session, scope)
+        )
+        return True
+
+    def _handle_identity_loaded(
+        self, session: int, identity: GitIdentity
+    ) -> None:
+        if session != self._session:
+            return
+        self.identity_loaded.emit(identity)
+
+    def _handle_identity_load_failed(
+        self, session: int, failure: TaskFailure
+    ) -> None:
+        if session != self._session:
+            return
+        self.identity_load_failed.emit(failure)
+
+    def _handle_identity_update_succeeded(
+        self, session: int, result: IdentityUpdateResult
+    ) -> None:
+        if session != self._session:
+            return
+        self.identity_update_succeeded.emit(result)
+
+    def _handle_identity_update_failed(
+        self,
+        session: int,
+        scope: IdentityScope,
+        failure: TaskFailure,
+    ) -> None:
+        if session != self._session:
+            return
+        self.identity_update_failed.emit(scope, failure)
 
     def _submit_remote_configuration(
         self,

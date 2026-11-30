@@ -30,25 +30,35 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from git_visualizer.application.errors import (
+    IdentityRefreshError,
+    IdentityWriteError,
+)
 from git_visualizer.application.services.changes_service import ChangesService
+from git_visualizer.application.services.identity_service import (
+    IdentityUpdateResult,
+)
 from git_visualizer.application.services.remote_service import (
     RemoteConfigurationContext,
     RemoteConfigurationResult,
     RemoteOperationContext,
     RemoteOperationResult,
 )
+from git_visualizer.domain.enums import IdentityScope
 from git_visualizer.domain.models import (
     Branch,
     ChangedFile,
     Commit,
     Diff,
     FileChange,
+    GitIdentity,
     Repository,
 )
 from git_visualizer.presentation.controllers.repository_controller import (
     RepositoryController,
     WorkspaceData,
 )
+from git_visualizer.presentation.dialogs.identity_dialog import IdentityDialog
 from git_visualizer.presentation.dialogs.remote_settings_dialog import (
     RemoteSettingsDialog,
 )
@@ -58,6 +68,12 @@ from git_visualizer.presentation.error_texts import (
     commit_user_message,
     technical_details,
     user_message,
+)
+from git_visualizer.presentation.identity_texts import (
+    identity_refresh_error_message,
+    identity_update_progress_text,
+    identity_update_result_text,
+    identity_write_error_message,
 )
 from git_visualizer.presentation.remote_texts import (
     remote_configuration_error_title,
@@ -133,6 +149,9 @@ _CLOSE_TASK_LABELS: dict[str, str] = {
     "remote-config-add": "добавление remote",
     "remote-config-edit": "изменение remote",
     "remote-config-remove": "удаление remote",
+    "identity-load": "чтение Git Identity",
+    "identity-update-local": "сохранение Local Git Identity",
+    "identity-update-global": "сохранение Global Git Identity",
 }
 _UNKNOWN_TASK_LABEL = "операция Git"
 # Период проверки завершения задач при закрытии окна: событийный цикл остаётся
@@ -222,6 +241,8 @@ class MainWindow(QMainWindow):
         self._pending_remote_result: RemoteOperationResult | None = None
         # Открытое окно настроек remote.
         self._remote_settings_dialog: RemoteSettingsDialog | None = None
+        # Открытое немодальное окно Git Identity.
+        self._identity_dialog: IdentityDialog | None = None
         # После успешной настройки remote окно остаётся занятым до перезагрузки.
         self._pending_remote_configuration_refresh = False
         # Окно закрывается: повторные closeEvent игнорируются, а модальные
@@ -411,6 +432,9 @@ class MainWindow(QMainWindow):
         self.workspace_page.remote_settings_requested.connect(
             self._open_remote_settings_dialog
         )
+        self.workspace_page.identity_settings_requested.connect(
+            self._open_identity_dialog
+        )
         self.workspace_page.commit_selected.connect(self._on_commit_selected)
         self.workspace_page.file_selected.connect(self._on_file_selected)
         self.workspace_page.worktree_file_selected.connect(
@@ -515,6 +539,20 @@ class MainWindow(QMainWindow):
         )
         self._controller.remote_configuration_failed.connect(
             self._on_remote_configuration_failed
+        )
+        self._controller.identity_loading.connect(self._on_identity_loading)
+        self._controller.identity_loaded.connect(self._on_identity_loaded)
+        self._controller.identity_load_failed.connect(
+            self._on_identity_load_failed
+        )
+        self._controller.identity_update_started.connect(
+            self._on_identity_update_started
+        )
+        self._controller.identity_update_succeeded.connect(
+            self._on_identity_update_succeeded
+        )
+        self._controller.identity_update_failed.connect(
+            self._on_identity_update_failed
         )
         self._controller.worktree_diff_loading.connect(
             self._on_worktree_diff_loading
@@ -696,6 +734,138 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"{title}.")
         self._show_error(title, failure.exception, message=message)
 
+    # --- Git Identity ---
+
+    def _open_identity_dialog(self) -> None:
+        """Открывает немодальное окно Git Identity для открытого репозитория."""
+        if self._controller.repository is None:
+            return
+        existing = self._identity_dialog
+        if existing is not None:
+            existing.show()
+            existing.raise_()
+            existing.activateWindow()
+            return
+
+        dialog = IdentityDialog(parent=self)
+        dialog.local_save_requested.connect(
+            self._on_local_identity_save_requested
+        )
+        dialog.global_save_requested.connect(
+            self._on_global_identity_save_requested
+        )
+        dialog.finished.connect(self._on_identity_dialog_finished)
+        self._identity_dialog = dialog
+        dialog.show()
+        dialog.raise_()
+        if not self._controller.load_identity():
+            dialog.show_status(
+                "Git Identity уже загружается: дождитесь завершения.",
+                error=True,
+            )
+
+    def _close_identity_dialog(self) -> None:
+        """Закрывает окно Identity (смена или закрытие репозитория)."""
+        dialog = self._identity_dialog
+        self._identity_dialog = None
+        if dialog is not None:
+            dialog.close()
+            dialog.deleteLater()
+
+    def _on_identity_dialog_finished(self, _result: int) -> None:
+        self._identity_dialog = None
+
+    def _on_local_identity_save_requested(self, name: str, email: str) -> None:
+        if self._controller.repository is None:
+            return
+        if not self._controller.update_local_identity(name, email):
+            self._announce_identity_busy()
+
+    def _on_global_identity_save_requested(self, name: str, email: str) -> None:
+        if self._controller.repository is None:
+            return
+        if not self._controller.update_global_identity(name, email):
+            self._announce_identity_busy()
+
+    def _announce_identity_busy(self) -> None:
+        message = "Другая операция Git уже выполняется…"
+        dialog = self._identity_dialog
+        if dialog is not None:
+            dialog.set_busy(False)
+            dialog.show_status(message, error=True)
+        self.statusBar().showMessage(message)
+
+    def _on_identity_loading(self) -> None:
+        text = "Чтение Git Identity…"
+        dialog = self._identity_dialog
+        if dialog is not None:
+            dialog.set_busy(True, text)
+        self.statusBar().showMessage(text)
+
+    def _on_identity_loaded(self, identity: GitIdentity) -> None:
+        dialog = self._identity_dialog
+        if dialog is None:
+            return
+        dialog.set_identity(identity)
+        dialog.set_busy(False)
+        dialog.show_status("Git Identity прочитан.")
+        self.statusBar().showMessage("Git Identity прочитан.")
+
+    def _on_identity_load_failed(self, failure: TaskFailure) -> None:
+        # Окно уже закрыли — фоновый результат больше не нужен, модальный
+        # диалог ошибки не открываем.
+        if self._identity_dialog is None:
+            return
+        self._identity_dialog.set_busy(False)
+        self._identity_dialog.show_status(
+            "Не удалось прочитать Git Identity.", error=True
+        )
+        self.statusBar().showMessage("Не удалось прочитать Git Identity.")
+        self._show_error("Не удалось прочитать Git Identity", failure.exception)
+
+    def _on_identity_update_started(self, scope: IdentityScope) -> None:
+        text = identity_update_progress_text(scope)
+        dialog = self._identity_dialog
+        if dialog is not None:
+            dialog.set_busy(True, text)
+        self.workspace_page.set_busy(True, text)
+        self.statusBar().showMessage(text)
+
+    def _on_identity_update_succeeded(
+        self, result: IdentityUpdateResult
+    ) -> None:
+        text = identity_update_result_text(result.scope)
+        dialog = self._identity_dialog
+        if dialog is not None:
+            dialog.set_identity(result.identity)
+            dialog.set_busy(False)
+            dialog.show_status(text)
+        self.workspace_page.set_busy(False)
+        self.statusBar().showMessage(text)
+
+    def _on_identity_update_failed(
+        self, _scope: IdentityScope, failure: TaskFailure
+    ) -> None:
+        dialog = self._identity_dialog
+        self.workspace_page.set_busy(False)
+        error = failure.exception
+        if isinstance(error, IdentityWriteError):
+            if dialog is not None and error.identity is not None:
+                dialog.set_identity(error.identity)
+            message = identity_write_error_message(error)
+        elif isinstance(error, IdentityRefreshError):
+            message = identity_refresh_error_message(error)
+        else:
+            message = user_message(error)
+        if dialog is not None:
+            dialog.set_busy(False)
+            dialog.show_status(message, error=True)
+        self.statusBar().showMessage("Не удалось сохранить Git Identity.")
+        if dialog is not None:
+            self._show_error(
+                "Не удалось сохранить Git Identity", error, message=message
+            )
+
     # --- положение графа ---
 
     def _apply_preferred_graph_view(
@@ -788,6 +958,7 @@ class MainWindow(QMainWindow):
         self._hide_diff_overlay()
         self.commit_overlay.hide_overlay()
         self._close_remote_settings_dialog()
+        self._close_identity_dialog()
         self._pending_worktree_diff_refresh = None
         self._changes_operation = None
         self._reset_branch_operation()
@@ -828,6 +999,7 @@ class MainWindow(QMainWindow):
         self._hide_diff_overlay()
         self.commit_overlay.hide_overlay()
         self._close_remote_settings_dialog()
+        self._close_identity_dialog()
         self._pending_worktree_diff_refresh = None
         self._changes_operation = None
         self._reset_branch_operation()

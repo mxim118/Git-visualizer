@@ -16,12 +16,15 @@ import shutil
 from collections.abc import Sequence
 from pathlib import Path
 
+from git_visualizer.domain.enums import IdentityField, IdentityScope
 from git_visualizer.domain.models import (
     Branch,
     ChangedFile,
     Commit,
     Diff,
     FileChange,
+    GitIdentity,
+    GitIdentityValue,
     Remote,
 )
 from git_visualizer.infrastructure.git.git_errors import GitCommandError
@@ -406,6 +409,41 @@ def build_push_set_upstream_arguments(remote_name: str, branch_name: str) -> lis
     return ["push", "--set-upstream", remote, branch]
 
 
+_IDENTITY_CONFIG_KEYS: dict[IdentityField, str] = {
+    IdentityField.NAME: "user.name",
+    IdentityField.EMAIL: "user.email",
+}
+
+
+def build_identity_read_arguments(
+    *, scope: IdentityScope | None, field: IdentityField
+) -> list[str]:
+    """Аргументы чтения Git Identity (ТЗ 23.7, 25.6).
+
+    ``scope=None`` — effective-значение: ``git config --get <ключ>`` без
+    ``--local``/``--global``, чтобы Git сам применил приоритеты областей.
+    ``--get`` при отсутствующем ключе завершается кодом 1; это штатное
+    состояние «Не задано», а не ошибка.
+    """
+    key = _IDENTITY_CONFIG_KEYS[field]
+    if scope is None:
+        return ["config", "--get", key]
+    return ["config", f"--{scope.value}", "--get", key]
+
+
+def build_identity_write_arguments(
+    *, scope: IdentityScope, field: IdentityField, value: str
+) -> list[str]:
+    """Аргументы записи Git Identity: ``--replace-all`` выбранной области.
+
+    ``--replace-all`` не добавляет дублирующиеся ключи. Значение передаётся
+    одним элементом argv, поэтому пробелы, Unicode и дефисы не требуют shell.
+    System scope и effective-запись в приложении отсутствуют.
+    """
+    key = _IDENTITY_CONFIG_KEYS[field]
+    return ["config", f"--{scope.value}", "--replace-all", key, value]
+
+
 def build_remote_add_arguments(name: str, url: str) -> list[str]:
     """Аргументы добавления remote: ``git remote add -- <имя> <url>``.
 
@@ -614,6 +652,65 @@ class GitRepository:
         """Настроенные remote; пустой кортеж, если их нет."""
         result = self._run(["remote", "-v"])
         return parse_remotes(result.stdout)
+
+    def get_identity(self) -> GitIdentity:
+        """Читает Local, Global и Effective ``user.name``/``user.email``.
+
+        Выполняет шесть команд ``git config --get`` (ТЗ 23.7, 25.6). Код 1
+        означает отсутствующий ключ и даёт ``None`` — это состояние «Не задано».
+        Прочие коды ошибок не скрываются: они поднимаются как ``GitCommandError``
+        с сохранением команды, cwd, stdout и stderr.
+        """
+        return GitIdentity(
+            local=self._read_identity_values(IdentityScope.LOCAL),
+            global_scope=self._read_identity_values(IdentityScope.GLOBAL),
+            effective=self._read_identity_values(None),
+        )
+
+    def _read_identity_values(
+        self, scope: IdentityScope | None
+    ) -> GitIdentityValue:
+        return GitIdentityValue(
+            name=self._read_identity_value(
+                scope=scope, field=IdentityField.NAME
+            ),
+            email=self._read_identity_value(
+                scope=scope, field=IdentityField.EMAIL
+            ),
+        )
+
+    def _read_identity_value(
+        self, *, scope: IdentityScope | None, field: IdentityField
+    ) -> str | None:
+        result = self._run(
+            build_identity_read_arguments(scope=scope, field=field), check=False
+        )
+        if result.returncode == 0:
+            # Срезаем только перевод строки, добавленный Git: пробелы в значении
+            # принадлежат пользователю и не должны теряться.
+            return result.stdout.removesuffix("\n").removesuffix("\r")
+        if result.returncode == 1:
+            return None
+        raise GitCommandError(
+            result.returncode,
+            command=result.command,
+            stdout=result.stdout,
+            stderr=result.stderr,
+        )
+
+    def set_identity_value(
+        self, *, scope: IdentityScope, field: IdentityField, value: str
+    ) -> None:
+        """Записывает одно поле Git Identity в выбранной области.
+
+        Используется ``git config --local/--global --replace-all``; другой scope
+        не меняется. Проверку значения выполняет Application до запуска Git.
+
+        :raises GitError: Git отказал (конфигурация недоступна для записи и т. п.).
+        """
+        self._run(
+            build_identity_write_arguments(scope=scope, field=field, value=value)
+        )
 
     def add_remote(self, name: str, url: str) -> None:
         """Добавляет remote в локальную конфигурацию (``git remote add``).

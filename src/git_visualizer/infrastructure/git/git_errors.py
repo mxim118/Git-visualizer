@@ -32,6 +32,7 @@ class GitErrorKind(Enum):
     INDEX_LOCKED = "index_locked"  # index.lock занят другим Git-процессом
     REMOTE_ALREADY_EXISTS = "remote_already_exists"  # имя remote уже занято
     INVALID_REMOTE_NAME = "invalid_remote_name"  # Git отклонил имя remote
+    CONFIG_WRITE_FAILED = "config_write_failed"  # не удалось записать git config
     REMOTE_NOT_CONFIGURED = "remote_not_configured"  # remote не настроен в репозитории
     REMOTE_NOT_FOUND = "remote_not_found"  # remote недоступен / не является репозиторием
     AUTHENTICATION_FAILED = "authentication_failed"  # Git не смог авторизоваться
@@ -47,6 +48,11 @@ class GitErrorKind(Enum):
 # «permission denied (publickey)» — это ошибка авторизации, а не прав на remote.
 _STDERR_RULES: tuple[tuple[GitErrorKind, str], ...] = (
     (GitErrorKind.UNSAFE_REPOSITORY, "detected dubious ownership"),
+    # Запись конфигурации (в том числе Git Identity): реальное сообщение Git —
+    # «error: could not lock config file ...: Permission denied».
+    (GitErrorKind.CONFIG_WRITE_FAILED, "could not lock config file"),
+    (GitErrorKind.CONFIG_WRITE_FAILED, "unable to write config"),
+    (GitErrorKind.CONFIG_WRITE_FAILED, "failed to write config"),
     (GitErrorKind.REMOTE_NOT_FOUND, "does not appear to be a git repository"),
     (GitErrorKind.REMOTE_NOT_FOUND, "repository not found"),
     (GitErrorKind.AUTHENTICATION_FAILED, "authentication failed"),

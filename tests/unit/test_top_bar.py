@@ -185,6 +185,46 @@ def test_clear_disables_remote_settings_button(qt_app) -> None:
     assert "не открыт" in bar.remote_settings_button.toolTip()
 
 
+def test_identity_button_requires_open_repository(qt_app) -> None:
+    bar = TopBar()
+
+    assert not bar.identity_settings_button.isEnabled()
+    assert bar.identity_settings_button.text() == "Git Identity"
+
+    bar.set_repository(repository())
+
+    assert bar.identity_settings_button.isEnabled()
+    assert "Local, Global" in bar.identity_settings_button.toolTip()
+
+
+def test_identity_button_works_without_remotes_and_emits_signal(qt_app) -> None:
+    bar = TopBar()
+    bar.set_repository(repository())
+    bar.set_remotes(())
+    calls: list[bool] = []
+    bar.identity_settings_requested.connect(lambda: calls.append(True))
+
+    assert bar.identity_settings_button.isEnabled()
+    bar.identity_settings_button.click()
+
+    assert calls == [True]
+
+
+def test_identity_button_is_disabled_while_busy_and_cleared(qt_app) -> None:
+    bar = TopBar()
+    bar.set_repository(repository())
+
+    bar.set_busy(True, "Операция Git…")
+    assert not bar.identity_settings_button.isEnabled()
+
+    bar.set_busy(False)
+    assert bar.identity_settings_button.isEnabled()
+
+    bar.clear()
+    assert not bar.identity_settings_button.isEnabled()
+    assert "не открыт" in bar.identity_settings_button.toolTip()
+
+
 def test_clear_resets_remotes_and_status(qt_app) -> None:
     bar = TopBar()
     bar.set_repository(repository())

@@ -8,12 +8,14 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Protocol
 
+from git_visualizer.domain.enums import IdentityField, IdentityScope
 from git_visualizer.domain.models import (
     Branch,
     ChangedFile,
     Commit,
     Diff,
     FileChange,
+    GitIdentity,
     Remote,
 )
 
@@ -65,6 +67,12 @@ class GitRepositoryPort(Protocol):
     def switch_branch(self, name: str) -> None: ...
 
     def get_remotes(self) -> tuple[Remote, ...]: ...
+
+    def get_identity(self) -> GitIdentity: ...
+
+    def set_identity_value(
+        self, *, scope: IdentityScope, field: IdentityField, value: str
+    ) -> None: ...
 
     def add_remote(self, name: str, url: str) -> None: ...
 

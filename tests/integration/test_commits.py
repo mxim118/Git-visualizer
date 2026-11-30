@@ -18,6 +18,7 @@ from git_visualizer.application.services.git_environment_service import (
 )
 from git_visualizer.application.services.graph_service import GraphService
 from git_visualizer.application.services.history_service import HistoryService
+from git_visualizer.application.services.identity_service import IdentityService
 from git_visualizer.application.services.repository_service import RepositoryService
 from git_visualizer.application.services.remote_service import RemoteService
 from git_visualizer.domain.models import Repository
@@ -69,6 +70,7 @@ def build_controller() -> RepositoryController:
         changes_service=ChangesService(factory),
         commit_service=CommitService(factory),
         remote_service=RemoteService(factory),
+        identity_service=IdentityService(factory),
         git_environment_service=GitEnvironmentService(runner),
     )
 

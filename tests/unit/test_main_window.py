@@ -15,18 +15,26 @@ from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import QFileDialog, QFrame, QLabel
 
 from git_visualizer import __version__
-from git_visualizer.application.errors import NotAGitRepositoryError
+from git_visualizer.application.errors import (
+    IdentityWriteError,
+    NotAGitRepositoryError,
+)
+from git_visualizer.application.services.identity_service import (
+    IdentityUpdateResult,
+)
 from git_visualizer.application.services.git_environment_service import GitEnvironment
 from git_visualizer.application.services.graph_service import GraphService
 from git_visualizer.application.services.history_service import HistoryPage
 from git_visualizer.application.services.remote_service import RemoteOperationResult
-from git_visualizer.domain.enums import FileChangeType
+from git_visualizer.domain.enums import FileChangeType, IdentityField, IdentityScope
 from git_visualizer.domain.models import (
     Branch,
     ChangedFile,
     Commit,
     Diff,
     FileChange,
+    GitIdentity,
+    GitIdentityValue,
     Remote,
     Repository,
 )
@@ -38,6 +46,7 @@ from git_visualizer.main import main
 from git_visualizer.presentation.controllers.repository_controller import (
     RepositoryController,
 )
+from git_visualizer.presentation.dialogs.identity_dialog import IdentityDialog
 from git_visualizer.presentation.dialogs.settings_dialog import SettingsDialog
 from git_visualizer.presentation.error_texts import user_message
 from git_visualizer.presentation.settings import AppSettings
@@ -318,6 +327,85 @@ class FakeCommitService:
             raise self.error
 
 
+def identity(
+    *,
+    local_name: str | None = None,
+    local_email: str | None = None,
+    global_name: str | None = None,
+    global_email: str | None = None,
+    effective_name: str | None = None,
+    effective_email: str | None = None,
+) -> GitIdentity:
+    return GitIdentity(
+        local=GitIdentityValue(name=local_name, email=local_email),
+        global_scope=GitIdentityValue(
+            name=global_name, email=global_email
+        ),
+        effective=GitIdentityValue(
+            name=effective_name, email=effective_email
+        ),
+    )
+
+
+class FakeIdentityService:
+    def __init__(
+        self,
+        *,
+        identity_value: GitIdentity | None = None,
+        read_error: BaseException | None = None,
+        update_error: BaseException | None = None,
+    ) -> None:
+        self.identity_value = identity_value or identity(
+            global_name="Global", global_email="global@example.com"
+        )
+        self.read_error = read_error
+        self.update_error = update_error
+        self.read_requests = 0
+        self.updates: list[tuple[IdentityScope, str, str]] = []
+
+    def read(self, repository: Repository) -> GitIdentity:
+        self.read_requests += 1
+        if self.read_error is not None:
+            raise self.read_error
+        return self.identity_value
+
+    def update_local(
+        self, repository: Repository, *, name: str, email: str
+    ) -> IdentityUpdateResult:
+        self.updates.append((IdentityScope.LOCAL, name, email))
+        if self.update_error is not None:
+            raise self.update_error
+        self.identity_value = identity(
+            local_name=name,
+            local_email=email,
+            global_name=self.identity_value.global_scope.name,
+            global_email=self.identity_value.global_scope.email,
+            effective_name=name,
+            effective_email=email,
+        )
+        return IdentityUpdateResult(
+            scope=IdentityScope.LOCAL, identity=self.identity_value
+        )
+
+    def update_global(
+        self, repository: Repository, *, name: str, email: str
+    ) -> IdentityUpdateResult:
+        self.updates.append((IdentityScope.GLOBAL, name, email))
+        if self.update_error is not None:
+            raise self.update_error
+        self.identity_value = identity(
+            local_name=self.identity_value.local.name,
+            local_email=self.identity_value.local.email,
+            global_name=name,
+            global_email=email,
+            effective_name=self.identity_value.local.name or name,
+            effective_email=self.identity_value.local.email or email,
+        )
+        return IdentityUpdateResult(
+            scope=IdentityScope.GLOBAL, identity=self.identity_value
+        )
+
+
 class FakeRemoteService:
     def __init__(
         self,
@@ -400,6 +488,7 @@ def build_controller(
     changes_service: FakeChangesService | None = None,
     commit_service: FakeCommitService | None = None,
     remote_service: FakeRemoteService | None = None,
+    identity_service: FakeIdentityService | None = None,
     environment_service: FakeEnvironmentService | None = None,
 ) -> tuple[RepositoryController, FakeHistoryService]:
     history = FakeHistoryService(commits, error=history_error)
@@ -416,6 +505,7 @@ def build_controller(
         changes_service=changes_service or FakeChangesService(),
         commit_service=commit_service or FakeCommitService(),
         remote_service=remote_service or FakeRemoteService(),
+        identity_service=identity_service or FakeIdentityService(),
         git_environment_service=(
             environment_service
             or FakeEnvironmentService(
@@ -2207,6 +2297,206 @@ def test_network_failure_is_reported_and_ui_is_not_busy(
         # После ошибки контроллер перечитывает состояние Git и снимает блокировку.
         wait_until(qt_app, lambda: bool(reloaded))
         wait_until(qt_app, lambda: not window.workspace_page.top_bar.is_busy)
+    finally:
+        window.close()
+
+
+# --- Git Identity через главное окно ---
+
+
+def open_workspace_with_identity(
+    qt_app,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    identity_service: FakeIdentityService,
+) -> MainWindow:
+    commit = make_commit("only")
+    controller, _ = build_controller(
+        repository=make_repository(tmp_path, head_commit=commit.hash),
+        commits=(commit,),
+        identity_service=identity_service,
+    )
+    patch_folder_dialog(monkeypatch, tmp_path)
+    window = MainWindow(controller, memory_settings())
+    window.start_screen.open_button.click()
+    wait_until(qt_app, lambda: window.workspace_page.workspace_data is not None)
+    return window
+
+
+def test_identity_dialog_shows_scopes_and_missing_values(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    identity_service = FakeIdentityService(
+        identity_value=identity(
+            global_name="Global",
+            global_email="global@example.com",
+            effective_name="Global",
+            effective_email="global@example.com",
+        )
+    )
+    window = open_workspace_with_identity(
+        qt_app, tmp_path, monkeypatch, identity_service
+    )
+    try:
+        window.workspace_page.top_bar.identity_settings_button.click()
+        dialog = window._identity_dialog
+        assert dialog is not None
+        wait_until(
+            qt_app,
+            lambda: dialog.identity is not None and not dialog.is_busy,
+        )
+
+        assert identity_service.read_requests == 1
+        assert dialog.local_name_edit.placeholderText() == "Не задано"
+        assert dialog.local_email_edit.placeholderText() == "Не задано"
+        assert dialog.global_name_edit.text() == "Global"
+        assert dialog.global_email_edit.text() == "global@example.com"
+        assert dialog.effective_name_edit.text() == "Global"
+        assert dialog.effective_name_edit.isReadOnly()
+        assert dialog.effective_email_edit.isReadOnly()
+    finally:
+        window.close()
+
+
+def test_identity_local_save_updates_dialog(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    identity_service = FakeIdentityService()
+    window = open_workspace_with_identity(
+        qt_app, tmp_path, monkeypatch, identity_service
+    )
+    try:
+        window.workspace_page.top_bar.identity_settings_button.click()
+        dialog = window._identity_dialog
+        assert dialog is not None
+        wait_until(qt_app, lambda: dialog.identity is not None and not dialog.is_busy)
+        dialog.local_name_edit.setText("Local Name")
+        dialog.local_email_edit.setText("local@example.com")
+
+        dialog.local_save_button.click()
+        wait_until(
+            qt_app,
+            lambda: identity_service.updates
+            and not dialog.is_busy,
+        )
+
+        assert identity_service.updates == [
+            (IdentityScope.LOCAL, "Local Name", "local@example.com")
+        ]
+        assert dialog.local_name_edit.text() == "Local Name"
+        assert dialog.effective_name_edit.text() == "Local Name"
+        assert "Local Git Identity сохранён" in dialog.status_label.text()
+        assert "Local Git Identity сохранён" in window.statusBar().currentMessage()
+    finally:
+        window.close()
+
+
+def test_identity_global_save_requires_confirmation(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    identity_service = FakeIdentityService()
+    window = open_workspace_with_identity(
+        qt_app, tmp_path, monkeypatch, identity_service
+    )
+    try:
+        window.workspace_page.top_bar.identity_settings_button.click()
+        dialog = window._identity_dialog
+        assert dialog is not None
+        wait_until(qt_app, lambda: dialog.identity is not None and not dialog.is_busy)
+        dialog.global_name_edit.setText("New Global")
+        dialog.global_email_edit.setText("new-global@example.com")
+
+        monkeypatch.setattr(
+            IdentityDialog, "_confirm_global_save", lambda self: False
+        )
+        dialog.global_save_button.click()
+        qt_app.processEvents()
+        assert identity_service.updates == []
+
+        monkeypatch.setattr(
+            IdentityDialog, "_confirm_global_save", lambda self: True
+        )
+        dialog.global_save_button.click()
+        wait_until(
+            qt_app,
+            lambda: bool(identity_service.updates) and not dialog.is_busy,
+        )
+
+        assert identity_service.updates == [
+            (IdentityScope.GLOBAL, "New Global", "new-global@example.com")
+        ]
+        assert "Global Git Identity сохранён" in dialog.status_label.text()
+    finally:
+        window.close()
+
+
+def test_identity_partial_write_shows_partial_success_and_fresh_values(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fresh = identity(
+        local_name="New Name",
+        local_email="old@example.com",
+        global_name="Global",
+        global_email="global@example.com",
+        effective_name="New Name",
+        effective_email="old@example.com",
+    )
+    error = IdentityWriteError(
+        "write failed",
+        scope=IdentityScope.LOCAL,
+        saved_fields=(IdentityField.NAME,),
+        failed_field=IdentityField.EMAIL,
+        identity=fresh,
+    )
+    identity_service = FakeIdentityService(update_error=error)
+    window = open_workspace_with_identity(
+        qt_app, tmp_path, monkeypatch, identity_service
+    )
+    shown: list[tuple[str, BaseException, str | None]] = []
+    monkeypatch.setattr(
+        window,
+        "_show_error",
+        lambda title, exc, message=None: shown.append((title, exc, message)),
+    )
+    try:
+        window.workspace_page.top_bar.identity_settings_button.click()
+        dialog = window._identity_dialog
+        assert dialog is not None
+        wait_until(qt_app, lambda: dialog.identity is not None and not dialog.is_busy)
+        dialog.local_name_edit.setText("New Name")
+        dialog.local_email_edit.setText("new@example.com")
+
+        dialog.local_save_button.click()
+        wait_until(qt_app, lambda: bool(shown))
+
+        assert shown[0][0] == "Не удалось сохранить Git Identity"
+        assert shown[0][1] is error
+        assert "Частичный успех" in dialog.status_label.text()
+        # Значения перечитаны сервисом: имя новое, email прежний.
+        assert dialog.local_name_edit.text() == "New Name"
+        assert dialog.local_email_edit.text() == "old@example.com"
+        assert dialog.effective_name_edit.text() == "New Name"
+    finally:
+        window.close()
+
+
+def test_identity_dialog_closes_with_repository(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    identity_service = FakeIdentityService()
+    window = open_workspace_with_identity(
+        qt_app, tmp_path, monkeypatch, identity_service
+    )
+    try:
+        window.workspace_page.top_bar.identity_settings_button.click()
+        dialog = window._identity_dialog
+        assert dialog is not None
+        wait_until(qt_app, lambda: dialog.identity is not None and not dialog.is_busy)
+
+        window.workspace_page.top_bar.close_button.click()
+
+        assert window._identity_dialog is None
+        assert not dialog.isVisible()
     finally:
         window.close()
 

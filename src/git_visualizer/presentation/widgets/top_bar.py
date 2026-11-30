@@ -37,6 +37,7 @@ class TopBar(QFrame):
     pull_requested = Signal()
     push_requested = Signal()
     remote_settings_requested = Signal()
+    identity_settings_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -96,6 +97,13 @@ class TopBar(QFrame):
             self.remote_settings_requested
         )
 
+        self.identity_settings_button = self._make_action_button(
+            "Git Identity", "identity_settings_button"
+        )
+        self.identity_settings_button.clicked.connect(
+            self.identity_settings_requested
+        )
+
         self.refresh_button = self._make_action_button("Обновить", "refresh_button")
         self.refresh_button.setToolTip("Обновить историю репозитория")
         self.refresh_button.clicked.connect(self.refresh_requested)
@@ -119,6 +127,7 @@ class TopBar(QFrame):
         layout.addWidget(self.remote_label)
         layout.addWidget(self.remote_combo)
         layout.addWidget(self.remote_settings_button)
+        layout.addWidget(self.identity_settings_button)
         layout.addStretch(1)
         layout.addWidget(self.remote_status_label)
         layout.addWidget(self.status_label)
@@ -257,11 +266,15 @@ class TopBar(QFrame):
         self.refresh_button.setEnabled(ready)
         self.remote_combo.setEnabled(ready and has_remotes)
         self.remote_settings_button.setEnabled(ready)
+        self.identity_settings_button.setEnabled(ready)
         self.fetch_button.setEnabled(ready and has_remotes)
         self.pull_button.setEnabled(branch_ready)
         self.push_button.setEnabled(branch_ready)
         self.remote_settings_button.setToolTip(
             self._remote_settings_tooltip(ready)
+        )
+        self.identity_settings_button.setToolTip(
+            self._identity_settings_tooltip(ready)
         )
         self.fetch_button.setToolTip(self._fetch_tooltip(ready, has_remotes))
         self.pull_button.setToolTip(self._branch_tooltip(ready, has_remotes))
@@ -275,6 +288,16 @@ class TopBar(QFrame):
         return (
             "Просмотреть, добавить, изменить или удалить remote. "
             "Операции выполняются через Git CLI."
+        )
+
+    def _identity_settings_tooltip(self, ready: bool) -> str:
+        if self._busy:
+            return "Выполняется операция Git…"
+        if not self._has_repository:
+            return "Репозиторий ещё не открыт."
+        return (
+            "Просмотреть Local, Global и Effective user.name/user.email "
+            "и изменить Local или Global Git Identity."
         )
 
     def _fetch_tooltip(self, ready: bool, has_remotes: bool) -> str:

@@ -188,6 +188,14 @@ REMOTE_ALREADY_EXISTS_STDERR = "error: remote origin already exists.\n"
 INVALID_REMOTE_NAME_STDERR = "fatal: 'bad name' is not a valid remote name\n"
 REMOTE_NOT_CONFIGURED_STDERR = "error: No such remote: 'missing'\n"
 REMOTE_SET_URL_NOT_CONFIGURED_STDERR = "error: No such remote 'missing'\n"
+# Реальное сообщение Git 2.54.0 (LC_ALL=C) при недоступном config-файле.
+CONFIG_WRITE_FAILED_STDERR = (
+    "error: could not lock config file "
+    r"C:\Users\user\.gitconfig: Permission denied" "\n"
+)
+CONFIG_WRITE_FAILED_EN_STDERR = (
+    "fatal: unable to write config file .git/config\n"
+)
 
 
 @pytest.mark.parametrize(
@@ -225,6 +233,8 @@ REMOTE_SET_URL_NOT_CONFIGURED_STDERR = "error: No such remote 'missing'\n"
             REMOTE_SET_URL_NOT_CONFIGURED_STDERR,
             GitErrorKind.REMOTE_NOT_CONFIGURED,
         ),
+        (CONFIG_WRITE_FAILED_STDERR, GitErrorKind.CONFIG_WRITE_FAILED),
+        (CONFIG_WRITE_FAILED_EN_STDERR, GitErrorKind.CONFIG_WRITE_FAILED),
         ("FATAL: NOT A GIT REPOSITORY", GitErrorKind.NOT_A_REPOSITORY),  # регистр не важен
         ("fatal: pathspec 'x' did not match any files\n", GitErrorKind.UNKNOWN),
         ("", GitErrorKind.UNKNOWN),
@@ -264,5 +274,9 @@ def test_command_error_kind_is_derived_from_stderr() -> None:
     assert (
         GitCommandError(2, stderr=REMOTE_NOT_CONFIGURED_STDERR).kind
         is GitErrorKind.REMOTE_NOT_CONFIGURED
+    )
+    assert (
+        GitCommandError(255, stderr=CONFIG_WRITE_FAILED_STDERR).kind
+        is GitErrorKind.CONFIG_WRITE_FAILED
     )
     assert GitCommandError(1).kind is GitErrorKind.UNKNOWN
