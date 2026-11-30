@@ -10,9 +10,15 @@ from __future__ import annotations
 from git_visualizer.application.errors import (
     BareRepositoryNotSupportedError,
     IdentityValueInvalidError,
+    InitAlreadyRepositoryError,
+    InitConfirmationRequiredError,
+    InitFailedError,
+    InitPathInvalidError,
+    InitPermissionDeniedError,
     NotAGitRepositoryError,
     PathDoesNotExistError,
     PathIsNotDirectoryError,
+    RepositoryInitError,
     RepositoryOpenError,
     UnsafeRepositoryError,
     UntrackedFileDeleteError,
@@ -109,6 +115,35 @@ def user_message(error: BaseException) -> str:
         )
     if isinstance(error, UnsafeRepositoryError):
         return unsafe_repository_message(error)
+    if isinstance(error, InitConfirmationRequiredError):
+        return f"Создание репозитория требует подтверждения: «{error.path}»."
+    if isinstance(error, InitPathInvalidError):
+        return (
+            f"Не удалось создать репозиторий: проверьте путь и права доступа. "
+            f"Путь: «{error.path}»."
+        )
+    if isinstance(error, InitAlreadyRepositoryError):
+        return _init_already_repository_message(error)
+    if isinstance(error, InitPermissionDeniedError):
+        return (
+            f"Не удалось создать репозиторий: нет прав на запись в «{error.path}». "
+            "Проверьте права на папку и её родительский каталог; технические "
+            "подробности доступны в разделе «Подробнее»."
+        )
+    if isinstance(error, InitFailedError):
+        if error.partial:
+            return (
+                f"Git не смог создать репозиторий в «{error.path}». Git мог успеть "
+                "создать служебную папку «.git»: приложение не удаляет её "
+                "автоматически. Проверьте папку вручную, чтобы не потерять данные; "
+                "технические подробности доступны в разделе «Подробнее»."
+            )
+        return (
+            f"Git не смог создать репозиторий в «{error.path}». Проверьте путь и "
+            "права доступа; технические подробности доступны в разделе «Подробнее»."
+        )
+    if isinstance(error, RepositoryInitError):
+        return f"Не удалось создать Git-репозиторий: «{error.path}»."
     if isinstance(error, RepositoryOpenError):
         return f"Не удалось открыть репозиторий: «{error.path}»."
     if isinstance(error, UntrackedFileDeleteError):
@@ -315,6 +350,40 @@ def _output_excerpt(error: GitCommandError, *, max_lines: int = 8) -> str:
                 return "\n".join(lines)
     return "\n".join(lines)
 
+
+
+def _init_already_repository_message(error: InitAlreadyRepositoryError) -> str:
+    """Объясняет, какой именно существующий репозиторий мешает Init."""
+    path = error.path
+    repository = error.repository_path
+    if error.is_bare:
+        return (
+            f"Нельзя создать репозиторий: «{path}» уже является bare-репозиторием. "
+            "Выберите другую папку."
+        )
+    if repository is None:
+        return (
+            f"Нельзя создать репозиторий: «{path}» уже находится в Git-репозитории. "
+            "Выберите папку вне существующего репозитория."
+        )
+    try:
+        if repository == path:
+            return (
+                f"Нельзя создать репозиторий: «{path}» уже является "
+                "Git-репозиторием. Выберите другую папку."
+            )
+        if repository.is_relative_to(path):
+            return (
+                f"Нельзя создать репозиторий: внутри «{path}» уже есть "
+                f"Git-репозиторий «{repository}». Существующие данные не изменены."
+            )
+    except ValueError:  # разные диски: сравнение относительности неприменимо
+        pass
+    return (
+        f"Нельзя создать репозиторий: «{path}» уже находится внутри "
+        f"Git-репозитория «{repository}». Выберите папку вне существующего "
+        "репозитория."
+    )
 
 
 def unsafe_repository_message(error: UnsafeRepositoryError) -> str:

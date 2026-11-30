@@ -49,6 +49,7 @@ class StartScreen(QWidget):
     """
 
     open_repository_requested = Signal()
+    create_repository_requested = Signal()
     recent_repository_requested = Signal(str)
     settings_requested = Signal()
 
@@ -76,8 +77,17 @@ class StartScreen(QWidget):
         self.open_button = QPushButton("Открыть репозиторий")
         self.open_button.setObjectName("open_repository_button")
         self.open_button.setMinimumHeight(40)
-        self.open_button.setMinimumWidth(240)
+        self.open_button.setMinimumWidth(220)
         self.open_button.clicked.connect(self.open_repository_requested)
+
+        self.create_button = QPushButton("Создать репозиторий")
+        self.create_button.setObjectName("create_repository_button")
+        self.create_button.setMinimumHeight(40)
+        self.create_button.setMinimumWidth(200)
+        self.create_button.setToolTip(
+            "Создать обычный Git-репозиторий без первого коммита в выбранной папке"
+        )
+        self.create_button.clicked.connect(self.create_repository_requested)
 
         self.settings_button = QPushButton("Настройки…")
         self.settings_button.setObjectName("settings_button")
@@ -86,7 +96,8 @@ class StartScreen(QWidget):
         self.settings_button.clicked.connect(self.settings_requested)
 
         hint = QLabel(
-            "Выберите папку проекта с Git-репозиторием.\n"
+            "Выберите папку проекта с Git-репозиторием\n"
+            "или создайте новый репозиторий в выбранной папке.\n"
             "Можно выбрать вложенную папку —\n"
             "приложение само найдёт корень.\n"
             "Bare-репозитории не поддерживаются."
@@ -118,6 +129,7 @@ class StartScreen(QWidget):
         buttons.setSpacing(8)
         buttons.addStretch(1)
         buttons.addWidget(self.open_button)
+        buttons.addWidget(self.create_button)
         buttons.addWidget(self.settings_button)
         buttons.addStretch(1)
 
@@ -144,7 +156,9 @@ class StartScreen(QWidget):
         self._update_status_height()
 
     def set_open_enabled(self, enabled: bool) -> None:
+        """Блокирует открытие и создание репозитория на время операции."""
         self.open_button.setEnabled(enabled)
+        self.create_button.setEnabled(enabled)
         self.settings_button.setEnabled(enabled)
         # Пока репозиторий открывается, повторный выбор из списка не нужен.
         self.recent_list.setEnabled(enabled)

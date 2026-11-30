@@ -12,11 +12,15 @@ from pathlib import Path
 import pytest
 from PySide6.QtCore import QSettings, QSize, QTimer
 from PySide6.QtGui import QFontMetrics
-from PySide6.QtWidgets import QFileDialog, QFrame, QLabel
+from PySide6.QtWidgets import QFileDialog, QFrame, QLabel, QMessageBox
 
 from git_visualizer import __version__
 from git_visualizer.application.errors import (
+    INIT_CONFIRMATION_DIRECTORY_NOT_EMPTY,
     IdentityWriteError,
+    InitConfirmationRequiredError,
+    InitFailedError,
+    InitPermissionDeniedError,
     NotAGitRepositoryError,
 )
 from git_visualizer.application.services.identity_service import (
@@ -154,14 +158,27 @@ class FakeRepositoryService:
         *,
         remotes: tuple[Remote, ...] = (),
         error: BaseException | None = None,
+        init_error: BaseException | None = None,
+        init_confirmation_error: BaseException | None = None,
     ) -> None:
         self.repository = repository
         self.remotes = remotes
         self.error = error
+        self.init_error = init_error
+        self.init_confirmation_error = init_confirmation_error
+        self.init_requests: list[tuple[str, bool]] = []
 
     def open_repository(self, path: str) -> Repository:
         if self.error is not None:
             raise self.error
+        return self.repository
+
+    def init_repository(self, path: str, *, confirmed: bool = False) -> Repository:
+        self.init_requests.append((path, confirmed))
+        if self.init_confirmation_error is not None and not confirmed:
+            raise self.init_confirmation_error
+        if self.init_error is not None:
+            raise self.init_error
         return self.repository
 
     def get_remotes(self, repository: Repository) -> tuple[Remote, ...]:
@@ -478,6 +495,8 @@ def build_controller(
     branches: tuple[Branch, ...] = (),
     remotes: tuple[Remote, ...] = (),
     open_error: BaseException | None = None,
+    init_error: BaseException | None = None,
+    init_confirmation_error: BaseException | None = None,
     history_error: BaseException | None = None,
     files: tuple[FileChange, ...] = (),
     diff: Diff | None = None,
@@ -494,7 +513,11 @@ def build_controller(
     history = FakeHistoryService(commits, error=history_error)
     controller = RepositoryController(
         repository_service=FakeRepositoryService(
-            repository, remotes=remotes, error=open_error
+            repository,
+            remotes=remotes,
+            error=open_error,
+            init_error=init_error,
+            init_confirmation_error=init_confirmation_error,
         ),
         history_service=history,
         branch_service=FakeBranchService(branches),
@@ -658,6 +681,8 @@ def test_main_window_starts_on_start_screen(qt_app) -> None:
         assert window.stack.currentWidget() is window.start_screen
         assert window.start_screen.open_button.text() == "Открыть репозиторий"
         assert window.start_screen.open_button.isEnabled()
+        assert window.start_screen.create_button.text() == "Создать репозиторий"
+        assert window.start_screen.create_button.isEnabled()
 
 
 def test_start_screen_shows_application_version(qt_app) -> None:
@@ -1970,11 +1995,13 @@ def test_open_failure_shows_russian_error_and_stays_on_start_screen(
     shown: list[tuple[str, BaseException]] = []
 
     with opened_window(controller) as window:
-        monkeypatch.setattr(
-            window,
-            "_show_error",
-            lambda title, exc: shown.append((title, exc)),
-        )
+        suggestion_paths: list[Path] = []
+
+        def capture(title, exc, **kwargs):
+            shown.append((title, exc))
+            suggestion_paths.append(kwargs.get("init_suggestion_path"))
+
+        monkeypatch.setattr(window, "_show_error", capture)
         window.start_screen.open_button.click()
         wait_until(qt_app, lambda: bool(shown))
 
@@ -1982,8 +2009,197 @@ def test_open_failure_shows_russian_error_and_stays_on_start_screen(
         assert title == "Не удалось открыть репозиторий"
         assert shown_error is error
         assert "нет Git-репозитория" in user_message(shown_error)
+        assert suggestion_paths == [tmp_path]
         assert window.stack.currentWidget() is window.start_screen
         assert window.start_screen.open_button.isEnabled()
+
+
+def test_create_repository_button_opens_created_repository(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "новый проект"
+    created = Repository(
+        path=target, name=target.name, current_branch="master", head_commit=None
+    )
+    controller, _ = build_controller(repository=created)
+    patch_folder_dialog(monkeypatch, target)
+
+    with opened_window(controller) as window:
+        window.start_screen.create_button.click()
+        wait_until(
+            qt_app,
+            lambda: window.workspace_page.workspace_data is not None,
+        )
+
+        service = controller._repository_service  # type: ignore[attr-defined]
+        assert service.init_requests == [(str(target), False)]
+        assert controller.repository is created
+        assert window.stack.currentWidget() is window.workspace_page
+        assert window.workspace_page.graph_view.is_empty
+        assert str(target) in window.start_screen.recent_repositories
+        assert window.start_screen.create_button.isEnabled()
+        assert "Репозиторий создан" in window.statusBar().currentMessage()
+
+
+def test_create_repository_cancel_confirmation_keeps_start_screen(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "existing"
+    confirmation = InitConfirmationRequiredError(
+        path=target, reason=INIT_CONFIRMATION_DIRECTORY_NOT_EMPTY
+    )
+    controller, _ = build_controller(
+        repository=make_repository(target, head_commit=None),
+        init_confirmation_error=confirmation,
+    )
+    patch_folder_dialog(monkeypatch, target)
+    monkeypatch.setattr(
+        QMessageBox, "exec", lambda box: QMessageBox.StandardButton.No
+    )
+
+    with opened_window(controller) as window:
+        window.start_screen.create_button.click()
+        wait_until(
+            qt_app,
+            lambda: "отменено" in window.statusBar().currentMessage(),
+        )
+
+        service = controller._repository_service  # type: ignore[attr-defined]
+        assert service.init_requests == [(str(target), False)]
+        assert controller.repository is None
+        assert window.stack.currentWidget() is window.start_screen
+        assert window.workspace_page.workspace_data is None
+        assert window.start_screen.create_button.isEnabled()
+
+
+def test_create_repository_confirmation_retries_and_opens(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "existing"
+    created = Repository(
+        path=target, name=target.name, current_branch="master", head_commit=None
+    )
+    confirmation = InitConfirmationRequiredError(
+        path=target, reason=INIT_CONFIRMATION_DIRECTORY_NOT_EMPTY
+    )
+    controller, _ = build_controller(
+        repository=created, init_confirmation_error=confirmation
+    )
+    patch_folder_dialog(monkeypatch, target)
+    shown_paths: list[str] = []
+
+    def confirm(box: QMessageBox) -> int:
+        shown_paths.append(box.text())
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(QMessageBox, "exec", confirm)
+
+    with opened_window(controller) as window:
+        window.start_screen.create_button.click()
+        wait_until(
+            qt_app,
+            lambda: window.workspace_page.workspace_data is not None,
+        )
+
+        service = controller._repository_service  # type: ignore[attr-defined]
+        assert service.init_requests == [(str(target), False), (str(target), True)]
+        assert controller.repository is created
+        assert window.stack.currentWidget() is window.workspace_page
+        # В подтверждении показан полный путь (FR-REPO-08, ТЗ 24.1 п. 6).
+        assert shown_paths and str(target) in shown_paths[0]
+
+
+def test_create_repository_failure_shows_russian_error(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "partial"
+    error = InitFailedError("init failed", path=target, partial=True)
+    controller, _ = build_controller(
+        repository=make_repository(target, head_commit=None),
+        init_error=error,
+    )
+    patch_folder_dialog(monkeypatch, target)
+    shown: list[tuple[str, BaseException]] = []
+
+    with opened_window(controller) as window:
+        monkeypatch.setattr(
+            window,
+            "_show_error",
+            lambda title, exc, **kwargs: shown.append((title, exc)),
+        )
+        window.start_screen.create_button.click()
+        wait_until(qt_app, lambda: bool(shown))
+
+        title, shown_error = shown[0]
+        assert title == "Не удалось создать Git-репозиторий"
+        assert shown_error is error
+        assert "Git не смог создать репозиторий" in user_message(shown_error)
+        assert str(target) in user_message(shown_error)
+        assert window.stack.currentWidget() is window.start_screen
+        assert window.start_screen.create_button.isEnabled()
+
+
+def test_create_repository_permission_error_shows_russian_message(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "locked"
+    error = InitPermissionDeniedError("permission denied", path=target)
+    controller, _ = build_controller(
+        repository=make_repository(target, head_commit=None),
+        init_error=error,
+    )
+    patch_folder_dialog(monkeypatch, target)
+    shown: list[tuple[str, BaseException]] = []
+
+    with opened_window(controller) as window:
+        monkeypatch.setattr(
+            window,
+            "_show_error",
+            lambda title, exc, **kwargs: shown.append((title, exc)),
+        )
+        window.start_screen.create_button.click()
+        wait_until(qt_app, lambda: bool(shown))
+
+        assert shown[0][1] is error
+        assert "нет прав на запись" in user_message(shown[0][1])
+        assert window.stack.currentWidget() is window.start_screen
+
+
+def test_open_plain_folder_offers_create_repository_here(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plain = tmp_path / "plain"
+    created = Repository(
+        path=plain, name=plain.name, current_branch="master", head_commit=None
+    )
+    controller, _ = build_controller(
+        repository=created,
+        open_error=NotAGitRepositoryError(
+            "Path is not inside a Git repository", path=plain
+        ),
+    )
+    patch_folder_dialog(monkeypatch, plain)
+
+    def click_create(box: QMessageBox) -> int:
+        for button in box.buttons():
+            if button.objectName() == "create_repository_here_button":
+                button.click()
+                break
+        return QMessageBox.StandardButton.Ok
+
+    monkeypatch.setattr(QMessageBox, "exec", click_create)
+
+    with opened_window(controller) as window:
+        window.start_screen.open_button.click()
+        wait_until(
+            qt_app,
+            lambda: window.workspace_page.workspace_data is not None,
+        )
+
+        service = controller._repository_service  # type: ignore[attr-defined]
+        assert service.init_requests == [(str(plain), False)]
+        assert controller.repository is created
+        assert window.stack.currentWidget() is window.workspace_page
 
 
 def test_empty_repository_shows_empty_graph_and_explanation(

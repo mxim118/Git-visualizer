@@ -1,7 +1,8 @@
 """Обёртка над Git CLI для одного репозитория.
 
 Скрывает конкретные команды Git от сервисов. Все команды выполняются через ``GitRunner``
-с рабочим каталогом ``path``. Реализованы открытие, история, ветки (включая проверку
+с рабочим каталогом ``path``. Реализованы создание репозитория (``git init`` из
+существующего ``probe_path``), открытие, история, ветки (включая проверку
 имени, создание и переключение), remote и сетевые операции (fetch, pull только с
 ``--ff-only``, push в upstream и первый push с ``-u``), статус рабочей директории,
 stage/unstage (в том числе массовые), diff рабочей директории, отмену незакоммиченных
@@ -170,6 +171,19 @@ def build_commit_diff_arguments(
         "--",
         *paths,
     ]
+
+
+def build_init_arguments(target_path: Path) -> list[str]:
+    """Аргументы создания нового репозитория (FR-REPO-08, ТЗ 25.2).
+
+    ``git init --quiet <absolute_target_path>`` создаёт обычный non-bare
+    репозиторий в целевом каталоге. ``--initial-branch`` не передаётся: опция
+    появилась позже минимального Git 2.23, поэтому имя начальной ветки задаёт
+    конфигурация Git (``init.defaultBranch``). ``--bare`` не используется, а
+    initial commit сама команда не создаёт. Абсолютный путь передаётся одним
+    argv: он не начинается с ``-`` и не может быть прочитан как опция.
+    """
+    return ["init", "--quiet", str(target_path)]
 
 
 def build_status_arguments() -> list[str]:
@@ -527,6 +541,19 @@ class GitRepository:
     def is_bare_repository(self) -> bool:
         result = self._run(["rev-parse", "--is-bare-repository"])
         return result.stdout.strip() == "true"
+
+    def init_repository(self, target_path: Path) -> None:
+        """Создаёт non-bare репозиторий в ``target_path`` (FR-REPO-08).
+
+        Экземпляр создаётся для существующего каталога (``probe_path``): он же
+        становится ``cwd`` процесса, а целевой путь передаётся отдельным
+        абсолютным аргументом и может ещё не существовать. ``git init`` не
+        создаёт initial commit и не меняет файлы каталога; ``.git`` не удаляется
+        даже при последующем отказе.
+
+        :raises GitError: Git завершился с ошибкой (например, нет прав на запись).
+        """
+        self._run(build_init_arguments(target_path))
 
     def get_toplevel(self) -> Path:
         """Корень рабочей директории (символические ссылки Git разворачивает сам).

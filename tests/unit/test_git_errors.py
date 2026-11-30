@@ -196,6 +196,11 @@ CONFIG_WRITE_FAILED_STDERR = (
 CONFIG_WRITE_FAILED_EN_STDERR = (
     "fatal: unable to write config file .git/config\n"
 )
+# Сообщение Git (LC_ALL=C) при git init в недоступный для записи каталог;
+# реальность stderr проверяет integration-тест на POSIX (на Windows требует ACL).
+INIT_PERMISSION_STDERR = (
+    "fatal: cannot mkdir C:\\projects\\new-repo: Permission denied\n"
+)
 
 
 @pytest.mark.parametrize(
@@ -235,6 +240,7 @@ CONFIG_WRITE_FAILED_EN_STDERR = (
         ),
         (CONFIG_WRITE_FAILED_STDERR, GitErrorKind.CONFIG_WRITE_FAILED),
         (CONFIG_WRITE_FAILED_EN_STDERR, GitErrorKind.CONFIG_WRITE_FAILED),
+        (INIT_PERMISSION_STDERR, GitErrorKind.PERMISSION_DENIED),
         ("FATAL: NOT A GIT REPOSITORY", GitErrorKind.NOT_A_REPOSITORY),  # регистр не важен
         ("fatal: pathspec 'x' did not match any files\n", GitErrorKind.UNKNOWN),
         ("", GitErrorKind.UNKNOWN),

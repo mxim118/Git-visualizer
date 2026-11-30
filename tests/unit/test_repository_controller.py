@@ -11,6 +11,8 @@ from pathlib import Path
 import pytest
 
 from git_visualizer.application.errors import (
+    INIT_CONFIRMATION_DIRECTORY_NOT_EMPTY,
+    InitConfirmationRequiredError,
     NotAGitRepositoryError,
     UpstreamNotConfiguredError,
 )
@@ -115,16 +117,29 @@ class FakeRepositoryService:
         *,
         remotes: tuple[Remote, ...] = (),
         error: BaseException | None = None,
+        init_confirmation_error: BaseException | None = None,
+        init_error: BaseException | None = None,
     ) -> None:
         self.repository = repository
         self.remotes = remotes
         self.error = error
+        self.init_confirmation_error = init_confirmation_error
+        self.init_error = init_error
         self.open_paths: list[str] = []
+        self.init_requests: list[tuple[str, bool]] = []
 
     def open_repository(self, path: str) -> Repository:
         self.open_paths.append(path)
         if self.error is not None:
             raise self.error
+        return self.repository
+
+    def init_repository(self, path: str, *, confirmed: bool = False) -> Repository:
+        self.init_requests.append((path, confirmed))
+        if self.init_confirmation_error is not None and not confirmed:
+            raise self.init_confirmation_error
+        if self.init_error is not None:
+            raise self.init_error
         return self.repository
 
     def get_remotes(self, repository: Repository) -> tuple[Remote, ...]:
@@ -487,6 +502,8 @@ def build_controller(
     branches: tuple[Branch, ...] = (),
     remotes: tuple[Remote, ...] = (),
     open_error: BaseException | None = None,
+    init_confirmation_error: BaseException | None = None,
+    init_error: BaseException | None = None,
     history: FakeHistoryService | None = None,
     files: tuple[FileChange, ...] = (),
     diff: Diff | None = None,
@@ -507,7 +524,11 @@ def build_controller(
 ]:
     history_service = history or FakeHistoryService(commits)
     repository_service = FakeRepositoryService(
-        repository, remotes=remotes, error=open_error
+        repository,
+        remotes=remotes,
+        error=open_error,
+        init_confirmation_error=init_confirmation_error,
+        init_error=init_error,
     )
     diff_service = FakeDiffService(
         files, diff, files_error=files_error, diff_error=diff_error
@@ -577,6 +598,53 @@ def test_git_environment_failure_is_reported(qt_app) -> None:
 
     wait_until(qt_app, lambda: bool(failed))
     assert failed[0].exception is error
+    controller.wait_for_done()
+
+
+def test_init_repository_reports_signals_and_loads_workspace(
+    qt_app, tmp_path: Path
+) -> None:
+    repository = make_repository(tmp_path, head_commit=None, name="new")
+    controller, repository_service, _, _ = build_controller(
+        repository=repository
+    )
+    started: list[str] = []
+    initialized: list[Repository] = []
+    loaded: list[WorkspaceData] = []
+    controller.repository_init_started.connect(started.append)
+    controller.repository_initialized.connect(initialized.append)
+    controller.repository_loaded.connect(loaded.append)
+
+    controller.init_repository(str(tmp_path))
+
+    wait_until(qt_app, lambda: bool(loaded))
+    assert repository_service.init_requests == [(str(tmp_path), False)]
+    assert started == [str(tmp_path)]
+    assert initialized == [repository]
+    assert loaded[0].repository is repository
+    assert controller.repository is repository
+    controller.wait_for_done()
+
+
+def test_init_repository_confirmation_is_reported_without_opening(
+    qt_app, tmp_path: Path
+) -> None:
+    error = InitConfirmationRequiredError(
+        path=tmp_path, reason=INIT_CONFIRMATION_DIRECTORY_NOT_EMPTY
+    )
+    controller, repository_service, _, _ = build_controller(
+        repository=make_repository(tmp_path, head_commit=None),
+        init_confirmation_error=error,
+    )
+    failures: list[TaskFailure] = []
+    controller.init_failed.connect(failures.append)
+
+    controller.init_repository(str(tmp_path))
+
+    wait_until(qt_app, lambda: bool(failures))
+    assert failures[0].exception is error
+    assert repository_service.init_requests == [(str(tmp_path), False)]
+    assert controller.repository is None
     controller.wait_for_done()
 
 

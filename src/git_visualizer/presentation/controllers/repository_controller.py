@@ -89,6 +89,10 @@ class RepositoryController(QObject):
     repository_opened = Signal(object)  # Repository
     open_failed = Signal(object)  # TaskFailure
 
+    repository_init_started = Signal(str)
+    repository_initialized = Signal(object)  # Repository
+    init_failed = Signal(object)  # TaskFailure
+
     history_loading = Signal()
     repository_loaded = Signal(object)  # WorkspaceData
     load_failed = Signal(object)  # TaskFailure
@@ -246,6 +250,39 @@ class RepositoryController(QObject):
             return
         task.succeeded.connect(partial(self._handle_repository_opened, session))
         task.failed.connect(partial(self._handle_open_failed, session))
+
+    def init_repository(self, path: str, *, confirmed: bool = False) -> None:
+        """Создаёт новый репозиторий и загружает его данные в фоне.
+
+        Проверки пути и подтверждение непустой/отсутствующей папки выполняет
+        ``RepositoryService``; при необходимости подтверждения задача завершается
+        ``init_failed`` с ``InitConfirmationRequiredError``, а Presentation
+        повторяет вызов с ``confirmed=True``. После успеха сервис открывает
+        репозиторий существующим сценарием, а контроллер ведёт себя как при
+        обычном открытии: сохраняет модель и загружает историю, ветки и remote.
+        """
+        self._session += 1
+        session = self._session
+        self._repository = None
+        self._workspace = None
+        self._changes = ()
+        self.repository_init_started.emit(path)
+
+        task = self._runner.submit(
+            partial(
+                self._repository_service.init_repository,
+                path,
+                confirmed=confirmed,
+            ),
+            name="init-repository",
+            key=f"init:{session}",
+        )
+        if task is None:
+            return
+        task.succeeded.connect(
+            partial(self._handle_repository_initialized, session)
+        )
+        task.failed.connect(partial(self._handle_init_failed, session))
 
     def refresh(self) -> bool:
         """Запускает повторную загрузку истории и веток.
@@ -1026,6 +1063,21 @@ class RepositoryController(QObject):
             return
         self._repository = None
         self.open_failed.emit(failure)
+
+    def _handle_repository_initialized(
+        self, session: int, repository: Repository
+    ) -> None:
+        if session != self._session:
+            return
+        self._repository = repository
+        self.repository_initialized.emit(repository)
+        self._load_workspace()
+
+    def _handle_init_failed(self, session: int, failure: TaskFailure) -> None:
+        if session != self._session:
+            return
+        self._repository = None
+        self.init_failed.emit(failure)
 
     def _handle_workspace_loaded(self, session: int, data: WorkspaceData) -> None:
         if session != self._session:

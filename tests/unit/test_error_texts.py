@@ -5,6 +5,10 @@ from pathlib import Path
 from git_visualizer.application.errors import (
     BareRepositoryNotSupportedError,
     IdentityValueInvalidError,
+    InitAlreadyRepositoryError,
+    InitFailedError,
+    InitPathInvalidError,
+    InitPermissionDeniedError,
     NotAGitRepositoryError,
     PathDoesNotExistError,
     PathIsNotDirectoryError,
@@ -83,6 +87,66 @@ def test_untracked_delete_error_explains_what_failed() -> None:
     assert "«new.txt»" in message
     assert "занят другой программой" in message
     assert "PermissionError: Permission denied" in technical_details(error)
+
+
+def test_init_path_invalid_message_is_russian_and_contains_full_path() -> None:
+    message = user_message(
+        InitPathInvalidError("Target path is not a directory", path=PATH)
+    )
+
+    assert "Не удалось создать репозиторий" in message
+    assert "права доступа" in message
+    assert str(PATH) in message
+
+
+def test_init_already_repository_messages_explain_the_relation() -> None:
+    root = Path("C:/projects/repo")
+    target = root / "nested"
+
+    inside = user_message(
+        InitAlreadyRepositoryError(
+            "inside", path=target, repository_path=root
+        )
+    )
+    same = user_message(
+        InitAlreadyRepositoryError(
+            "same", path=root, repository_path=root
+        )
+    )
+    contains = user_message(
+        InitAlreadyRepositoryError(
+            "contains", path=root, repository_path=target
+        )
+    )
+    bare = user_message(
+        InitAlreadyRepositoryError(
+            "bare", path=root, repository_path=root, is_bare=True
+        )
+    )
+
+    assert "уже находится внутри" in inside and str(root) in inside
+    assert "уже является Git-репозиторием" in same
+    assert "внутри" in contains and str(target) in contains
+    assert "bare-репозиторием" in bare
+
+
+def test_init_permission_message_mentions_write_rights() -> None:
+    message = user_message(
+        InitPermissionDeniedError("denied", path=PATH)
+    )
+
+    assert "нет прав на запись" in message
+    assert str(PATH) in message
+
+
+def test_init_failed_message_reports_partial_git_directory() -> None:
+    message = user_message(
+        InitFailedError("failed", path=PATH, partial=True)
+    )
+
+    assert "Git не смог создать репозиторий" in message
+    assert "«.git»" in message
+    assert "не удаляет" in message
 
 
 def test_identity_value_invalid_message_is_russian() -> None:

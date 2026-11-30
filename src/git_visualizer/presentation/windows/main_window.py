@@ -31,8 +31,11 @@ from PySide6.QtWidgets import (
 )
 
 from git_visualizer.application.errors import (
+    INIT_CONFIRMATION_DIRECTORY_NOT_EMPTY,
     IdentityRefreshError,
     IdentityWriteError,
+    InitConfirmationRequiredError,
+    NotAGitRepositoryError,
 )
 from git_visualizer.application.services.changes_service import ChangesService
 from git_visualizer.application.services.identity_service import (
@@ -128,6 +131,7 @@ _BRANCH_ERROR_TITLES: dict[str, str] = {
 _CLOSE_TASK_LABELS: dict[str, str] = {
     "git-environment": "проверка Git",
     "open-repository": "открытие репозитория",
+    "init-repository": "создание репозитория",
     "load-workspace": "загрузка истории",
     "load-older-history": "загрузка старой истории",
     "changes": "обновление состояния рабочей директории",
@@ -420,6 +424,9 @@ class MainWindow(QMainWindow):
 
     def _connect_signals(self) -> None:
         self.start_screen.open_repository_requested.connect(self._choose_repository)
+        self.start_screen.create_repository_requested.connect(
+            self._choose_new_repository
+        )
         self.start_screen.recent_repository_requested.connect(
             self._open_recent_repository
         )
@@ -479,6 +486,13 @@ class MainWindow(QMainWindow):
         self._controller.repository_opening.connect(self._on_repository_opening)
         self._controller.repository_opened.connect(self._on_repository_opened)
         self._controller.open_failed.connect(self._on_open_failed)
+        self._controller.repository_init_started.connect(
+            self._on_repository_init_started
+        )
+        self._controller.repository_initialized.connect(
+            self._on_repository_initialized
+        )
+        self._controller.init_failed.connect(self._on_init_failed)
         self._controller.history_loading.connect(self._on_history_loading)
         self._controller.repository_loaded.connect(self._on_workspace_loaded)
         self._controller.load_failed.connect(self._on_load_failed)
@@ -574,6 +588,26 @@ class MainWindow(QMainWindow):
         )
         if path:
             self._controller.open_repository(path)
+
+    def _choose_new_repository(self) -> None:
+        """Выбирает папку для нового репозитория и запускает Init (FR-REPO-08)."""
+        path = QFileDialog.getExistingDirectory(
+            self,
+            "Выберите папку для нового Git-репозитория",
+            str(Path.home()),
+        )
+        if path:
+            self._start_repository_init(path)
+
+    def _start_repository_init(
+        self, path: str, *, confirmed: bool = False
+    ) -> None:
+        """Запускает общий сценарий Init из любой точки входа (решение 60).
+
+        ``confirmed=True`` используется только после показа диалога с полным
+        путём; сама проверка непустой папки остаётся в Application Service.
+        """
+        self._controller.init_repository(path, confirmed=confirmed)
 
     def _open_recent_repository(self, path: str) -> None:
         """Открывает репозиторий из списка недавних, проверяя, что папка на месте.
@@ -989,11 +1023,76 @@ class MainWindow(QMainWindow):
         )
         self.statusBar().showMessage("Загрузка истории…")
 
+    def _on_repository_init_started(self, path: str) -> None:
+        """Сбрасывает прежнее состояние и показывает ход создания репозитория."""
+        self._on_repository_opening(path)
+        self.statusBar().showMessage(f"Создание репозитория: {path}…")
+
+    def _on_repository_initialized(self, repository: Repository) -> None:
+        """Открывает только что созданный репозиторий штатным сценарием."""
+        # Сообщение о создании сохраняется до конца загрузки истории, а не
+        # затирается промежуточным «Загрузка истории…».
+        self._pending_workspace_status = f"Репозиторий создан: {repository.path}"
+        self._on_repository_opened(repository)
+
+    def _on_init_failed(self, failure: TaskFailure) -> None:
+        """Подтверждает непустую/отсутствующую папку либо показывает отказ."""
+        self.stack.setCurrentWidget(self.start_screen)
+        self.start_screen.set_open_enabled(True)
+        error = failure.exception
+        if isinstance(error, InitConfirmationRequiredError):
+            self.statusBar().showMessage("Ожидание подтверждения создания репозитория…")
+            if self._confirm_repository_init(error):
+                self._start_repository_init(str(error.path), confirmed=True)
+            else:
+                self.statusBar().showMessage("Создание репозитория отменено.")
+            return
+        self.statusBar().showMessage("Не удалось создать Git-репозиторий.")
+        self._show_error("Не удалось создать Git-репозиторий", error)
+
+    def _confirm_repository_init(
+        self, error: InitConfirmationRequiredError
+    ) -> bool:
+        """Спрашивает разрешение с полным путём; по умолчанию выбрано «Нет»."""
+        if self._closing:
+            return False
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle("Создать Git-репозиторий?")
+        if error.reason == INIT_CONFIRMATION_DIRECTORY_NOT_EMPTY:
+            box.setText(
+                f"В папке уже есть файлы:\n«{error.path}»\n\n"
+                "Создать внутри неё Git-репозиторий (папку «.git»)? "
+                "Существующие файлы не будут удалены или перезаписаны."
+            )
+        else:
+            box.setText(
+                f"Папка ещё не существует:\n«{error.path}»\n\n"
+                "Создать её и Git-репозиторий внутри? Существующие файлы "
+                "не будут изменены."
+            )
+        box.setStandardButtons(
+            QMessageBox.StandardButton.No | QMessageBox.StandardButton.Yes
+        )
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        box.setEscapeButton(QMessageBox.StandardButton.No)
+        return box.exec() == QMessageBox.StandardButton.Yes
+
     def _on_open_failed(self, failure: TaskFailure) -> None:
         self.stack.setCurrentWidget(self.start_screen)
         self.start_screen.set_open_enabled(True)
         self.statusBar().showMessage("Не удалось открыть репозиторий.")
-        self._show_error("Не удалось открыть репозиторий", failure.exception)
+        error = failure.exception
+        if isinstance(error, NotAGitRepositoryError):
+            # Решение 60: та же проверка и тот же сценарий Init, без автоматической
+            # инициализации. Путь берётся из ошибки открытия.
+            self._show_error(
+                "Не удалось открыть репозиторий",
+                error,
+                init_suggestion_path=error.path,
+            )
+            return
+        self._show_error("Не удалось открыть репозиторий", error)
 
     def _on_repository_closed(self) -> None:
         self._hide_diff_overlay()
@@ -1951,6 +2050,7 @@ class MainWindow(QMainWindow):
         error: BaseException,
         *,
         message: str | None = None,
+        init_suggestion_path: Path | None = None,
     ) -> None:
         if self._closing:
             # Ошибка фоновой операции при закрытии: диалог не открывается, иначе
@@ -1963,6 +2063,22 @@ class MainWindow(QMainWindow):
         box.setText(user_message(error) if message is None else message)
         box.setDetailedText(technical_details(error))
         box.setStandardButtons(QMessageBox.StandardButton.Ok)
+        if init_suggestion_path is not None:
+            # Решение 60: из ошибки открытия обычной папки можно перейти в тот же
+            # сценарий Init. Действие только предлагает его — без автоматического
+            # создания репозитория.
+            box.setInformativeText(
+                "Можно создать Git-репозиторий прямо в этой папке. "
+                "Существующие файлы не будут удалены или перезаписаны."
+            )
+            create_button = box.addButton(
+                "Создать репозиторий здесь",
+                QMessageBox.ButtonRole.ActionRole,
+            )
+            create_button.setObjectName("create_repository_here_button")
+            create_button.clicked.connect(
+                lambda: self._start_repository_init(str(init_suggestion_path))
+            )
         box.exec()
 
 

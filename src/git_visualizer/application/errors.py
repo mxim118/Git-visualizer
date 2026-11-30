@@ -27,6 +27,104 @@ class RepositoryOpenError(Exception):
         return "\n".join(lines)
 
 
+# Причины, по которым Init Repository требует явного подтверждения (ТЗ 25.2).
+INIT_CONFIRMATION_DIRECTORY_MISSING = "missing"
+INIT_CONFIRMATION_DIRECTORY_NOT_EMPTY = "not_empty"
+
+
+class RepositoryInitError(Exception):
+    """Базовый класс отказов при создании нового репозитория (FR-REPO-08).
+
+    Сообщения технические, на английском; русские тексты формирует Presentation.
+    ``path`` — абсолютный нормализованный целевой путь, который пользователь
+    должен увидеть при отказе. При частичном отказе Git ``.git`` не удаляется:
+    ошибка только сообщает путь и технические подробности.
+    """
+
+    def __init__(self, message: str, *, path: Path, details: str = "") -> None:
+        super().__init__(message)
+        self.message = message
+        self.path = path
+        self._details = details
+
+    def technical_details(self) -> str:
+        lines = [self.message, f"Path: {self.path}"]
+        if self._details:
+            lines.append(self._details)
+        return "\n".join(lines)
+
+
+class InitPathInvalidError(RepositoryInitError):
+    """Целевой путь не годится для создания репозитория.
+
+    Например, выбран файл, промежуточный компонент пути — файл, путь пуст или
+    недоступен для чтения.
+    """
+
+
+class InitAlreadyRepositoryError(RepositoryInitError):
+    """Нельзя инициализировать репозиторий внутри/поверх существующего.
+
+    ``repository_path`` — найденный корень существующего репозитория или
+    вложенный репозиторий внутри целевого каталога; ``None``, если точный путь
+    определить нельзя (например, Git отказался из-за владельца). ``is_bare``
+    отмечает bare-репозиторий.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        path: Path,
+        repository_path: Path | None = None,
+        is_bare: bool = False,
+        details: str = "",
+    ) -> None:
+        super().__init__(message, path=path, details=details)
+        self.repository_path = repository_path
+        self.is_bare = is_bare
+
+
+class InitPermissionDeniedError(RepositoryInitError):
+    """Нет прав на создание каталога или запись в него."""
+
+
+class InitFailedError(RepositoryInitError):
+    """Git не смог создать репозиторий по иной причине.
+
+    ``partial`` — в целевом каталоге уже есть ``.git`` (Git успел создать его до
+    отказа). Приложение не удаляет ``.git`` автоматически: пользователь видит
+    путь и сам решает, что делать дальше.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        path: Path,
+        partial: bool = False,
+        details: str = "",
+    ) -> None:
+        super().__init__(message, path=path, details=details)
+        self.partial = partial
+
+
+class InitConfirmationRequiredError(Exception):
+    """Создание репозитория требует подтверждения пользователя.
+
+    Не является отказом: Presentation показывает полный путь и спрашивает
+    разрешение, после чего повторяет вызов с ``confirmed=True``. До
+    подтверждения Git не запускается и файловая система не меняется.
+    """
+
+    def __init__(self, *, path: Path, reason: str) -> None:
+        super().__init__(
+            f"Repository initialization requires confirmation: {path} ({reason})"
+        )
+        self.path = path
+        self.reason = reason
+
+
 class PathDoesNotExistError(RepositoryOpenError):
     """Указанный путь не существует (или пуст)."""
 

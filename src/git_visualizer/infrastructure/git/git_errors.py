@@ -133,6 +133,9 @@ _STDERR_RULES: tuple[tuple[GitErrorKind, str], ...] = (
     ),
     (GitErrorKind.UNMERGED_FILES, "exiting because of an unresolved conflict"),
     (GitErrorKind.UNMERGED_FILES, "you need to resolve your current index first"),
+    # Локальный отказ файловой системы (например, git init не может создать каталог).
+    # Стоит последним: специфичные сообщения remote/config/index.lock уже обработаны выше.
+    (GitErrorKind.PERMISSION_DENIED, "permission denied"),
 )
 
 
