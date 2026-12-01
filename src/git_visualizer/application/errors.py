@@ -199,11 +199,41 @@ class NoCurrentBranchError(RemoteOperationValidationError):
 
 
 class UpstreamNotConfiguredError(RemoteOperationValidationError):
-    """У текущей ветки нет настроенного upstream."""
+    """У ветки нет настроенного upstream.
+
+    Используется сетевыми сценариями (Pull/Push текущей ветки) и снятием
+    upstream у выбранной локальной ветки.
+    """
 
     def __init__(self, branch_name: str) -> None:
         super().__init__(f"Branch has no configured upstream: {branch_name!r}")
         self.branch_name = branch_name
+
+
+class BranchNotFoundError(ValueError):
+    """Выбранная локальная ветка отсутствует в репозитории.
+
+    Состояние проверяется до запуска Git: если ветку удалили снаружи, команда
+    не выполняется и tracking-конфигурация других веток не меняется.
+    """
+
+    def __init__(self, branch_name: str) -> None:
+        super().__init__(f"Local branch not found: {branch_name!r}")
+        self.branch_name = branch_name
+
+
+class UpstreamBranchNotFoundError(ValueError):
+    """Выбранная remote-tracking ветка отсутствует среди refs репозитория.
+
+    Upstream назначается только из уже известных локальному Git refs; сеть и
+    автоматический Fetch не выполняются. Ошибка возникает до запуска Git, поэтому
+    прежняя настройка upstream не очищается и не заменяется.
+    """
+
+    def __init__(self, upstream: str) -> None:
+        super().__init__(f"Upstream branch not found: {upstream!r}")
+        self.upstream = upstream
+
 
 
 class IdentityValueInvalidError(ValueError):

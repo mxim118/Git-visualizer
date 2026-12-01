@@ -3,12 +3,14 @@
 Скрывает конкретные команды Git от сервисов. Все команды выполняются через ``GitRunner``
 с рабочим каталогом ``path``. Реализованы создание репозитория (``git init`` из
 существующего ``probe_path``), открытие, история, ветки (включая проверку
-имени, создание и переключение), remote и сетевые операции (fetch, pull только с
-``--ff-only``, push в upstream и первый push с ``-u``), статус рабочей директории,
-stage/unstage (в том числе массовые), diff рабочей директории, отмену незакоммиченных
-изменений выбранного файла (``git restore --source=HEAD --staged --worktree`` и
-удаление неотслеживаемого пути), список изменённых файлов
-коммита, diff одного файла коммита и создание коммита из индекса.
+имени, создание, переключение, назначение и снятие upstream), Ahead/Behind
+через ``git rev-list --left-right --count``, remote и сетевые операции (fetch,
+pull только с ``--ff-only``, push в upstream и первый push с ``-u``), статус
+рабочей директории, stage/unstage (в том числе массовые), diff рабочей
+директории, отмену незакоммиченных изменений выбранного файла
+(``git restore --source=HEAD --staged --worktree`` и удаление
+неотслеживаемого пути), список изменённых файлов коммита, diff одного файла
+коммита и создание коммита из индекса.
 
 Минимальная версия Git: ``switch`` и ``restore`` требуют Git 2.23+.
 """
@@ -35,6 +37,7 @@ from git_visualizer.infrastructure.git.git_parser import (
     history_log_format,
     is_binary_diff,
     new_history_separator,
+    parse_ahead_behind,
     parse_branches,
     parse_history,
     parse_name_status,
@@ -371,6 +374,64 @@ def build_switch_branch_arguments(name: str) -> list[str]:
     return ["switch", "--no-guess", name]
 
 
+def build_set_upstream_arguments(*, branch_name: str, upstream_ref: str) -> list[str]:
+    """Аргументы назначения upstream выбранной локальной ветки (FR-BRANCH-09).
+
+    ``git branch --set-upstream-to=<upstream> <local_branch>`` меняет только
+    tracking-конфигурацию и не переключает HEAD (ТЗ 25.3). Upstream передаётся
+    **полным** именем ref (``refs/remotes/origin/main``), а не коротким
+    ``origin/main``: при существующей локальной ветке с таким же коротким именем
+    Git не может однозначно разобрать короткую форму (решение 18). Локальная
+    ветка — короткое имя: ``git branch`` трактует аргумент как ветку, а не как
+    ревизию. Принудительных опций нет.
+    """
+    branch = branch_name.strip()
+    upstream = upstream_ref.strip()
+    if not branch:
+        raise ValueError("Branch name must not be empty")
+    if not upstream:
+        raise ValueError("Upstream ref must not be empty")
+    return ["branch", f"--set-upstream-to={upstream}", branch]
+
+
+def build_unset_upstream_arguments(branch_name: str) -> list[str]:
+    """Аргументы снятия upstream у выбранной локальной ветки (FR-BRANCH-10).
+
+    ``git branch --unset-upstream <local_branch>`` удаляет только связь
+    отслеживания: сама ветка, её коммит и remote-ref не меняются. HEAD не
+    переключается, поэтому ветка может быть не текущей и HEAD может быть
+    detached. Если upstream не настроен, Git завершается ошибкой — Application
+    проверяет это состояние до запуска команды.
+    """
+    branch = branch_name.strip()
+    if not branch:
+        raise ValueError("Branch name must not be empty")
+    return ["branch", "--unset-upstream", branch]
+
+
+def build_ahead_behind_arguments(
+    *, upstream_ref: str, local_branch_ref: str
+) -> list[str]:
+    """Аргументы подсчёта Ahead/Behind (FR-BRANCH-11, ТЗ 25.3).
+
+    ``git rev-list --left-right --count <upstream>...<local_branch>``. Левая
+    колонка — коммиты только upstream (Behind), правая — только локальной ветки
+    (Ahead). Оба ref передаются **полными** именами (``refs/remotes/origin/main``,
+    ``refs/heads/main``): короткое имя upstream может совпасть с локальной веткой
+    и дать неверный или неоднозначный результат (решение 18). Сеть не
+    используется: считаются локальные remote-tracking refs, актуальные на момент
+    последнего Fetch.
+    """
+    upstream = upstream_ref.strip()
+    local = local_branch_ref.strip()
+    if not upstream:
+        raise ValueError("Upstream ref must not be empty")
+    if not local:
+        raise ValueError("Local branch ref must not be empty")
+    return ["rev-list", "--left-right", "--count", f"{upstream}...{local}"]
+
+
+
 def build_fetch_arguments(remote_name: str) -> list[str]:
     """Аргументы Fetch выбранного remote: ``git fetch <remote>``.
 
@@ -674,6 +735,60 @@ class GitRepository:
             идёт merge/rebase и т. п.).
         """
         self._run(build_switch_branch_arguments(name))
+
+    def set_upstream(self, branch_name: str, upstream_ref: str) -> None:
+        """Назначает upstream выбранной локальной ветке (FR-BRANCH-09).
+
+        Меняется только ``branch.<имя>.remote``/``merge``: HEAD, рабочая
+        директория, индекс и refs остаются прежними, поэтому операция работает и
+        для не текущей ветки, и при detached HEAD. Сеть не используется —
+        upstream должен уже существовать как локальный remote-tracking ref.
+        Upstream передаётся полным именем ref (см. ``build_set_upstream_arguments``).
+
+        :raises ValueError: пустое имя ветки или upstream.
+        :raises GitError: Git отказал (ветка не найдена, remote-tracking ref не
+            является веткой и т. п.); прежняя настройка при этом не меняется.
+        """
+        self._run(
+            build_set_upstream_arguments(
+                branch_name=branch_name, upstream_ref=upstream_ref
+            )
+        )
+
+    def unset_upstream(self, branch_name: str) -> None:
+        """Снимает upstream у выбранной локальной ветки (FR-BRANCH-10).
+
+        ``git branch --unset-upstream`` не удаляет ветку, её коммит и remote-refs.
+        Не зависит от того, указывает ли HEAD на эту ветку.
+
+        :raises ValueError: пустое имя ветки.
+        :raises GitError: Git отказал (ветка не найдена, upstream не настроен и т. п.).
+        """
+        self._run(build_unset_upstream_arguments(branch_name))
+
+    def get_ahead_behind(
+        self, *, upstream_ref: str, local_branch_ref: str
+    ) -> tuple[int, int]:
+        """Считает расхождение upstream и локальной ветки (FR-BRANCH-11).
+
+        ``git rev-list --left-right --count <upstream>...<local_branch>``. Ref
+        передаются полными именами: короткое ``origin/main`` может совпасть с
+        локальной веткой того же имени. Сеть не используется, поэтому результат
+        относится к remote-tracking ref, полученному последним Fetch.
+
+        :return: ``(behind, ahead)``: первое число — коммиты только upstream,
+            второе — только локальной ветки.
+        :raises ValueError: пустой ref.
+        :raises GitError: Git завершился с ошибкой (ref не найден и т. п.).
+        :raises GitOutputParseError: вывод не соответствует формату.
+        """
+        result = self._run(
+            build_ahead_behind_arguments(
+                upstream_ref=upstream_ref, local_branch_ref=local_branch_ref
+            )
+        )
+        return parse_ahead_behind(result.stdout, command=result.command)
+
 
     def get_remotes(self) -> tuple[Remote, ...]:
         """Настроенные remote; пустой кортеж, если их нет."""

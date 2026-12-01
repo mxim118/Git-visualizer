@@ -120,10 +120,14 @@ _OPERATION_ERROR_TITLES: dict[str, str] = {
 _BRANCH_PROGRESS: dict[str, str] = {
     "create": "Создание ветки…",
     "switch": "Переключение ветки…",
+    "set-upstream": "Назначение upstream…",
+    "unset-upstream": "Снятие upstream…",
 }
 _BRANCH_ERROR_TITLES: dict[str, str] = {
     "create": "Не удалось создать ветку",
     "switch": "Не удалось переключить ветку",
+    "set-upstream": "Не удалось назначить upstream",
+    "unset-upstream": "Не удалось снять upstream",
 }
 
 # Имена фоновых задач (``TaskRunner.submit(name=...)``) → понятное описание операции.
@@ -141,6 +145,8 @@ _CLOSE_TASK_LABELS: dict[str, str] = {
     "commit": "создание коммита",
     "branch-create": "создание ветки",
     "branch-switch": "переключение ветки",
+    "branch-set-upstream": "назначение upstream",
+    "branch-unset-upstream": "снятие upstream",
     "stage-file": "добавление файла в индекс",
     "unstage-file": "удаление файла из индекса",
     "stage-all": "добавление всех изменений в индекс",
@@ -238,6 +244,9 @@ class MainWindow(QMainWindow):
         self._pending_worktree_diff_refresh: tuple[str, bool] | None = None
         # Начальная точка создаваемой ветки для текста ошибки, если Git не нашёл коммит.
         self._branch_start_point: str | None = None
+        # Upstream, который назначается выбранной ветке: нужен для отчёта об успехе
+        # и текста ошибки, пока операция выполняется в фоне.
+        self._branch_upstream: str | None = None
         # Сообщение, которое нужно показать после перезагрузки после смены HEAD.
         self._pending_workspace_status: str | None = None
         # Контекст и результат последней сетевой операции.
@@ -474,6 +483,12 @@ class MainWindow(QMainWindow):
         )
         self.workspace_page.branch_switch_requested.connect(
             self._on_branch_switch_requested
+        )
+        self.workspace_page.branch_set_upstream_requested.connect(
+            self._on_branch_set_upstream_requested
+        )
+        self.workspace_page.branch_unset_upstream_requested.connect(
+            self._on_branch_unset_upstream_requested
         )
         self.workspace_page.older_history_requested.connect(
             self._on_load_older_history
@@ -1664,6 +1679,64 @@ class MainWindow(QMainWindow):
                 "Другая операция с индексом или смена HEAD уже выполняется…"
             )
 
+    def _on_branch_set_upstream_requested(
+        self, name: str, upstream: str
+    ) -> None:
+        """Назначает upstream выбранной локальной ветке.
+
+        Ветка не обязана быть текущей, а HEAD может быть detached: операция
+        меняет только tracking-конфигурацию. Сеть не используется — upstream уже
+        загружен последним Fetch.
+        """
+        data = self.workspace_page.workspace_data
+        if data is None or self._controller.repository is None:
+            return
+        branch = next(
+            (
+                candidate
+                for candidate in data.branches
+                if candidate.name == name and not candidate.is_remote
+            ),
+            None,
+        )
+        if branch is None:
+            self.statusBar().showMessage(
+                "Ветка не найдена: обновите список веток и повторите."
+            )
+            return
+        self._reset_branch_operation()
+        self._branch_upstream = upstream
+        if not self._controller.set_upstream(name, upstream):
+            self._reset_branch_operation()
+            self.statusBar().showMessage(
+                "Другая операция с индексом или смена HEAD уже выполняется…"
+            )
+
+    def _on_branch_unset_upstream_requested(self, name: str) -> None:
+        """Снимает upstream с выбранной локальной ветки (ветка и коммит остаются)."""
+        data = self.workspace_page.workspace_data
+        if data is None or self._controller.repository is None:
+            return
+        branch = next(
+            (
+                candidate
+                for candidate in data.branches
+                if candidate.name == name and not candidate.is_remote
+            ),
+            None,
+        )
+        if branch is None or branch.upstream is None:
+            self.statusBar().showMessage(
+                "У выбранной ветки нет настроенного upstream: обновите список веток."
+            )
+            return
+        self._reset_branch_operation()
+        if not self._controller.unset_upstream(name):
+            self._reset_branch_operation()
+            self.statusBar().showMessage(
+                "Другая операция с индексом или смена HEAD уже выполняется…"
+            )
+
     def _confirm_branch_head_change(
         self, operation: str, name: str, commit: Commit | None
     ) -> bool:
@@ -1707,9 +1780,12 @@ class MainWindow(QMainWindow):
         # Операции с индексом делят с ветками ключ в контроллере, но и в UI они
         # недоступны, пока Git меняет HEAD/рабочую директорию.
         self.workspace_page.changes_panel.set_busy(True)
-        self._hide_diff_overlay()
-        self._pending_worktree_diff_refresh = None
-        self._changes_operation = None
+        if operation in ("create", "switch"):
+            # Смена HEAD делает открытый diff устаревшим; изменение upstream
+            # файлов и индекса не касается.
+            self._hide_diff_overlay()
+            self._pending_worktree_diff_refresh = None
+            self._changes_operation = None
         message = _BRANCH_PROGRESS.get(operation, "Операция с веткой…")
         self.statusBar().showMessage(message)
 
@@ -1718,9 +1794,18 @@ class MainWindow(QMainWindow):
             self._pending_workspace_status = (
                 f"Ветка «{name}» создана и стала текущей."
             )
-        else:
+        elif operation == "switch":
             self._pending_workspace_status = (
                 f"Переключение на ветку «{name}» выполнено."
+            )
+        elif operation == "set-upstream":
+            upstream = self._branch_upstream or "выбранная ветка"
+            self._pending_workspace_status = (
+                f"Ветка «{name}» отслеживает «{upstream}»."
+            )
+        elif operation == "unset-upstream":
+            self._pending_workspace_status = (
+                f"Upstream снят с ветки «{name}»."
             )
         self._reset_branch_operation()
 
@@ -1728,6 +1813,7 @@ class MainWindow(QMainWindow):
         self, operation: str, name: str, failure: TaskFailure
     ) -> None:
         start_point = self._branch_start_point
+        upstream = self._branch_upstream
         self._reset_branch_operation()
         self._pending_workspace_status = None
         self.workspace_page.set_busy(False)
@@ -1742,11 +1828,13 @@ class MainWindow(QMainWindow):
                 operation=operation,
                 branch_name=name,
                 start_point=start_point,
+                upstream=upstream,
             ),
         )
 
     def _reset_branch_operation(self) -> None:
         self._branch_start_point = None
+        self._branch_upstream = None
 
     # --- сетевые операции: Fetch, Pull, Push ---
 

@@ -3,11 +3,17 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
 from git_visualizer.application.services.graph_service import GraphService
-from git_visualizer.domain.models import Branch, Commit, Repository
+from git_visualizer.domain.models import (
+    Branch,
+    BranchTrackingStatus,
+    Commit,
+    Repository,
+)
 from git_visualizer.presentation.controllers.repository_controller import WorkspaceData
 from git_visualizer.presentation.widgets.workspace_page import WorkspacePage
 
@@ -327,6 +333,148 @@ def test_clear_hides_history_notice(qt_app) -> None:
 
         assert page.history_notice.isHidden()
         assert page.workspace_data is None
+    finally:
+        page.close()
+
+
+# --- Ahead/Behind текущей ветки в верхней панели (FR-BRANCH-11) ---
+
+
+def data_with_tracking(
+    *,
+    upstream: str | None,
+    tracking_statuses: dict[str, BranchTrackingStatus | None],
+    current: bool = True,
+    has_head: bool = True,
+    extra_branches: tuple[Branch, ...] = (),
+) -> WorkspaceData:
+    commit = make_commit("head")
+    commits: tuple[Commit, ...] = (commit,) if has_head else ()
+    current_branch = "main" if current else None
+    repository = Repository(
+        path=Path("C:/repo"),
+        name="repo",
+        current_branch=current_branch,
+        head_commit=commit.hash if has_head else None,
+    )
+    current_branch_model = Branch(
+        name="main",
+        is_remote=False,
+        is_current=current,
+        commit_hash=commit.hash if has_head else None,
+        upstream=upstream,
+    )
+    return WorkspaceData(
+        repository=repository,
+        commits=commits,
+        branches=(current_branch_model, *extra_branches),
+        remotes=(),
+        ref_labels={},
+        layout=GraphService().build_layout(commits),
+        has_more_history=False,
+        tracking_statuses=tracking_statuses,
+    )
+
+
+def test_top_bar_shows_current_branch_ahead_behind(qt_app) -> None:
+    page = WorkspacePage()
+    try:
+        page.set_workspace_data(
+            data_with_tracking(
+                upstream="origin/main",
+                tracking_statuses={
+                    "main": BranchTrackingStatus(
+                        local_branch="main",
+                        upstream="origin/main",
+                        ahead_count=2,
+                        behind_count=3,
+                    )
+                },
+            )
+        )
+
+        label = page.top_bar.branch_tracking_label
+        assert not label.isHidden()
+        assert label.text() == "Ahead 2 / Behind 3"
+        assert "origin/main" in label.toolTip()
+        assert "последнего Fetch" in label.toolTip()
+    finally:
+        page.close()
+
+
+def test_top_bar_shows_missing_gone_and_failed_states(qt_app) -> None:
+    page = WorkspacePage()
+    try:
+        page.set_workspace_data(
+            data_with_tracking(upstream=None, tracking_statuses={})
+        )
+        assert page.top_bar.branch_tracking_label.text() == "Нет upstream"
+
+        page.set_workspace_data(
+            data_with_tracking(upstream="origin/main", tracking_statuses={})
+        )
+        assert page.top_bar.branch_tracking_label.text() == "Upstream недоступен"
+
+        page.set_workspace_data(
+            data_with_tracking(
+                upstream="origin/main", tracking_statuses={"main": None}
+            )
+        )
+        assert (
+            page.top_bar.branch_tracking_label.text()
+            == "Ahead/Behind недоступны"
+        )
+    finally:
+        page.close()
+
+
+def test_top_bar_uses_only_current_branch_for_ahead_behind(qt_app) -> None:
+    page = WorkspacePage()
+    dev = Branch(
+        name="dev",
+        is_remote=False,
+        is_current=False,
+        commit_hash=make_commit("dev").hash,
+        upstream="origin/main",
+    )
+    try:
+        page.set_workspace_data(
+            data_with_tracking(
+                upstream=None,
+                tracking_statuses={
+                    "dev": BranchTrackingStatus(
+                        local_branch="dev",
+                        upstream="origin/main",
+                        ahead_count=5,
+                        behind_count=0,
+                    )
+                },
+                extra_branches=(dev,),
+            )
+        )
+
+        # Текущая ветка main без upstream: чужие счётчики не показываются.
+        assert page.top_bar.branch_tracking_label.text() == "Нет upstream"
+    finally:
+        page.close()
+
+
+def test_top_bar_hides_ahead_behind_for_detached_and_unborn(qt_app) -> None:
+    page = WorkspacePage()
+    try:
+        page.set_workspace_data(
+            data_with_tracking(
+                upstream="origin/main", tracking_statuses={}, current=False
+            )
+        )
+        assert page.top_bar.branch_tracking_label.isHidden()
+
+        page.set_workspace_data(
+            data_with_tracking(
+                upstream=None, tracking_statuses={}, has_head=False
+            )
+        )
+        assert page.top_bar.branch_tracking_label.isHidden()
     finally:
         page.close()
 

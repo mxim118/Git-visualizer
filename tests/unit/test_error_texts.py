@@ -4,6 +4,7 @@ from pathlib import Path
 
 from git_visualizer.application.errors import (
     BareRepositoryNotSupportedError,
+    BranchNotFoundError,
     IdentityValueInvalidError,
     InitAlreadyRepositoryError,
     InitFailedError,
@@ -14,6 +15,8 @@ from git_visualizer.application.errors import (
     PathIsNotDirectoryError,
     UnsafeRepositoryError,
     UntrackedFileDeleteError,
+    UpstreamBranchNotFoundError,
+    UpstreamNotConfiguredError,
 )
 from git_visualizer.domain.enums import IdentityField
 from git_visualizer.infrastructure.git.git_errors import (
@@ -506,3 +509,94 @@ def test_branch_validation_value_error_is_russian() -> None:
     assert "Переключение отменено" in branch_user_message(
         ValueError("Branch name must not be empty"), operation="switch"
     )
+
+
+# --- тексты ошибок upstream (FR-BRANCH-09/10) ---
+
+
+def test_missing_remote_branch_for_upstream_names_it_and_suggests_fetch() -> None:
+    message = branch_user_message(
+        UpstreamBranchNotFoundError("origin/missing"),
+        operation="set-upstream",
+        branch_name="dev",
+        upstream="origin/missing",
+    )
+
+    assert "Upstream не назначен" in message
+    assert "«origin/missing»" in message
+    assert "Fetch" in message
+    assert "0/0" not in message
+
+
+def test_missing_local_branch_for_upstream_is_explained() -> None:
+    message = branch_user_message(
+        BranchNotFoundError("dev"),
+        operation="set-upstream",
+        branch_name="dev",
+        upstream="origin/main",
+    )
+
+    assert "ветка «dev» не найдена" in message
+    assert "обновите список веток" in message
+
+
+def test_unset_upstream_without_configuration_says_there_is_nothing_to_unset() -> None:
+    message = branch_user_message(
+        UpstreamNotConfiguredError("dev"),
+        operation="unset-upstream",
+        branch_name="dev",
+    )
+
+    assert "Upstream не снят" in message
+    assert "«dev»" in message
+    assert "Снимать нечего" in message
+
+
+def test_unknown_upstream_git_error_shows_output_excerpt() -> None:
+    error = GitCommandError(
+        128,
+        command=(
+            "git",
+            "branch",
+            "--set-upstream-to=refs/remotes/origin/main",
+            "dev",
+        ),
+        stderr="fatal: cannot set up tracking information\n",
+    )
+
+    message = branch_user_message(
+        error,
+        operation="set-upstream",
+        branch_name="dev",
+        upstream="origin/main",
+    )
+
+    assert "Git не смог назначить upstream (код 128)" in message
+    assert "cannot set up tracking information" in message
+    assert "Подробнее" in message
+
+
+def test_upstream_ref_not_found_git_error_is_translated() -> None:
+    error = GitCommandError(128, stderr="fatal: invalid reference: origin/missing\n")
+
+    message = branch_user_message(
+        error,
+        operation="set-upstream",
+        branch_name="dev",
+        upstream="origin/missing",
+    )
+
+    assert "Upstream не назначен" in message
+    assert "«origin/missing»" in message
+    assert "Fetch" in message
+
+
+def test_upstream_validation_value_error_is_russian() -> None:
+    message = branch_user_message(
+        ValueError("Upstream branch name must not be empty"),
+        operation="set-upstream",
+        branch_name="dev",
+    )
+
+    assert "Upstream не назначен" in message
+    assert "недопустимо" in message

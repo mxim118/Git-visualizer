@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog
 
-from git_visualizer.domain.models import Branch, Commit, Remote
+from git_visualizer.domain.models import Branch, BranchTrackingStatus, Commit, Remote
 from git_visualizer.presentation.widgets.branches_panel import BranchesPanel
 
 NOW = datetime(2024, 1, 1, 12, 0, tzinfo=timezone.utc)
@@ -275,7 +275,270 @@ def test_clear_resets_list_and_actions(qt_app) -> None:
         assert panel.selected_branch is None
         assert not panel.create_button.isEnabled()
         assert not panel.switch_button.isEnabled()
+        assert not panel.upstream_button.isEnabled()
         assert not panel.delete_button.isEnabled()
         assert not panel.rename_button.isEnabled()
+    finally:
+        panel.close()
+
+
+# --- upstream и Ahead/Behind (FR-BRANCH-09–11) ---
+
+
+def upstream_panel(
+    *,
+    statuses: dict[str, BranchTrackingStatus | None] | None = None,
+    branches: tuple[Branch, ...] | None = None,
+) -> BranchesPanel:
+    panel = BranchesPanel()
+    panel.set_branches(
+        branches
+        if branches is not None
+        else (
+            Branch(
+                name="main",
+                is_remote=False,
+                is_current=True,
+                commit_hash=HASH,
+                upstream="origin/main",
+            ),
+            Branch(
+                name="dev",
+                is_remote=False,
+                is_current=False,
+                commit_hash=HASH,
+                upstream="origin/main",
+            ),
+            Branch(
+                name="plain",
+                is_remote=False,
+                is_current=False,
+                commit_hash=HASH,
+            ),
+            Branch(
+                name="origin/main",
+                is_remote=True,
+                is_current=False,
+                commit_hash=HASH,
+            ),
+        ),
+        (Remote(name="origin", fetch_url="https://example.com/repo.git"),),
+        statuses if statuses is not None else {},
+    )
+    return panel
+
+
+def test_tracking_item_shows_ahead_behind_and_zero_zero(qt_app) -> None:
+    panel = upstream_panel(
+        statuses={
+            "main": BranchTrackingStatus(
+                local_branch="main",
+                upstream="origin/main",
+                ahead_count=2,
+                behind_count=3,
+            ),
+            "dev": BranchTrackingStatus(
+                local_branch="dev",
+                upstream="origin/main",
+                ahead_count=0,
+                behind_count=0,
+            ),
+        }
+    )
+    try:
+        main_item = find_branch_item(panel, "main")
+        dev_item = find_branch_item(panel, "dev")
+        assert main_item is not None and dev_item is not None
+        assert "Ahead 2 / Behind 3" in main_item.text(0)
+        assert "Ahead 0 / Behind 0" in dev_item.text(0)
+
+        # Подробности и имя upstream — в подсказке строки ветки.
+        assert "Отслеживает: origin/main" in main_item.toolTip(0)
+        assert "Ahead 2 / Behind 3" in main_item.toolTip(0)
+        assert "последнего Fetch" in main_item.toolTip(0)
+    finally:
+        panel.close()
+
+
+def test_missing_upstream_has_separate_state(qt_app) -> None:
+    panel = upstream_panel()
+    try:
+        item = find_branch_item(panel, "plain")
+        assert item is not None
+        assert "Ahead" not in item.text(0)
+        assert "0 /" not in item.text(0)
+        assert "Upstream не настроен" in item.toolTip(0)
+    finally:
+        panel.close()
+
+
+def test_gone_upstream_has_separate_state_not_zero(qt_app) -> None:
+    # upstream настроен, но remote-tracking ref исчез: ключа в статусах нет.
+    panel = upstream_panel(statuses={})
+    try:
+        item = find_branch_item(panel, "main")
+        assert item is not None
+        assert "upstream недоступен" in item.text(0)
+        assert "Upstream недоступен" in item.toolTip(0)
+        assert "Fetch" not in item.text(0)
+    finally:
+        panel.close()
+
+
+def test_failed_ahead_behind_has_separate_state(qt_app) -> None:
+    panel = upstream_panel(statuses={"main": None})
+    try:
+        item = find_branch_item(panel, "main")
+        assert item is not None
+        assert "Ahead/Behind недоступны" in item.text(0)
+        assert "Не удалось получить Ahead/Behind" in item.toolTip(0)
+        assert "0 /" not in item.text(0)
+    finally:
+        panel.close()
+
+
+def test_upstream_button_is_available_for_current_non_current_and_detached(
+    qt_app,
+) -> None:
+    panel = upstream_panel()
+    try:
+        assert panel.select_branch("main")
+        assert panel.upstream_button.isEnabled()
+        assert "main" in panel.upstream_button.toolTip()
+
+        assert panel.select_branch("dev")
+        assert panel.upstream_button.isEnabled()
+
+        assert panel.select_branch("origin/main", remote=True)
+        assert panel.upstream_button.isEnabled() is False
+        assert "только у локальных" in panel.upstream_button.toolTip()
+
+        # Detached HEAD: ни одна ветка не текущая, но upstream выбранной доступен.
+        panel.set_branches(
+            (
+                Branch(
+                    name="main",
+                    is_remote=False,
+                    is_current=False,
+                    commit_hash=HASH,
+                ),
+                Branch(
+                    name="origin/main",
+                    is_remote=True,
+                    is_current=False,
+                    commit_hash=HASH,
+                ),
+            ),
+            (),
+            {},
+        )
+        assert panel.select_branch("main")
+        assert panel.upstream_button.isEnabled()
+    finally:
+        panel.close()
+
+
+def test_upstream_button_is_disabled_while_busy(qt_app) -> None:
+    panel = upstream_panel()
+    try:
+        assert panel.select_branch("dev")
+        panel.set_busy(True)
+
+        assert panel.upstream_button.isEnabled() is False
+        panel.set_busy(False)
+        assert panel.upstream_button.isEnabled()
+    finally:
+        panel.close()
+
+
+def install_upstream_dialog(
+    panel: BranchesPanel,
+    *,
+    upstream: str | None = "origin/main",
+    unset: bool = False,
+    result: QDialog.DialogCode = QDialog.DialogCode.Accepted,
+) -> list[Branch]:
+    """Подменяет модальное окно upstream и возвращает переданные ему ветки."""
+    branches: list[Branch] = []
+
+    class FakeDialog:
+        unset_requested = unset
+        selected_upstream = upstream
+
+        def exec(self) -> QDialog.DialogCode:
+            return result
+
+    def make_dialog(branch: Branch) -> FakeDialog:
+        branches.append(branch)
+        return FakeDialog()
+
+    panel._create_upstream_dialog = make_dialog  # type: ignore[method-assign]
+    return branches
+
+
+def test_upstream_button_emits_set_request_for_selected_non_current_branch(
+    qt_app,
+) -> None:
+    panel = upstream_panel()
+    requested: list[tuple[str, str]] = []
+    panel.set_upstream_requested.connect(
+        lambda branch, upstream: requested.append((branch, upstream))
+    )
+    branches = install_upstream_dialog(panel)
+    try:
+        assert panel.select_branch("dev")
+        panel.upstream_button.click()
+
+        assert [branch.name for branch in branches] == ["dev"]
+        assert requested == [("dev", "origin/main")]
+    finally:
+        panel.close()
+
+
+def test_upstream_button_emits_set_request_for_current_branch(qt_app) -> None:
+    panel = upstream_panel()
+    requested: list[tuple[str, str]] = []
+    panel.set_upstream_requested.connect(
+        lambda branch, upstream: requested.append((branch, upstream))
+    )
+    install_upstream_dialog(panel)
+    try:
+        assert panel.select_branch("main")
+        panel.upstream_button.click()
+
+        assert requested == [("main", "origin/main")]
+    finally:
+        panel.close()
+
+
+def test_upstream_dialog_can_emit_unset_request(qt_app) -> None:
+    panel = upstream_panel()
+    requested: list[str] = []
+    panel.unset_upstream_requested.connect(requested.append)
+    install_upstream_dialog(panel, upstream=None, unset=True)
+    try:
+        assert panel.select_branch("dev")
+        panel.upstream_button.click()
+
+        assert requested == ["dev"]
+    finally:
+        panel.close()
+
+
+def test_cancelled_upstream_dialog_emits_nothing(qt_app) -> None:
+    panel = upstream_panel()
+    set_requests: list[tuple[str, str]] = []
+    unset_requests: list[str] = []
+    panel.set_upstream_requested.connect(
+        lambda branch, upstream: set_requests.append((branch, upstream))
+    )
+    panel.unset_upstream_requested.connect(unset_requests.append)
+    install_upstream_dialog(panel, result=QDialog.DialogCode.Rejected)
+    try:
+        assert panel.select_branch("dev")
+        panel.upstream_button.click()
+
+        assert set_requests == []
+        assert unset_requests == []
     finally:
         panel.close()

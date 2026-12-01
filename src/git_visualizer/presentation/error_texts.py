@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from git_visualizer.application.errors import (
     BareRepositoryNotSupportedError,
+    BranchNotFoundError,
     IdentityValueInvalidError,
     InitAlreadyRepositoryError,
     InitConfirmationRequiredError,
@@ -22,6 +23,8 @@ from git_visualizer.application.errors import (
     RepositoryOpenError,
     UnsafeRepositoryError,
     UntrackedFileDeleteError,
+    UpstreamBranchNotFoundError,
+    UpstreamNotConfiguredError,
 )
 from git_visualizer.domain.enums import IdentityField
 from git_visualizer.infrastructure.git.git_errors import (
@@ -249,14 +252,24 @@ def branch_user_message(
     operation: str,
     branch_name: str | None = None,
     start_point: str | None = None,
+    upstream: str | None = None,
 ) -> str:
-    """Понятное сообщение для отказа при создании или переключении ветки.
+    """Понятное сообщение для отказа при операции с веткой.
 
-    ``operation`` — ``"create"`` или ``"switch"``. Для грязной рабочей директории
+    ``operation`` — ``"create"``, ``"switch"``, ``"set-upstream"`` или
+    ``"unset-upstream"``. Для грязной рабочей директории
     (``DIRTY_WORKTREE``) в основной текст добавляется начало вывода Git: там Git
     перечисляет файлы, из-за которых переключение было бы небезопасным. Полные
     stdout/stderr и команда остаются в ``technical_details``.
     """
+    if operation in ("set-upstream", "unset-upstream"):
+        return _upstream_user_message(
+            error,
+            operation=operation,
+            branch_name=branch_name,
+            upstream=upstream,
+        )
+
     quoted = f"«{branch_name}»" if branch_name else "ветки"
     is_create = operation == "create"
     action = "создать ветку" if is_create else "переключить ветку"
@@ -332,6 +345,82 @@ def branch_user_message(
             return (
                 f"Git не смог {action} (код {error.returncode}). Проверьте список "
                 "веток и состояние рабочей директории; технические подробности — "
+                "в разделе «Подробнее»."
+            )
+    return user_message(error)
+
+
+def _upstream_user_message(
+    error: BaseException,
+    *,
+    operation: str,
+    branch_name: str | None,
+    upstream: str | None,
+) -> str:
+    """Русский текст отказа при назначении или снятии upstream.
+
+    Отдельный upstream у выбранной локальной ветки: сообщения называют именно
+    эту ветку (а не текущую), потому что HEAD может быть detached.
+    """
+    is_set = operation == "set-upstream"
+    action = "назначить upstream" if is_set else "снять upstream"
+    failed_title = "Upstream не назначен" if is_set else "Upstream не снят"
+    quoted_branch = f"«{branch_name}»" if branch_name else "выбранной ветки"
+
+    if isinstance(error, UpstreamBranchNotFoundError):
+        name = error.upstream
+        return (
+            f"{failed_title}: удалённая ветка «{name}» не найдена в локальных "
+            "remote-tracking refs. Выполните Fetch и повторите."
+        )
+    if isinstance(error, BranchNotFoundError):
+        return (
+            f"{failed_title}: ветка «{error.branch_name}» не найдена. Возможно, "
+            "её удалили; обновите список веток и повторите."
+        )
+    if isinstance(error, UpstreamNotConfiguredError):
+        return (
+            f"Upstream не снят: у ветки {quoted_branch} не настроена "
+            "отслеживаемая ветка. Снимать нечего."
+        )
+    if isinstance(error, ValueError):
+        return (
+            f"{failed_title}: имя ветки или upstream недопустимо. Выберите "
+            "ветку в списке ещё раз."
+        )
+    if isinstance(error, GitCommandError):
+        if error.kind is GitErrorKind.INVALID_BRANCH_NAME:
+            return (
+                f"{failed_title}: Git отклонил имя. {_BRANCH_NAME_RULES_TEXT}"
+            )
+        if error.kind is GitErrorKind.REF_NOT_FOUND:
+            if is_set and upstream:
+                return (
+                    f"{failed_title}: удалённая ветка «{upstream}» не найдена. "
+                    "Выполните Fetch и повторите."
+                )
+            return (
+                f"{failed_title}: локальная ветка {quoted_branch} не найдена. "
+                "Обновите список веток и повторите."
+            )
+        if error.kind is GitErrorKind.OPERATION_IN_PROGRESS:
+            return (
+                f"{failed_title}: в репозитории есть незавершённая операция "
+                "(merge, rebase или cherry-pick). Завершите или прервите её, "
+                "затем повторите."
+            )
+        if error.kind is GitErrorKind.UNKNOWN:
+            excerpt = _output_excerpt(error)
+            if excerpt:
+                return (
+                    f"Git не смог {action} (код {error.returncode}). "
+                    "Сообщение Git:\n\n"
+                    f"{excerpt}\n\n"
+                    "Полная команда и вывод — в разделе «Подробнее»."
+                )
+            return (
+                f"Git не смог {action} (код {error.returncode}). Проверьте "
+                "список веток и состояние репозитория; технические подробности — "
                 "в разделе «Подробнее»."
             )
     return user_message(error)

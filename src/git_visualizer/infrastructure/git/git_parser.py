@@ -318,6 +318,39 @@ def parse_upstream(upstream: str) -> str | None:
     return upstream
 
 
+# --- Ahead / Behind (``git rev-list --left-right --count``) ---
+#
+# Вывод команды — ровно два числа через табуляцию: левое относится к ref слева от
+# ``...`` (upstream), правое — к ref справа (локальная ветка). Значит, слева идут
+# коммиты только upstream (локальная ветка отстаёт — Behind), справа — только
+# локальной ветки (она опережает — Ahead). Порядок закреплён тестами: перестановка
+# сделала бы Ahead и Behind неотличимыми.
+
+_AHEAD_BEHIND_PATTERN = re.compile(r"(\d+)[ \t]+(\d+)")
+
+
+def parse_ahead_behind(
+    output: str, *, command: Sequence[str] = ()
+) -> tuple[int, int]:
+    """Разбирает вывод ``git rev-list --left-right --count <upstream>...<local>``.
+
+    :return: ``(behind, ahead)`` в порядке колонок Git: первое число — коммиты
+        только upstream (Behind), второе — только локальной ветки (Ahead).
+    :raises GitOutputParseError: вывод не состоит из двух неотрицательных чисел.
+    """
+    text = output.strip()
+    match = _AHEAD_BEHIND_PATTERN.fullmatch(text)
+    if match is None:
+        raise GitOutputParseError(
+            "Cannot parse git rev-list --left-right --count output: "
+            f"expected two numbers, got {text!r}",
+            command=command,
+        )
+    behind, ahead = int(match.group(1)), int(match.group(2))
+    return behind, ahead
+
+
+
 # --- Файлы коммита (``git diff-tree --name-status -z``) ---
 #
 # ``-z`` разделяет все элементы NUL, а не только записи: статус, путь и (для

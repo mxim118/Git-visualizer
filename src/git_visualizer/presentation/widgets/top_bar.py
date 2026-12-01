@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from git_visualizer.domain.models import Remote, Repository
+from git_visualizer.domain.models import BranchTrackingStatus, Remote, Repository
 
 _PLACEHOLDER = "—"
 _OPERATION_COLOR = "#2563eb"
@@ -25,10 +25,13 @@ _ERROR_COLOR = "#b91c1c"
 class TopBar(QFrame):
     """Панель с названием приложения, именем репозитория, веткой и кнопками.
 
-    Remote выбирается в списке: Fetch и первый Push (``-u``) выполняются для
-    выбранного remote. Pull и обычный Push работают по настроенному upstream
-    текущей ветки. Виджет не запускает Git и не принимает решений: кнопки только
-    испускают сигналы, а допустимость операции окончательно проверяет Application.
+    Справа от имени текущей ветки показываются Ahead/Behind относительно её
+    upstream — по данным последнего Fetch; при отсутствии/исчезновении upstream
+    выводится отдельное состояние, а не 0/0. Remote выбирается в списке: Fetch и
+    первый Push (``-u``) выполняются для выбранного remote. Pull и обычный Push
+    работают по настроенному upstream текущей ветки. Виджет не запускает Git и не
+    принимает решений: кнопки только испускают сигналы, а допустимость операции
+    окончательно проверяет Application.
     """
 
     refresh_requested = Signal()
@@ -60,6 +63,15 @@ class TopBar(QFrame):
         self.branch_label = QLabel("Ветка: —")
         self.branch_label.setObjectName("current_branch_label")
         self.branch_label.setStyleSheet("color: #334155;")
+
+        # Ahead/Behind текущей ветки — сразу справа от её имени. Значения
+        # относятся к remote-tracking refs последнего Fetch.
+        self.branch_tracking_label = QLabel()
+        self.branch_tracking_label.setObjectName("branch_tracking_label")
+        self.branch_tracking_label.setStyleSheet(
+            "color: #475569; font-size: 12px;"
+        )
+        self.branch_tracking_label.hide()
 
         self.remote_label = QLabel("Remote:")
         self.remote_label.setObjectName("remote_choice_label")
@@ -124,6 +136,7 @@ class TopBar(QFrame):
         layout.addWidget(self.app_title_label)
         layout.addWidget(self.repository_name_label)
         layout.addWidget(self.branch_label)
+        layout.addWidget(self.branch_tracking_label)
         layout.addWidget(self.remote_label)
         layout.addWidget(self.remote_combo)
         layout.addWidget(self.remote_settings_button)
@@ -147,8 +160,58 @@ class TopBar(QFrame):
         self.repository_name_label.setToolTip(str(repository.path))
         self.branch_label.setText(f"Ветка: {_branch_text(repository)}")
         self.branch_label.setToolTip(_branch_tooltip(repository))
+        # Пока данные новой загрузки не пришли, старые Ahead/Behind не показываем.
+        self.clear_branch_tracking()
         self.close_button.setEnabled(True)
         self._update_action_states()
+
+    def set_branch_tracking(
+        self,
+        *,
+        upstream: str | None,
+        status: BranchTrackingStatus | None,
+        upstream_exists: bool = True,
+    ) -> None:
+        """Показывает Ahead/Behind текущей ветки справа от её имени.
+
+        ``upstream=None`` — связь не настроена; ``upstream_exists=False`` —
+        настроенная remote-tracking ветка исчезла («gone»); ``status=None`` при
+        существующем upstream — подсчитать не удалось. Нули вместо этих
+        состояний не подставляются. ``status`` заполняется только при доступном
+        upstream.
+        """
+        if upstream is None:
+            text = "Нет upstream"
+            tooltip = (
+                "У текущей ветки не настроен upstream: Ahead/Behind недоступны."
+            )
+        elif not upstream_exists:
+            text = "Upstream недоступен"
+            tooltip = (
+                f"Настроенный upstream «{upstream}» не найден. Выполните Fetch "
+                "или выберите другую ветку."
+            )
+        elif status is None:
+            text = "Ahead/Behind недоступны"
+            tooltip = (
+                f"Upstream: {upstream}. Не удалось получить Ahead/Behind."
+            )
+        else:
+            text = (
+                f"Ahead {status.ahead_count} / Behind {status.behind_count}"
+            )
+            tooltip = (
+                f"Upstream: {upstream}. Значения на момент последнего Fetch."
+            )
+        self.branch_tracking_label.setText(text)
+        self.branch_tracking_label.setToolTip(tooltip)
+        self.branch_tracking_label.show()
+
+    def clear_branch_tracking(self) -> None:
+        """Скрывает Ahead/Behind (нет текущей ветки или данные ещё не загружены)."""
+        self.branch_tracking_label.clear()
+        self.branch_tracking_label.setToolTip("")
+        self.branch_tracking_label.hide()
 
     def set_remotes(self, remotes: Iterable[Remote]) -> None:
         """Заполняет список настроенных remote, сохраняя прежний выбор, если он есть."""
@@ -194,6 +257,7 @@ class TopBar(QFrame):
         self.repository_name_label.setToolTip("")
         self.branch_label.setText("Ветка: —")
         self.branch_label.setToolTip("")
+        self.clear_branch_tracking()
         self.remote_combo.blockSignals(True)
         self.remote_combo.clear()
         self.remote_combo.blockSignals(False)

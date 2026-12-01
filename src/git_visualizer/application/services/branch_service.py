@@ -1,4 +1,4 @@
-"""Сценарии получения, создания и переключения веток и меток refs.
+"""Сценарии получения, создания и переключения веток, настройки upstream.
 
 Создание и переключение выполняются через ``git switch``. Перед созданием имя
 проверяется по правилам Git (``check-ref-format --branch``); собственная проверка
@@ -7,13 +7,32 @@ Application отсекает только заведомо недопустим�
 изменения конфликтуют с переключением, Git отказывает и репозиторий остаётся
 неизменённым. После успешной операции снимок ``Repository`` устаревает (он
 описывает HEAD на момент открытия) — Presentation переоткрывает репозиторий.
+
+Назначение и снятие upstream работают с выбранной локальной веткой и не зависят
+от HEAD: ветка может быть не текущей, а HEAD — detached. Upstream назначается
+только из уже известных remote-tracking refs; сеть не используется. Ahead/Behind
+считаются по локальным remote-tracking refs на момент последнего Fetch
+(``git rev-list --left-right --count``). Отсутствие upstream, исчезнувшая
+remote-tracking ветка и сбой подсчёта — разные состояния; нули вместо них не
+подставляются.
 """
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 
+from git_visualizer.application.errors import (
+    BranchNotFoundError,
+    UpstreamBranchNotFoundError,
+    UpstreamNotConfiguredError,
+)
 from git_visualizer.application.ports import GitRepositoryFactory
 from git_visualizer.domain.enums import RefKind
-from git_visualizer.domain.models import Branch, RefLabel, Repository
+from git_visualizer.domain.models import (
+    Branch,
+    BranchTrackingStatus,
+    RefLabel,
+    Repository,
+)
+from git_visualizer.infrastructure.git.git_errors import GitError
 
 
 class BranchService:
@@ -118,6 +137,153 @@ class BranchService:
         name = self.validate_branch_name(name)
         git = self._git_repository_factory(repository.path)
         git.switch_branch(name)
+
+    def set_upstream(
+        self, repository: Repository, branch_name: str, upstream: str
+    ) -> None:
+        """Назначает выбранной локальной ветке существующий upstream (FR-BRANCH-09).
+
+        Операция не зависит от HEAD: ветка может быть не текущей, а HEAD —
+        detached. Upstream выбирается только из уже известных remote-tracking
+        refs; сеть не используется и автоматический Fetch не выполняется. До
+        запуска Git проверяются локальная ветка и remote-tracking ref: при
+        отсутствии любого из них команда не выполняется, а прежняя настройка
+        upstream не очищается и не заменяется.
+
+        :raises ValueError: пустое или недопустимое имя ветки/upstream.
+        :raises BranchNotFoundError: локальная ветка не найдена.
+        :raises UpstreamBranchNotFoundError: remote-tracking ветка не найдена.
+        :raises GitError: Git отказал (пробрасывается без изменений).
+        """
+        branch_name = self.validate_branch_name(branch_name)
+        upstream = upstream.strip()
+        if not upstream:
+            raise ValueError("Upstream branch name must not be empty")
+
+        git = self._git_repository_factory(repository.path)
+        branches = git.get_branches()
+        if _find_local_branch(branches, branch_name) is None:
+            raise BranchNotFoundError(branch_name)
+        upstream_branch = _find_remote_branch(branches, upstream)
+        if upstream_branch is None:
+            raise UpstreamBranchNotFoundError(upstream)
+        # Полное имя ref исключает неоднозначность короткого «origin/main».
+        git.set_upstream(branch_name, upstream_branch.ref_name)
+
+    def unset_upstream(self, repository: Repository, branch_name: str) -> None:
+        """Снимает upstream с выбранной локальной ветки (FR-BRANCH-10).
+
+        Удаляется только связь отслеживания: ветка, её коммит и remote-refs не
+        меняются. HEAD не важен — ветка может быть не текущей, а HEAD может быть
+        detached. Если upstream уже не настроен, Git не запускается.
+
+        :raises ValueError: пустое или недопустимое имя.
+        :raises BranchNotFoundError: локальная ветка не найдена.
+        :raises UpstreamNotConfiguredError: у ветки нет настроенного upstream.
+        :raises GitError: Git отказал (пробрасывается без изменений).
+        """
+        branch_name = self.validate_branch_name(branch_name)
+        git = self._git_repository_factory(repository.path)
+        branch = _find_local_branch(git.get_branches(), branch_name)
+        if branch is None:
+            raise BranchNotFoundError(branch_name)
+        if branch.upstream is None:
+            raise UpstreamNotConfiguredError(branch_name)
+        git.unset_upstream(branch_name)
+
+    def get_tracking_statuses(
+        self, repository: Repository, branches: Iterable[Branch]
+    ) -> Mapping[str, BranchTrackingStatus | None]:
+        """Ahead/Behind локальных веток относительно их upstream (FR-BRANCH-11).
+
+        Для каждой локальной ветки с настроенным upstream полный ref находится
+        по уже загруженному списку ``branches``: сначала среди remote-tracking
+        веток, затем среди локальных (upstream может быть локальной веткой при
+        ``branch.<имя>.remote = .``). Полный ref обязателен: короткое имя вроде
+        ``origin/main`` неоднозначно, если существует локальная ветка того же
+        имени (решение 18). Запросы ``git rev-list`` идут последовательно в том
+        же фоновом worker'е, который загрузил ``branches``.
+
+        Ключ результата — имя локальной ветки. Значение ``None`` означает, что
+        upstream настроен и его ref существует, но посчитать расхождение не
+        удалось. Ветки без upstream и ветки, у которых upstream «gone» (ref
+        удалён), в результате отсутствуют: это отдельные состояния, которые
+        Presentation различает по ``Branch.upstream``. Сеть не используется —
+        значения относятся к remote-tracking refs последнего Fetch.
+
+        :param repository: снимок репозитория (нужен только путь).
+        :param branches: уже загруженный список веток.
+        :raises GitError: ошибка создания доступа к репозиторию.
+        """
+        branches = tuple(branches)
+        remote_refs = {
+            branch.name: branch.ref_name
+            for branch in branches
+            if branch.is_remote
+        }
+        local_refs = {
+            branch.name: branch.ref_name
+            for branch in branches
+            if not branch.is_remote
+        }
+        git = self._git_repository_factory(repository.path)
+        statuses: dict[str, BranchTrackingStatus | None] = {}
+        for branch in branches:
+            if (
+                branch.is_remote
+                or branch.upstream is None
+                or branch.commit_hash is None
+            ):
+                continue
+            upstream_ref = remote_refs.get(branch.upstream) or local_refs.get(
+                branch.upstream
+            )
+            if upstream_ref is None:
+                continue  # upstream «gone»: настроен, но remote-tracking ref удалён
+            try:
+                behind, ahead = git.get_ahead_behind(
+                    upstream_ref=upstream_ref,
+                    local_branch_ref=branch.ref_name,
+                )
+            except GitError:
+                # Ошибка чтения одной ветки не должна скрывать остальные ветки:
+                # Presentation покажет «Не удалось получить», а не 0/0.
+                statuses[branch.name] = None
+                continue
+            statuses[branch.name] = BranchTrackingStatus(
+                local_branch=branch.name,
+                upstream=branch.upstream,
+                ahead_count=ahead,
+                behind_count=behind,
+            )
+        return statuses
+
+
+
+def _find_local_branch(
+    branches: Sequence[Branch], name: str
+) -> Branch | None:
+    return next(
+        (
+            branch
+            for branch in branches
+            if not branch.is_remote and branch.name == name
+        ),
+        None,
+    )
+
+
+def _find_remote_branch(
+    branches: Sequence[Branch], name: str
+) -> Branch | None:
+    return next(
+        (
+            branch
+            for branch in branches
+            if branch.is_remote and branch.name == name
+        ),
+        None,
+    )
 
 
 def build_ref_labels(

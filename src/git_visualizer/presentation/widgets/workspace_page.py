@@ -56,7 +56,9 @@ class WorkspacePage(QWidget):
     Changes. Панель веток сообщает выбранный коммит (для создания от него),
     открывает отдельное окно создания ветки и передаёт запросы
     создания/переключения веток сигналами ``branch_create_requested`` и
-    ``branch_switch_requested``.
+    ``branch_switch_requested``, а запросы назначения/снятия upstream —
+    сигналами ``branch_set_upstream_requested`` и
+    ``branch_unset_upstream_requested``.
 
     Ручку ``main_splitter`` можно утянуть до края: верхняя область (граф с боковыми
     панелями) или нижняя панель Changes исчезают. Тогда на месте исчезнувшей панели
@@ -84,6 +86,8 @@ class WorkspacePage(QWidget):
     changes_commit_requested = Signal()  # открыть окно сообщения коммита
     branch_create_requested = Signal(str, object)  # имя, hash коммита или None
     branch_switch_requested = Signal(str)  # имя локальной ветки
+    branch_set_upstream_requested = Signal(str, str)  # локальная ветка, upstream
+    branch_unset_upstream_requested = Signal(str)  # локальная ветка
     older_history_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -202,6 +206,12 @@ class WorkspacePage(QWidget):
         self.branches_panel.switch_branch_requested.connect(
             self.branch_switch_requested
         )
+        self.branches_panel.set_upstream_requested.connect(
+            self.branch_set_upstream_requested
+        )
+        self.branches_panel.unset_upstream_requested.connect(
+            self.branch_unset_upstream_requested
+        )
         self.history_notice.load_more_requested.connect(
             self.older_history_requested.emit
         )
@@ -249,6 +259,7 @@ class WorkspacePage(QWidget):
 
         self.top_bar.set_repository(data.repository)
         self.top_bar.set_remotes(data.remotes)
+        self._update_top_bar_tracking(data)
         self.graph_view.set_graph(
             data.layout,
             commits=data.commits,
@@ -257,7 +268,9 @@ class WorkspacePage(QWidget):
         if self._selected_commit_hash is not None:
             # set_graph пересоздаёт узлы, поэтому выделение возвращается отдельно.
             self.graph_view.select_commit(self._selected_commit_hash)
-        self.branches_panel.set_branches(data.branches, data.remotes)
+        self.branches_panel.set_branches(
+            data.branches, data.remotes, data.tracking_statuses
+        )
         self.branches_panel.set_selected_commit(selected_commit)
 
         if selected_commit is None:
@@ -365,6 +378,38 @@ class WorkspacePage(QWidget):
             self.history_notice.show_loading()
         else:
             self.history_notice.show_truncated(len(data.commits))
+
+    def _update_top_bar_tracking(self, data: WorkspaceData) -> None:
+        """Ahead/Behind текущей ветки в верхней панели (FR-BRANCH-11).
+
+        Показывается только для обычной локальной ветки: при detached HEAD и
+        unborn-ветке отдельной строки нет (состояние HEAD уже описано в
+        ``branch_label``). Для не текущих веток данные остаются в подсказках
+        списка веток.
+        """
+        current = next(
+            (
+                branch
+                for branch in data.branches
+                if branch.is_current and not branch.is_remote
+            ),
+            None,
+        )
+        if (
+            current is None
+            or data.repository.is_detached
+            or data.repository.is_unborn
+        ):
+            self.top_bar.clear_branch_tracking()
+            return
+        if current.upstream is None:
+            self.top_bar.set_branch_tracking(upstream=None, status=None)
+            return
+        self.top_bar.set_branch_tracking(
+            upstream=current.upstream,
+            status=data.tracking_statuses.get(current.name),
+            upstream_exists=current.name in data.tracking_statuses,
+        )
 
     # --- кнопки возврата свернутых панелей ---
 

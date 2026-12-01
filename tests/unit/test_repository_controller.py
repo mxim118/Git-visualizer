@@ -35,6 +35,7 @@ from git_visualizer.domain.enums import (
 )
 from git_visualizer.domain.models import (
     Branch,
+    BranchTrackingStatus,
     ChangedFile,
     Commit,
     Diff,
@@ -182,13 +183,25 @@ class FakeHistoryService:
 
 
 class FakeBranchService:
-    def __init__(self, branches: tuple[Branch, ...]) -> None:
+    def __init__(
+        self,
+        branches: tuple[Branch, ...],
+        tracking_statuses: dict[str, object] | None = None,
+    ) -> None:
         self.branches = branches
+        self.tracking_statuses = tracking_statuses or {}
         self.created: list[tuple[str, str | None]] = []
         self.switched: list[str] = []
+        self.upstreams_set: list[tuple[str, str]] = []
+        self.upstreams_unset: list[str] = []
 
     def get_branches(self, repository: Repository) -> tuple[Branch, ...]:
         return self.branches
+
+    def get_tracking_statuses(
+        self, repository: Repository, branches: tuple[Branch, ...]
+    ) -> dict[str, object]:
+        return self.tracking_statuses
 
     def create_branch(
         self, repository: Repository, name: str, *, start_point: str | None = None
@@ -197,6 +210,14 @@ class FakeBranchService:
 
     def switch_branch(self, repository: Repository, name: str) -> None:
         self.switched.append(name)
+
+    def set_upstream(
+        self, repository: Repository, branch_name: str, upstream: str
+    ) -> None:
+        self.upstreams_set.append((branch_name, upstream))
+
+    def unset_upstream(self, repository: Repository, branch_name: str) -> None:
+        self.upstreams_unset.append(branch_name)
 
 
 class FakeDiffService:
@@ -516,6 +537,7 @@ def build_controller(
     remote_service: FakeRemoteService | None = None,
     identity_service: FakeIdentityService | None = None,
     history_limit: int = DEFAULT_HISTORY_LIMIT,
+    branch_service: FakeBranchService | None = None,
 ) -> tuple[
     RepositoryController,
     FakeRepositoryService,
@@ -536,7 +558,7 @@ def build_controller(
     controller = RepositoryController(
         repository_service=repository_service,
         history_service=history_service,
-        branch_service=FakeBranchService(branches),
+        branch_service=branch_service or FakeBranchService(branches),
         graph_service=GraphService(),
         diff_service=diff_service,
         changes_service=changes_service or FakeChangesService(),
@@ -1970,3 +1992,118 @@ def test_identity_operations_require_open_repository(qt_app) -> None:
     assert controller.load_identity() is False
     assert controller.update_local_identity("Local", "local@example.com") is False
     assert controller.update_global_identity("Global", "global@example.com") is False
+
+
+# --- upstream и Ahead/Behind через контроллер ---
+
+
+def test_workspace_contains_tracking_statuses(qt_app, tmp_path: Path) -> None:
+    commit = make_commit("only")
+    status = BranchTrackingStatus(
+        local_branch="main",
+        upstream="origin/main",
+        ahead_count=2,
+        behind_count=3,
+    )
+    branches = (
+        Branch(
+            name="main",
+            is_remote=False,
+            is_current=True,
+            commit_hash=commit.hash,
+            upstream="origin/main",
+        ),
+        Branch(
+            name="origin/main",
+            is_remote=True,
+            is_current=False,
+            commit_hash=commit.hash,
+        ),
+    )
+    branch_service = FakeBranchService(
+        branches, tracking_statuses={"main": status}
+    )
+    controller, _, _, _ = build_controller(
+        repository=make_repository(tmp_path, head_commit=commit.hash),
+        commits=(commit,),
+        branches=branches,
+        branch_service=branch_service,
+    )
+
+    controller.open_repository(str(tmp_path))
+    wait_until(qt_app, lambda: controller.workspace is not None)
+
+    assert controller.workspace is not None
+    assert controller.workspace.tracking_statuses == {"main": status}
+    controller.wait_for_done()
+
+
+def test_set_and_unset_upstream_run_in_background_and_reload_workspace(
+    qt_app, tmp_path: Path
+) -> None:
+    commit = make_commit("only")
+    branches = (
+        Branch(
+            name="main",
+            is_remote=False,
+            is_current=True,
+            commit_hash=commit.hash,
+        ),
+        Branch(
+            name="dev",
+            is_remote=False,
+            is_current=False,
+            commit_hash=commit.hash,
+        ),
+        Branch(
+            name="origin/main",
+            is_remote=True,
+            is_current=False,
+            commit_hash=commit.hash,
+        ),
+    )
+    branch_service = FakeBranchService(branches)
+    controller, _, _, _ = build_controller(
+        repository=make_repository(tmp_path, head_commit=commit.hash),
+        commits=(commit,),
+        branches=branches,
+        branch_service=branch_service,
+    )
+    started: list[tuple[str, str]] = []
+    succeeded: list[tuple[str, str]] = []
+    loaded: list[WorkspaceData] = []
+    controller.branch_operation_started.connect(
+        lambda operation, name: started.append((operation, name))
+    )
+    controller.branch_operation_succeeded.connect(
+        lambda operation, name: succeeded.append((operation, name))
+    )
+    controller.repository_loaded.connect(loaded.append)
+
+    controller.open_repository(str(tmp_path))
+    wait_until(qt_app, lambda: controller.workspace is not None)
+    assert len(loaded) == 1
+
+    assert controller.set_upstream("dev", "origin/main") is True
+    wait_until(qt_app, lambda: len(loaded) == 2)
+
+    assert branch_service.upstreams_set == [("dev", "origin/main")]
+    assert started == [("set-upstream", "dev")]
+    assert succeeded == [("set-upstream", "dev")]
+
+    assert controller.unset_upstream("dev") is True
+    wait_until(qt_app, lambda: len(loaded) == 3)
+
+    assert branch_service.upstreams_unset == ["dev"]
+    assert started[-1] == ("unset-upstream", "dev")
+    assert succeeded[-1] == ("unset-upstream", "dev")
+    controller.wait_for_done()
+
+
+def test_upstream_operations_require_open_repository(qt_app) -> None:
+    controller, _, _, _ = build_controller(
+        repository=make_repository(Path("repo"), head_commit=None)
+    )
+
+    assert controller.set_upstream("main", "origin/main") is False
+    assert controller.unset_upstream("main") is False

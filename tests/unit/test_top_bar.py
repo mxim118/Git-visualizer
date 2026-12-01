@@ -2,7 +2,11 @@
 
 from pathlib import Path
 
-from git_visualizer.domain.models import Remote, Repository
+from git_visualizer.domain.models import (
+    BranchTrackingStatus,
+    Remote,
+    Repository,
+)
 from git_visualizer.presentation.widgets.top_bar import TopBar
 
 HEAD = "a" * 40
@@ -236,4 +240,103 @@ def test_clear_resets_remotes_and_status(qt_app) -> None:
     assert bar.remote_combo.count() == 0
     assert bar.selected_remote is None
     assert bar.remote_status_label.isHidden()
+    assert bar.branch_tracking_label.isHidden()
     assert not bar.fetch_button.isEnabled()
+
+
+# --- Ahead/Behind текущей ветки (FR-BRANCH-11) ---
+
+
+def tracking(ahead: int = 2, behind: int = 3) -> BranchTrackingStatus:
+    return BranchTrackingStatus(
+        local_branch="main",
+        upstream="origin/main",
+        ahead_count=ahead,
+        behind_count=behind,
+    )
+
+
+def test_tracking_label_is_hidden_until_data_is_loaded(qt_app) -> None:
+    bar = TopBar()
+    bar.set_repository(repository())
+
+    assert bar.branch_tracking_label.isHidden()
+
+
+def test_tracking_label_is_right_of_the_current_branch_name(qt_app) -> None:
+    bar = TopBar()
+
+    layout = bar.layout()
+    assert layout is not None
+    assert layout.indexOf(bar.branch_tracking_label) == (
+        layout.indexOf(bar.branch_label) + 1
+    )
+
+
+def test_tracking_label_shows_ahead_and_behind(qt_app) -> None:
+    bar = TopBar()
+    bar.set_repository(repository())
+
+    bar.set_branch_tracking(upstream="origin/main", status=tracking())
+
+    assert not bar.branch_tracking_label.isHidden()
+    assert bar.branch_tracking_label.text() == "Ahead 2 / Behind 3"
+    assert "origin/main" in bar.branch_tracking_label.toolTip()
+    assert "последнего Fetch" in bar.branch_tracking_label.toolTip()
+
+
+def test_tracking_label_shows_explicit_zero_zero(qt_app) -> None:
+    bar = TopBar()
+    bar.set_repository(repository())
+
+    bar.set_branch_tracking(upstream="origin/main", status=tracking(0, 0))
+
+    assert bar.branch_tracking_label.text() == "Ahead 0 / Behind 0"
+    assert "0/0" not in bar.branch_tracking_label.text()
+
+
+def test_tracking_label_shows_missing_upstream_state(qt_app) -> None:
+    bar = TopBar()
+    bar.set_repository(repository())
+
+    bar.set_branch_tracking(upstream=None, status=None)
+
+    assert bar.branch_tracking_label.text() == "Нет upstream"
+    assert "не настроен" in bar.branch_tracking_label.toolTip()
+    assert "Ahead 0" not in bar.branch_tracking_label.text()
+
+
+def test_tracking_label_shows_gone_upstream_state(qt_app) -> None:
+    bar = TopBar()
+    bar.set_repository(repository())
+
+    bar.set_branch_tracking(
+        upstream="origin/main", status=None, upstream_exists=False
+    )
+
+    assert bar.branch_tracking_label.text() == "Upstream недоступен"
+    assert "origin/main" in bar.branch_tracking_label.toolTip()
+    assert "Fetch" in bar.branch_tracking_label.toolTip()
+    assert "Ahead 0" not in bar.branch_tracking_label.text()
+
+
+def test_tracking_label_shows_count_failure_state(qt_app) -> None:
+    bar = TopBar()
+    bar.set_repository(repository())
+
+    bar.set_branch_tracking(upstream="origin/main", status=None)
+
+    assert bar.branch_tracking_label.text() == "Ahead/Behind недоступны"
+    assert "Не удалось получить" in bar.branch_tracking_label.toolTip()
+    assert "Ahead 0" not in bar.branch_tracking_label.text()
+
+
+def test_new_repository_hides_stale_tracking_until_reloaded(qt_app) -> None:
+    bar = TopBar()
+    bar.set_repository(repository())
+    bar.set_branch_tracking(upstream="origin/main", status=tracking())
+
+    bar.set_repository(repository(branch="dev"))
+
+    assert bar.branch_tracking_label.isHidden()
+    assert bar.branch_tracking_label.text() == ""

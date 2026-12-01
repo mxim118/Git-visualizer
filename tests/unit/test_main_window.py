@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from PySide6.QtCore import QSettings, QSize, QTimer
 from PySide6.QtGui import QFontMetrics
-from PySide6.QtWidgets import QFileDialog, QFrame, QLabel, QMessageBox
+from PySide6.QtWidgets import QDialog, QFileDialog, QFrame, QLabel, QMessageBox
 
 from git_visualizer import __version__
 from git_visualizer.application.errors import (
@@ -214,9 +214,25 @@ class FakeHistoryService:
 class FakeBranchService:
     def __init__(self, branches: tuple[Branch, ...]) -> None:
         self.branches = branches
+        self.tracking_statuses: dict[str, object] = {}
+        self.upstreams_set: list[tuple[str, str]] = []
+        self.upstreams_unset: list[str] = []
 
     def get_branches(self, repository: Repository) -> tuple[Branch, ...]:
         return self.branches
+
+    def get_tracking_statuses(
+        self, repository: Repository, branches: tuple[Branch, ...]
+    ) -> dict[str, object]:
+        return self.tracking_statuses
+
+    def set_upstream(
+        self, repository: Repository, branch_name: str, upstream: str
+    ) -> None:
+        self.upstreams_set.append((branch_name, upstream))
+
+    def unset_upstream(self, repository: Repository, branch_name: str) -> None:
+        self.upstreams_unset.append(branch_name)
 
 
 class FakeDiffService:
@@ -509,6 +525,7 @@ def build_controller(
     remote_service: FakeRemoteService | None = None,
     identity_service: FakeIdentityService | None = None,
     environment_service: FakeEnvironmentService | None = None,
+    branch_service: FakeBranchService | None = None,
 ) -> tuple[RepositoryController, FakeHistoryService]:
     history = FakeHistoryService(commits, error=history_error)
     controller = RepositoryController(
@@ -520,7 +537,7 @@ def build_controller(
             init_confirmation_error=init_confirmation_error,
         ),
         history_service=history,
-        branch_service=FakeBranchService(branches),
+        branch_service=branch_service or FakeBranchService(branches),
         graph_service=GraphService(),
         diff_service=FakeDiffService(
             files, diff, files_error=files_error, diff_error=diff_error
@@ -3485,4 +3502,124 @@ def test_close_without_waiting_returns_immediately(
     # Отпускаем задачу, чтобы тест не оставлял работающий поток.
     environment.release.set()
     assert controller.wait_for_done(5000)
+
+
+# --- upstream выбранной локальной ветки (FR-BRANCH-09/10) ---
+
+
+def open_workspace_with_upstream_branch(
+    qt_app,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    upstream: str | None,
+) -> tuple[MainWindow, FakeBranchService]:
+    commit = make_commit("only")
+    branches = (
+        Branch(
+            name="main",
+            is_remote=False,
+            is_current=True,
+            commit_hash=commit.hash,
+        ),
+        Branch(
+            name="dev",
+            is_remote=False,
+            is_current=False,
+            commit_hash=commit.hash,
+            upstream=upstream,
+        ),
+        Branch(
+            name="origin/main",
+            is_remote=True,
+            is_current=False,
+            commit_hash=commit.hash,
+        ),
+    )
+    branch_service = FakeBranchService(branches)
+    controller, _ = build_controller(
+        repository=make_repository(tmp_path, head_commit=commit.hash),
+        commits=(commit,),
+        branches=branches,
+        branch_service=branch_service,
+    )
+    patch_folder_dialog(monkeypatch, tmp_path)
+    window = MainWindow(controller, memory_settings())
+    window.start_screen.open_button.click()
+    wait_until(qt_app, lambda: window.workspace_page.workspace_data is not None)
+    return window, branch_service
+
+
+def install_fake_upstream_dialog(
+    panel, *, upstream: str | None, unset: bool
+) -> list[Branch]:
+    branches: list[Branch] = []
+
+    class FakeDialog:
+        unset_requested = unset
+        selected_upstream = upstream
+
+        def exec(self) -> QDialog.DialogCode:
+            return QDialog.DialogCode.Accepted
+
+    def make_dialog(branch: Branch) -> FakeDialog:
+        branches.append(branch)
+        return FakeDialog()
+
+    panel._create_upstream_dialog = make_dialog  # type: ignore[method-assign]
+    return branches
+
+
+def test_upstream_set_action_uses_selected_non_current_branch(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, branch_service = open_workspace_with_upstream_branch(
+        qt_app, tmp_path, monkeypatch, upstream=None
+    )
+    try:
+        panel = window.workspace_page.branches_panel
+        shown_branches = install_fake_upstream_dialog(
+            panel, upstream="origin/main", unset=False
+        )
+        assert panel.select_branch("dev")
+
+        panel.upstream_button.click()
+
+        wait_until(
+            qt_app,
+            lambda: branch_service.upstreams_set == [("dev", "origin/main")],
+        )
+        wait_until(
+            qt_app,
+            lambda: window.statusBar().currentMessage()
+            == "Ветка «dev» отслеживает «origin/main».",
+        )
+        assert [branch.name for branch in shown_branches] == ["dev"]
+        assert "dev" in window.statusBar().currentMessage()
+    finally:
+        window.close()
+
+
+def test_upstream_unset_action_uses_selected_branch(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, branch_service = open_workspace_with_upstream_branch(
+        qt_app, tmp_path, monkeypatch, upstream="origin/main"
+    )
+    try:
+        panel = window.workspace_page.branches_panel
+        install_fake_upstream_dialog(panel, upstream=None, unset=True)
+        assert panel.select_branch("dev")
+
+        panel.upstream_button.click()
+
+        wait_until(qt_app, lambda: branch_service.upstreams_unset == ["dev"])
+        wait_until(
+            qt_app,
+            lambda: window.statusBar().currentMessage()
+            == "Upstream снят с ветки «dev».",
+        )
+        assert "dev" in window.statusBar().currentMessage()
+    finally:
+        window.close()
 

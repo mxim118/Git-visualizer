@@ -4,9 +4,19 @@ from pathlib import Path
 
 import pytest
 
+from git_visualizer.application.errors import (
+    BranchNotFoundError,
+    UpstreamBranchNotFoundError,
+    UpstreamNotConfiguredError,
+)
 from git_visualizer.application.services.branch_service import BranchService, build_ref_labels
 from git_visualizer.domain.enums import RefKind
-from git_visualizer.domain.models import Branch, RefLabel, Repository
+from git_visualizer.domain.models import (
+    Branch,
+    BranchTrackingStatus,
+    RefLabel,
+    Repository,
+)
 from git_visualizer.infrastructure.git.git_errors import GitCommandError
 
 H1, H2, H3 = "1" * 40, "2" * 40, "3" * 40
@@ -37,15 +47,26 @@ class FakeGit:
         validation_error: Exception | None = None,
         create_error: Exception | None = None,
         switch_error: Exception | None = None,
+        ahead_behind: dict[tuple[str, str], tuple[int, int]] | None = None,
+        ahead_behind_error: Exception | None = None,
+        set_upstream_error: Exception | None = None,
+        unset_upstream_error: Exception | None = None,
     ) -> None:
         self.branches = branches
         self.error = error
         self.validation_error = validation_error
         self.create_error = create_error
         self.switch_error = switch_error
+        self.ahead_behind = ahead_behind or {}
+        self.ahead_behind_error = ahead_behind_error
+        self.set_upstream_error = set_upstream_error
+        self.unset_upstream_error = unset_upstream_error
         self.validated: list[str] = []
         self.created: list[tuple[str, str | None]] = []
         self.switched: list[str] = []
+        self.ahead_behind_calls: list[tuple[str, str]] = []
+        self.upstreams_set: list[tuple[str, str]] = []
+        self.upstreams_unset: list[str] = []
 
     def get_branches(self) -> tuple[Branch, ...]:
         if self.error is not None:
@@ -66,6 +87,24 @@ class FakeGit:
         self.switched.append(name)
         if self.switch_error is not None:
             raise self.switch_error
+
+    def get_ahead_behind(
+        self, *, upstream_ref: str, local_branch_ref: str
+    ) -> tuple[int, int]:
+        self.ahead_behind_calls.append((upstream_ref, local_branch_ref))
+        if self.ahead_behind_error is not None:
+            raise self.ahead_behind_error
+        return self.ahead_behind.get((upstream_ref, local_branch_ref), (0, 0))
+
+    def set_upstream(self, branch_name: str, upstream_ref: str) -> None:
+        self.upstreams_set.append((branch_name, upstream_ref))
+        if self.set_upstream_error is not None:
+            raise self.set_upstream_error
+
+    def unset_upstream(self, branch_name: str) -> None:
+        self.upstreams_unset.append(branch_name)
+        if self.unset_upstream_error is not None:
+            raise self.unset_upstream_error
 
 
 def service_for(fake: FakeGit, requested: list[Path] | None = None) -> BranchService:
@@ -417,3 +456,353 @@ def test_create_and_switch_errors_are_propagated_unchanged(tmp_path: Path) -> No
 
     assert created.value is create_error
     assert switched.value is switch_error
+
+
+# --- set_upstream / unset_upstream (FR-BRANCH-09/10) ---
+
+
+def test_set_upstream_uses_full_remote_ref_for_selected_branch(
+    tmp_path: Path,
+) -> None:
+    fake = FakeGit(
+        (local("main", H1, current=True), local("dev", H2), remote("origin/main", H1))
+    )
+
+    service_for(fake).set_upstream(make_repository(tmp_path), "dev", "origin/main")
+
+    # Короткое имя origin/main неоднозначно рядом с локальной веткой того же
+    # имени, поэтому Infrastructure получает полный ref.
+    assert fake.upstreams_set == [("dev", "refs/remotes/origin/main")]
+
+
+def test_set_upstream_works_for_current_and_non_current_branch(
+    tmp_path: Path,
+) -> None:
+    fake = FakeGit(
+        (
+            local("main", H1, current=True),
+            local("dev", H2),
+            remote("origin/main", H1),
+        )
+    )
+    service = service_for(fake)
+
+    service.set_upstream(make_repository(tmp_path), "main", "origin/main")
+    service.set_upstream(make_repository(tmp_path), "dev", "origin/main")
+
+    assert fake.upstreams_set == [
+        ("main", "refs/remotes/origin/main"),
+        ("dev", "refs/remotes/origin/main"),
+    ]
+
+
+def test_set_upstream_does_not_depend_on_head(tmp_path: Path) -> None:
+    # Detached HEAD: repository.current_branch is None, но выбранная ветка известна.
+    repository = make_repository(tmp_path, branch=None, head=H1)
+    fake = FakeGit((local("main", H1), local("dev", H2), remote("origin/main", H1)))
+
+    service_for(fake).set_upstream(repository, "dev", "origin/main")
+
+    assert fake.upstreams_set == [("dev", "refs/remotes/origin/main")]
+
+
+def test_set_upstream_supports_several_remotes(tmp_path: Path) -> None:
+    fake = FakeGit(
+        (
+            local("main", H1),
+            remote("origin/main", H1),
+            remote("backup/main", H2),
+        )
+    )
+
+    service_for(fake).set_upstream(make_repository(tmp_path), "main", "backup/main")
+
+    assert fake.upstreams_set == [("main", "refs/remotes/backup/main")]
+
+
+def test_set_upstream_rejects_missing_local_branch_without_git(
+    tmp_path: Path,
+) -> None:
+    fake = FakeGit((local("main", H1), remote("origin/main", H1)))
+
+    with pytest.raises(BranchNotFoundError) as info:
+        service_for(fake).set_upstream(make_repository(tmp_path), "gone", "origin/main")
+
+    assert info.value.branch_name == "gone"
+    assert fake.upstreams_set == []
+
+
+def test_set_upstream_rejects_missing_remote_branch_without_changing_config(
+    tmp_path: Path,
+) -> None:
+    fake = FakeGit((local("main", H1), local("dev", H2), remote("origin/main", H1)))
+
+    with pytest.raises(UpstreamBranchNotFoundError) as info:
+        service_for(fake).set_upstream(
+            make_repository(tmp_path), "dev", "origin/missing"
+        )
+
+    assert info.value.upstream == "origin/missing"
+    # Git не запускался: прежний upstream (если был) не очищен и не заменён.
+    assert fake.upstreams_set == []
+
+
+@pytest.mark.parametrize("branch", ["", "   ", "-bad", "dev@{1}"])
+def test_set_upstream_validates_branch_name(tmp_path: Path, branch: str) -> None:
+    fake = FakeGit((local("main", H1), remote("origin/main", H1)))
+
+    with pytest.raises(ValueError):
+        service_for(fake).set_upstream(make_repository(tmp_path), branch, "origin/main")
+
+    assert fake.upstreams_set == []
+
+
+def test_set_upstream_requires_non_empty_upstream(tmp_path: Path) -> None:
+    fake = FakeGit((local("main", H1), remote("origin/main", H1)))
+
+    with pytest.raises(ValueError):
+        service_for(fake).set_upstream(make_repository(tmp_path), "main", "   ")
+
+    assert fake.upstreams_set == []
+
+
+def test_set_upstream_git_error_is_propagated_unchanged(tmp_path: Path) -> None:
+    error = GitCommandError(
+        128, stderr="fatal: cannot set up tracking information\n"
+    )
+    fake = FakeGit(
+        (local("main", H1), remote("origin/main", H1)), set_upstream_error=error
+    )
+
+    with pytest.raises(GitCommandError) as info:
+        service_for(fake).set_upstream(make_repository(tmp_path), "main", "origin/main")
+
+    assert info.value is error
+
+
+def test_unset_upstream_calls_port_for_selected_branch(tmp_path: Path) -> None:
+    fake = FakeGit(
+        (
+            local("main", H1, upstream="origin/main"),
+            local("dev", H2, upstream="origin/main"),
+        )
+    )
+
+    service_for(fake).unset_upstream(make_repository(tmp_path), "dev")
+
+    assert fake.upstreams_unset == ["dev"]
+
+
+def test_unset_upstream_does_not_depend_on_head(tmp_path: Path) -> None:
+    repository = make_repository(tmp_path, branch=None, head=H1)
+    fake = FakeGit((local("main", H1, upstream="origin/main"),))
+
+    service_for(fake).unset_upstream(repository, "main")
+
+    assert fake.upstreams_unset == ["main"]
+
+
+def test_unset_upstream_rejects_branch_without_upstream(tmp_path: Path) -> None:
+    fake = FakeGit((local("main", H1),))
+
+    with pytest.raises(UpstreamNotConfiguredError) as info:
+        service_for(fake).unset_upstream(make_repository(tmp_path), "main")
+
+    assert info.value.branch_name == "main"
+    assert fake.upstreams_unset == []
+
+
+def test_unset_upstream_rejects_missing_branch(tmp_path: Path) -> None:
+    fake = FakeGit((local("main", H1, upstream="origin/main"),))
+
+    with pytest.raises(BranchNotFoundError):
+        service_for(fake).unset_upstream(make_repository(tmp_path), "gone")
+
+    assert fake.upstreams_unset == []
+
+
+def test_unset_upstream_git_error_is_propagated_unchanged(tmp_path: Path) -> None:
+    error = GitCommandError(128, stderr="fatal: branch 'main' has no upstream\n")
+    fake = FakeGit(
+        (local("main", H1, upstream="origin/main"),), unset_upstream_error=error
+    )
+
+    with pytest.raises(GitCommandError) as info:
+        service_for(fake).unset_upstream(make_repository(tmp_path), "main")
+
+    assert info.value is error
+
+
+# --- get_tracking_statuses (FR-BRANCH-11) ---
+
+
+def test_tracking_statuses_zero_zero_are_reported_as_zero(
+    tmp_path: Path,
+) -> None:
+    branches = (
+        local("main", H1, current=True, upstream="origin/main"),
+        remote("origin/main", H1),
+    )
+    fake = FakeGit(
+        branches,
+        ahead_behind={
+            ("refs/remotes/origin/main", "refs/heads/main"): (0, 0)
+        },
+    )
+
+    statuses = service_for(fake).get_tracking_statuses(
+        make_repository(tmp_path), branches
+    )
+
+    assert statuses == {
+        "main": BranchTrackingStatus(
+            local_branch="main", upstream="origin/main", ahead_count=0, behind_count=0
+        )
+    }
+
+
+def test_tracking_statuses_left_column_is_behind_and_right_is_ahead(
+    tmp_path: Path,
+) -> None:
+    branches = (
+        local("main", H1, upstream="origin/main"),
+        remote("origin/main", H2),
+    )
+    # rev-list --left-right --count upstream...local → (behind, ahead)
+    fake = FakeGit(
+        branches,
+        ahead_behind={("refs/remotes/origin/main", "refs/heads/main"): (3, 2)},
+    )
+
+    (status,) = service_for(fake).get_tracking_statuses(
+        make_repository(tmp_path), branches
+    ).values()
+
+    assert status.ahead_count == 2
+    assert status.behind_count == 3
+
+
+def test_tracking_statuses_uses_full_refs_for_ambiguous_names(
+    tmp_path: Path,
+) -> None:
+    # Локальная ветка origin/main делает короткое имя неоднозначным.
+    branches = (
+        local("main", H1, current=True, upstream="origin/main"),
+        local("origin/main", H2),
+        remote("origin/main", H3),
+    )
+    fake = FakeGit(branches)
+
+    service_for(fake).get_tracking_statuses(make_repository(tmp_path), branches)
+
+    assert fake.ahead_behind_calls == [
+        ("refs/remotes/origin/main", "refs/heads/main")
+    ]
+
+
+def test_tracking_statuses_supports_multiple_remotes(tmp_path: Path) -> None:
+    branches = (
+        local("main", H1, upstream="backup/main"),
+        remote("origin/main", H1),
+        remote("backup/main", H2),
+    )
+    fake = FakeGit(branches)
+
+    service_for(fake).get_tracking_statuses(make_repository(tmp_path), branches)
+
+    assert fake.ahead_behind_calls == [
+        ("refs/remotes/backup/main", "refs/heads/main")
+    ]
+
+
+def test_tracking_statuses_supports_local_upstream(tmp_path: Path) -> None:
+    # branch.<имя>.remote = ".": upstream — локальная ветка.
+    branches = (
+        local("on-local", H1, upstream="main"),
+        local("main", H2),
+    )
+    fake = FakeGit(branches)
+
+    service_for(fake).get_tracking_statuses(make_repository(tmp_path), branches)
+
+    assert fake.ahead_behind_calls == [
+        ("refs/heads/main", "refs/heads/on-local")
+    ]
+
+
+def test_tracking_statuses_skips_remote_branches_and_branches_without_upstream(
+    tmp_path: Path,
+) -> None:
+    branches = (
+        local("main", H1, upstream="origin/main"),
+        local("plain", H2),
+        remote("origin/main", H1),
+    )
+    fake = FakeGit(branches)
+
+    statuses = service_for(fake).get_tracking_statuses(
+        make_repository(tmp_path), branches
+    )
+
+    assert list(statuses) == ["main"]
+    assert len(fake.ahead_behind_calls) == 1
+
+
+def test_tracking_statuses_skips_gone_upstream_but_branch_keeps_configuration(
+    tmp_path: Path,
+) -> None:
+    branches = (local("feature", H1, upstream="origin/feature"),)
+    fake = FakeGit(branches)
+
+    statuses = service_for(fake).get_tracking_statuses(
+        make_repository(tmp_path), branches
+    )
+
+    assert statuses == {}
+    assert branches[0].upstream == "origin/feature"
+    assert fake.ahead_behind_calls == []
+
+
+def test_tracking_statuses_marks_count_failure_as_none_not_zero(
+    tmp_path: Path,
+) -> None:
+    branches = (
+        local("main", H1, upstream="origin/main"),
+        remote("origin/main", H2),
+    )
+    fake = FakeGit(branches, ahead_behind_error=GitCommandError(128, stderr="fatal\n"))
+
+    statuses = service_for(fake).get_tracking_statuses(
+        make_repository(tmp_path), branches
+    )
+
+    assert statuses == {"main": None}
+
+
+def test_tracking_statuses_skips_unborn_branch(tmp_path: Path) -> None:
+    branches = (local("fresh", None, current=True, upstream="origin/main"),)
+    fake = FakeGit(branches)
+
+    statuses = service_for(fake).get_tracking_statuses(
+        make_repository(tmp_path, branch="fresh", head=None), branches
+    )
+
+    assert statuses == {}
+    assert fake.ahead_behind_calls == []
+
+
+def test_tracking_status_rejects_negative_counts() -> None:
+    with pytest.raises(ValueError):
+        BranchTrackingStatus(
+            local_branch="main",
+            upstream="origin/main",
+            ahead_count=-1,
+            behind_count=0,
+        )
+    with pytest.raises(ValueError):
+        BranchTrackingStatus(
+            local_branch="main",
+            upstream="origin/main",
+            ahead_count=0,
+            behind_count=-2,
+        )

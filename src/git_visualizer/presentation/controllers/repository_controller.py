@@ -10,7 +10,7 @@ Application Services.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 
@@ -43,6 +43,7 @@ from git_visualizer.application.services.remote_service import (
 from git_visualizer.domain.enums import IdentityScope
 from git_visualizer.domain.models import (
     Branch,
+    BranchTrackingStatus,
     ChangedFile,
     Commit,
     Diff,
@@ -72,6 +73,11 @@ class WorkspaceData:
     ref_labels: Mapping[str, tuple[RefLabel, ...]]
     layout: GraphLayout
     has_more_history: bool
+    # Ahead/Behind локальных веток: имя → счётчики или None (не удалось). Ветки
+    # без upstream и с исчезнувшим upstream в словаре отсутствуют.
+    tracking_statuses: Mapping[str, BranchTrackingStatus | None] = field(
+        default_factory=dict
+    )
 
 
 class RepositoryController(QObject):
@@ -557,6 +563,46 @@ class RepositoryController(QObject):
             partial(self._branch_service.switch_branch, repository, name),
         )
 
+    def set_upstream(self, branch_name: str, upstream: str) -> bool:
+        """Назначает upstream выбранной локальной ветке в фоновой задаче.
+
+        Операция не зависит от HEAD: ветка может быть не текущей, а HEAD —
+        detached. Делит ключ с операциями с индексом и коммитом: параллельный Git
+        не должен видеть промежуточное состояние конфигурации. После успеха
+        контроллер перечитывает историю, граф, ветки/refs и Ahead/Behind.
+
+        :return: ``True``, если задача поставлена; ``False`` — репозиторий не
+            открыт или другая операция уже выполняется.
+        """
+        repository = self._repository
+        if repository is None:
+            return False
+        return self._submit_branch_operation(
+            "set-upstream",
+            branch_name,
+            partial(
+                self._branch_service.set_upstream,
+                repository,
+                branch_name,
+                upstream,
+            ),
+        )
+
+    def unset_upstream(self, branch_name: str) -> bool:
+        """Снимает upstream с выбранной локальной ветки в фоновой задаче.
+
+        :return: ``True``, если задача поставлена; ``False`` — репозиторий не
+            открыт или другая операция уже выполняется.
+        """
+        repository = self._repository
+        if repository is None:
+            return False
+        return self._submit_branch_operation(
+            "unset-upstream",
+            branch_name,
+            partial(self._branch_service.unset_upstream, repository, branch_name),
+        )
+
     def fetch(self, remote_name: str) -> bool:
         """Запускает Fetch выбранного remote в фоновой задаче.
 
@@ -1018,6 +1064,9 @@ class RepositoryController(QObject):
             ref_labels=ref_labels,
             layout=layout,
             has_more_history=page.has_more,
+            tracking_statuses=self._branch_service.get_tracking_statuses(
+                repository, branches
+            ),
         )
 
     def _load_older_history(
@@ -1047,6 +1096,7 @@ class RepositoryController(QObject):
             ref_labels=workspace.ref_labels,
             layout=self._graph_service.build_layout(commits),
             has_more_history=page.has_more,
+            tracking_statuses=workspace.tracking_statuses,
         )
 
     def _handle_repository_opened(

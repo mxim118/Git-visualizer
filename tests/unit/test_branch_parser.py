@@ -6,6 +6,7 @@ from git_visualizer.infrastructure.git.git_errors import GitOutputParseError
 from git_visualizer.infrastructure.git.git_parser import (
     BRANCH_FORMAT,
     BRANCH_PATTERNS,
+    parse_ahead_behind,
     parse_branches,
     parse_upstream,
 )
@@ -213,3 +214,43 @@ def test_format_uses_full_upstream_not_the_ambiguous_short_form() -> None:
 def test_only_branch_namespaces_are_requested() -> None:
     # Теги и refs/stash не запрашиваются.
     assert BRANCH_PATTERNS == ("refs/heads", "refs/remotes")
+
+
+# --- Ahead / Behind (``git rev-list --left-right --count``) ---
+
+
+def test_ahead_behind_zero_zero() -> None:
+    assert parse_ahead_behind("0\t0\n") == (0, 0)
+
+
+def test_ahead_behind_columns_are_behind_then_ahead() -> None:
+    # Слева Git печатает коммиты только upstream (Behind), справа — только
+    # локальной ветки (Ahead). Тест фиксирует порядок: перестановка сделала бы
+    # Ahead и Behind неотличимыми.
+    assert parse_ahead_behind("3\t2\n") == (3, 2)
+    assert parse_ahead_behind("0\t7\n") == (0, 7)
+    assert parse_ahead_behind("5\t0\n") == (5, 0)
+
+
+@pytest.mark.parametrize(
+    "output",
+    ["3 2\n", "3   2", "\t4\t9\t", " 0\t0\r\n"],
+)
+def test_ahead_behind_tolerates_spacing_and_crlf(output: str) -> None:
+    assert parse_ahead_behind(output) == (
+        int(output.split()[0]),
+        int(output.split()[1]),
+    )
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["", "\n", "0", "0 1 2", "-1\t2", "a\tb", "0\t1\n0\t1", "0,1"],
+)
+def test_malformed_ahead_behind_raises_parse_error_with_command(bad: str) -> None:
+    with pytest.raises(GitOutputParseError) as info:
+        parse_ahead_behind(bad, command=("git", "rev-list"))
+
+    assert info.value.command == ("git", "rev-list")
+    assert "rev-list" in str(info.value)
+    assert "Command: git rev-list" in info.value.technical_details()
