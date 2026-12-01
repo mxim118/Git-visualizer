@@ -46,7 +46,10 @@ def _isolated_git_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
         monkeypatch.setenv(variable, home)
     # Git не ищет репозиторий выше временной папки: «обычная папка» остаётся обычной,
     # даже если системный temp случайно лежит внутри чужого репозитория.
-    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    # Ограничение ставится на родителя tmp_path: если basetemp pytest находится
+    # внутри Git-репозитория (запуск из корня проекта), а cwd равен самой tmp_path,
+    # GIT_CEILING_DIRECTORIES=tmp_path Git не останавливает и находит внешний .git.
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
 
 
 @pytest.fixture

@@ -542,3 +542,23 @@ def test_remote_tag_operations_require_configured_remote(tmp_path: Path) -> None
 
     assert fake.push_tag_calls == []
     assert fake.delete_tag_calls == []
+
+
+def test_delete_remote_tag_propagates_server_error_unchanged(tmp_path: Path) -> None:
+    error = GitCommandError(
+        1,
+        command=("git", "push", "origin", ":refs/tags/v1"),
+        stderr=(
+            "error: unable to delete 'refs/tags/v1': remote ref does not exist\n"
+            "error: failed to push some refs to 'origin'\n"
+        ),
+    )
+    fake = FakeGit(delete_tag_error=error)
+
+    with pytest.raises(GitCommandError) as info:
+        service_for(fake).delete_remote_tag(
+            make_repository(tmp_path), "origin", "v1"
+        )
+
+    assert info.value is error
+    assert fake.delete_tag_calls == [("origin", "v1", 42.0)]

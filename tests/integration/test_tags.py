@@ -76,13 +76,40 @@ def make_bare_remote(tmp_path: Path, git: Git, name: str = "remote.git") -> Path
     return path
 
 
-def clone_local(tmp_path: Path, git: Git, remote: Path, name: str = "local") -> Path:
+def clone_local(
+    tmp_path: Path,
+    git: Git,
+    remote: Path,
+    *,
+    name: str = "local",
+) -> Path:
     local = tmp_path / name
-    git(tmp_path, "clone", "-q", str(remote), str(local))
-    # У bare-remote HEAD по умолчанию смотрит на master: выравниваем с main.
-    git(remote, "symbolic-ref", "HEAD", "refs/heads/main")
-    git(local, "checkout", "-q", "-B", "main", "origin/main")
+    # У bare-remote HEAD по умолчанию смотрит на master, а публикуется main:
+    # без -b main клон остался бы на пустой (unborn) ветке master.
+    git(tmp_path, "clone", "-q", "-b", "main", str(remote), str(local))
     configure_author(git, local)
+    return local
+
+
+def local_repo_without_tags(
+    tmp_path: Path, git: Git, remote: Path, *, name: str
+) -> Path:
+    """Локальный репозиторий с origin и только веткой main, без тегов.
+
+    ``git clone`` по умолчанию приносит теги remote (и объекты, на которые они
+    указывают), поэтому для проверки Fetch Tags создаётся пустой репозиторий и
+    получается только main. Тогда недостижимый из веток тег действительно
+    отсутствует локально до Fetch.
+    """
+    local = tmp_path / name
+    local.mkdir()
+    git(local, "init", "-q")
+    git(local, "symbolic-ref", "HEAD", "refs/heads/main")
+    git(local, "remote", "add", "origin", str(remote))
+    git(local, "fetch", "-q", "origin", "refs/heads/main")
+    git(local, "checkout", "-q", "-B", "main", "FETCH_HEAD")
+    configure_author(git, local)
+    assert refs(git, local, "refs/tags") == []
     return local
 
 
@@ -356,7 +383,7 @@ def test_push_only_selected_tag(make_repo: MakeRepo, tmp_path: Path, git: Git) -
     assert refs(git, remote, "refs/tags") == ["refs/tags/v1"]
 
 
-def test_push_tag_keeps_local_tag_on_server_refusal(
+def test_push_tag_requires_existing_local_tag(
     make_repo: MakeRepo, tmp_path: Path, git: Git
 ) -> None:
     repo = make_repo(commits=1)
@@ -366,10 +393,11 @@ def test_push_tag_keeps_local_tag_on_server_refusal(
     git(repo, "tag", "v1")
     local_before = rev(git, repo, "refs/tags/v1")
 
-    with pytest.raises(GitCommandError):
+    with pytest.raises(TagNotFoundError):
         remote_service().push_tag(open_repository(repo), "origin", "missing")
 
     assert rev(git, repo, "refs/tags/v1") == local_before
+    assert refs(git, remote, "refs/tags") == []
 
 
 # --- FR-TAG-06: Fetch tags ---
@@ -397,7 +425,9 @@ def test_plain_fetch_does_not_get_unreachable_tag(
     tmp_path: Path, git: Git, make_repo: MakeRepo
 ) -> None:
     _seed, remote = _seed_remote_with_unreachable_tag(tmp_path, git, make_repo)
-    local = clone_local(tmp_path, git, remote, name="plain-local")
+    local = local_repo_without_tags(
+        tmp_path, git, remote, name="plain-local"
+    )
     assert "refs/tags/side-tag" not in refs(git, local, "refs/tags")
 
     result = remote_service().fetch(open_repository(local), "origin")
@@ -410,7 +440,9 @@ def test_explicit_fetch_tags_gets_all_remote_tags(
     tmp_path: Path, git: Git, make_repo: MakeRepo
 ) -> None:
     _seed, remote = _seed_remote_with_unreachable_tag(tmp_path, git, make_repo)
-    local = clone_local(tmp_path, git, remote, name="tags-local")
+    local = local_repo_without_tags(
+        tmp_path, git, remote, name="tags-local"
+    )
     assert "refs/tags/side-tag" not in refs(git, local, "refs/tags")
 
     result = remote_service().fetch(open_repository(local), "origin", tags=True)
@@ -490,10 +522,19 @@ def test_delete_missing_remote_tag_keeps_everything(
     git(repo, "tag", "v1")
     local_before = rev(git, repo, "refs/tags/v1")
 
-    with pytest.raises(GitCommandError) as info:
-        remote_service().delete_remote_tag(open_repository(repo), "origin", "v1")
+    # Git может ответить на удаление отсутствующего ref как на идемпотентный
+    # успех (он уже отсутствует) либо как на ошибку «remote ref does not exist»;
+    # в обоих случаях локальные и серверные refs не должны измениться.
+    try:
+        result = remote_service().delete_remote_tag(
+            open_repository(repo), "origin", "v1"
+        )
+    except GitCommandError as error:
+        assert error.kind is GitErrorKind.TAG_NOT_FOUND
+    else:
+        assert result.operation == "delete-tag"
+        assert result.tag == "v1"
 
-    assert info.value.kind is GitErrorKind.TAG_NOT_FOUND
     assert rev(git, repo, "refs/tags/v1") == local_before
     assert refs(git, remote, "refs/tags") == []
 
