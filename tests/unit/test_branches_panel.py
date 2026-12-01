@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog
 
-from git_visualizer.domain.models import Branch, Commit, Remote
+from git_visualizer.domain.models import Branch, Commit, Remote, Tag
 from git_visualizer.presentation.widgets.branches_panel import BranchesPanel
 
 NOW = datetime(2024, 1, 1, 12, 0, tzinfo=timezone.utc)
@@ -100,7 +100,8 @@ def test_panel_shows_local_and_remote_branches_and_highlights_current(qt_app) ->
         current = local_group.child(0)
         assert current.font(0).bold()
         assert "HEAD" not in current.text(0)  # текущая выделена суффиксом и жирным
-        assert panel.tree.topLevelItem(2).text(0) == "Remote"
+        assert panel.tree.topLevelItem(2).text(0) == "Теги"
+        assert panel.tree.topLevelItem(3).text(0) == "Remote"
         assert panel.switch_button.isEnabled() is False
     finally:
         panel.close()
@@ -860,5 +861,191 @@ def test_context_menu_is_configured_on_the_tree(qt_app) -> None:
             panel.tree.contextMenuPolicy()
             == Qt.ContextMenuPolicy.CustomContextMenu
         )
+    finally:
+        panel.close()
+
+
+# --- секция тегов ---
+
+
+def make_tags() -> tuple[Tag, ...]:
+    return (
+        Tag(
+            name="v1",
+            object_hash=HASH,
+            target_commit_hash=HASH,
+            is_annotated=False,
+            subject="commit 0",
+        ),
+        Tag(
+            name="v2",
+            object_hash="b" * 40,
+            target_commit_hash=HASH,
+            is_annotated=True,
+            subject="Release two",
+        ),
+    )
+
+
+def make_tag_panel(*, with_remote: bool = True) -> BranchesPanel:
+    panel = BranchesPanel()
+    panel.set_branches(
+        make_branches(),
+        (
+            (Remote(name="origin", fetch_url="https://example.com/repo.git"),)
+            if with_remote
+            else ()
+        ),
+        make_tags(),
+    )
+    return panel
+
+
+def find_tag_item(panel: BranchesPanel, name: str):
+    for item in panel._tag_items():
+        tag = item.data(0, Qt.ItemDataRole.UserRole)
+        if isinstance(tag, Tag) and tag.name == name:
+            return item
+    return None
+
+
+def test_tags_are_shown_in_existing_panel_with_type(qt_app) -> None:
+    panel = make_tag_panel()
+    try:
+        group = panel.tree.topLevelItem(2)
+        assert group.text(0) == "Теги"
+        assert [group.child(i).text(0) for i in range(group.childCount())] == [
+            "v1",
+            "v2  (annotated)",
+        ]
+        v1 = find_tag_item(panel, "v1")
+        assert v1 is not None
+        assert "refs/tags/v1" in v1.toolTip(0)
+        assert "Lightweight" in v1.toolTip(0)
+        v2 = find_tag_item(panel, "v2")
+        assert v2 is not None
+        assert "Annotated" in v2.toolTip(0)
+        assert "Release two" in v2.toolTip(0)
+    finally:
+        panel.close()
+
+
+def test_empty_tags_section_has_explicit_empty_state(qt_app) -> None:
+    panel = BranchesPanel()
+    panel.set_branches(make_branches(), ())
+    try:
+        group = panel.tree.topLevelItem(2)
+        assert group.text(0) == "Теги"
+        assert group.child(0).text(0) == "Тегов нет"
+    finally:
+        panel.close()
+
+
+def test_selecting_tag_disables_branch_actions_and_enables_tag_actions(
+    qt_app,
+) -> None:
+    panel = make_tag_panel()
+    requested: list[str] = []
+    panel.delete_tag_requested.connect(requested.append)
+    try:
+        assert panel.select_tag("v1")
+        assert panel.selected_tag is not None
+        assert panel.selected_tag.name == "v1"
+        assert panel.selected_branch is None
+        assert panel.delete_tag_button.isEnabled()
+        assert panel.push_tag_button.isEnabled()
+        assert panel.delete_remote_tag_button.isEnabled()
+        assert not panel.switch_button.isEnabled()
+        assert not panel.rename_button.isEnabled()
+        assert not panel.delete_button.isEnabled()
+
+        panel.delete_tag_button.click()
+
+        assert requested == ["v1"]
+    finally:
+        panel.close()
+
+
+def test_tag_push_and_remote_delete_require_configured_remote(qt_app) -> None:
+    panel = make_tag_panel(with_remote=False)
+    try:
+        assert panel.select_tag("v1")
+        assert panel.delete_tag_button.isEnabled()
+        assert not panel.push_tag_button.isEnabled()
+        assert not panel.delete_remote_tag_button.isEnabled()
+        assert "remote" in panel.push_tag_button.toolTip()
+    finally:
+        panel.close()
+
+
+def test_tag_push_and_remote_delete_emit_selected_tag(qt_app) -> None:
+    panel = make_tag_panel()
+    pushed: list[str] = []
+    deleted: list[str] = []
+    panel.push_tag_requested.connect(pushed.append)
+    panel.delete_remote_tag_requested.connect(deleted.append)
+    try:
+        assert panel.select_tag("v2")
+        panel.push_tag_button.click()
+        panel.delete_remote_tag_button.click()
+
+        assert pushed == ["v2"]
+        assert deleted == ["v2"]
+    finally:
+        panel.close()
+
+
+def test_create_tag_requires_selected_commit_and_emits_dialog_values(qt_app) -> None:
+    panel = make_tag_panel()
+    requested: list[tuple[str, str, bool, str]] = []
+    panel.create_tag_requested.connect(
+        lambda name, commit_hash, annotated, message: requested.append(
+            (name, commit_hash, annotated, message)
+        )
+    )
+    commit = make_commit()
+    try:
+        assert not panel.create_tag_button.isEnabled()
+        assert "Выберите коммит" in panel.create_tag_button.toolTip()
+
+        panel.set_selected_commit(commit)
+        assert panel.create_tag_button.isEnabled()
+
+        class FakeDialog:
+            tag_name = "v3"
+            annotated = True
+            message = "Subject\n\nbody"
+
+            def exec(self) -> QDialog.DialogCode:
+                return QDialog.DialogCode.Accepted
+
+        calls: list[Commit] = []
+
+        def make_dialog(*, commit: Commit) -> FakeDialog:
+            calls.append(commit)
+            return FakeDialog()
+
+        panel._create_tag_dialog = make_dialog  # type: ignore[method-assign]
+        panel.create_tag_button.click()
+
+        assert calls == [commit]
+        assert requested == [("v3", commit.hash, True, "Subject\n\nbody")]
+    finally:
+        panel.close()
+
+
+def test_tag_context_menu_offers_all_actions(qt_app) -> None:
+    panel = make_tag_panel()
+    try:
+        menu = panel._create_tag_context_menu()
+        try:
+            assert menu.actions() == [
+                panel.create_tag_action,
+                panel.delete_tag_action,
+                panel.push_tag_action,
+                panel.delete_remote_tag_action,
+            ]
+        finally:
+            menu.deleteLater()
     finally:
         panel.close()

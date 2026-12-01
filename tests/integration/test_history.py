@@ -245,14 +245,81 @@ def test_user_decoration_settings_do_not_hide_refs(
     assert c.refs == ("HEAD", "refs/heads/main", "refs/heads/feature")
 
 
-def test_tags_are_not_part_of_history_refs(make_repo: MakeRepo, git: Git, history) -> None:
+def test_tags_are_part_of_history_refs_without_tag_prefix(
+    make_repo: MakeRepo, git: Git, history
+) -> None:
     repo = make_repo(commits=1)
     git(repo, "-c", "user.name=T", "-c", "user.email=t@e.com", "tag", "-a", "v1", "-m", "release")
     git(repo, "tag", "light")
 
     (c,) = history(repo)
 
-    assert c.refs == ("HEAD", "refs/heads/main")
+    assert "HEAD" in c.refs
+    assert "refs/heads/main" in c.refs
+    assert "refs/tags/v1" in c.refs
+    assert "refs/tags/light" in c.refs
+    assert all(not ref.startswith("tag: ") for ref in c.refs)
+    assert "refs/stash" not in c.refs
+
+
+def test_commit_reachable_only_from_tag_is_included(
+    make_repo: MakeRepo, commit, git: Git, history
+) -> None:
+    repo = make_repo(commits=1)
+    git(repo, "switch", "-q", "-c", "tag-only")
+    tagged = commit(repo, "only on a deleted branch")
+    git(
+        repo,
+        "-c", "user.name=T",
+        "-c", "user.email=t@e.com",
+        "-c", "commit.gpgsign=false",
+        "tag", "-a", "-m", "release", "v1", tagged,
+    )
+    git(repo, "switch", "-q", "main")
+    git(repo, "branch", "-q", "-D", "tag-only")
+    # Ветки с этим коммитом больше нет: refs/tags/v1 — единственный путь к нему.
+    assert tagged not in git(repo, "rev-list", "--branches", "--remotes", "HEAD").split()
+
+    by_hash = {c.hash: c for c in history(repo)}
+
+    assert tagged in by_hash
+    assert "refs/tags/v1" in by_hash[tagged].refs
+
+
+def test_tag_does_not_add_stash_commits(make_repo: MakeRepo, git: Git, history) -> None:
+    repo = make_repo(commits=2)
+    (repo / "file0.txt").write_text("changed\n", encoding="utf-8")
+    git(repo, "-c", "user.name=T", "-c", "user.email=t@e.com", "stash", "push", "-q")
+    git(repo, "tag", "v1")
+
+    commits = history(repo)
+
+    stash_commit = git(repo, "rev-parse", "refs/stash").strip()
+    assert stash_commit not in hashes(commits)
+    assert all(not c.subject.startswith(("WIP on", "index on")) for c in commits)
+
+
+def test_tag_outside_loaded_page_does_not_expand_the_page(
+    make_repo: MakeRepo, commit, git: Git, history
+) -> None:
+    # Тег на старом коммите не должен самовольно менять лимит/страницу
+    # (решение 41, FR-HIST-08): тег попадает в историю, но страница остаётся
+    # страницей, а tagged-коммит догружается обычной кнопкой «Загрузить ещё».
+    repo = make_repo(commits=0)
+    first = commit(repo, "old tagged commit")
+    for number in range(1, 6):
+        commit(repo, f"later {number}")
+    git(repo, "tag", "ancient", first)
+
+    page = history(repo, limit=2)
+
+    assert len(page) == 2
+    assert page[-1].parent_hashes
+    assert first not in hashes(page)
+    everything = history(repo)
+    assert first in hashes(everything)
+    tagged = next(c for c in everything if c.hash == first)
+    assert "refs/tags/ancient" in tagged.refs
 
 
 def test_stash_commits_are_not_in_history(make_repo: MakeRepo, git: Git, history) -> None:

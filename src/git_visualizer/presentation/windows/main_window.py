@@ -57,6 +57,7 @@ from git_visualizer.domain.models import (
     FileChange,
     GitIdentity,
     Repository,
+    Tag,
 )
 from git_visualizer.presentation.controllers.repository_controller import (
     RepositoryController,
@@ -70,6 +71,7 @@ from git_visualizer.presentation.dialogs.settings_dialog import SettingsDialog
 from git_visualizer.presentation.error_texts import (
     branch_user_message,
     commit_user_message,
+    tag_user_message,
     technical_details,
     user_message,
 )
@@ -136,6 +138,16 @@ _BRANCH_ERROR_TITLES: dict[str, str] = {
     "rename": "Не удалось переименовать ветку",
     "delete": "Не удалось удалить ветку",
 }
+_TAG_PROGRESS: dict[str, str] = {
+    "create-lightweight": "Создание lightweight-тега…",
+    "create-annotated": "Создание annotated-тега…",
+    "delete-local": "Удаление локального тега…",
+}
+_TAG_ERROR_TITLES: dict[str, str] = {
+    "create-lightweight": "Не удалось создать тег",
+    "create-annotated": "Не удалось создать annotated-тег",
+    "delete-local": "Не удалось удалить тег",
+}
 
 # Имена фоновых задач (``TaskRunner.submit(name=...)``) → понятное описание операции.
 # Используется диалогом закрытия: пользователь видит, что именно ещё выполняется.
@@ -157,6 +169,9 @@ _CLOSE_TASK_LABELS: dict[str, str] = {
     "branch-unset-upstream": "снятие upstream",
     "branch-rename": "переименование ветки",
     "branch-delete": "удаление ветки",
+    "tag-create-lightweight": "создание lightweight-тега",
+    "tag-create-annotated": "создание annotated-тега",
+    "tag-delete-local": "удаление локального тега",
     "stage-file": "добавление файла в индекс",
     "unstage-file": "удаление файла из индекса",
     "stage-all": "добавление всех изменений в индекс",
@@ -167,6 +182,8 @@ _CLOSE_TASK_LABELS: dict[str, str] = {
     "remote-push": "Push",
     "remote-push-initial": "первый Push",
     "remote-delete-branch": "удаление удалённой ветки",
+    "remote-push-tag": "отправка тега",
+    "remote-delete-tag": "удаление тега на remote",
     "remote-config-add": "добавление remote",
     "remote-config-edit": "изменение remote",
     "remote-config-remove": "удаление remote",
@@ -264,6 +281,9 @@ class MainWindow(QMainWindow):
         # Новое имя переименовываемой ветки: old name приходит сигналом, а
         # сообщение об успехе/ошибке должно назвать оба имени.
         self._branch_rename_new_name: str | None = None
+        # Целевой коммит создаваемого тега: нужен для текста ошибки, пока задача
+        # выполняется в фоне.
+        self._tag_commit_hash: str | None = None
         # Сообщение, которое нужно показать после перезагрузки после смены HEAD.
         self._pending_workspace_status: str | None = None
         # Контекст и результат последней сетевой операции.
@@ -519,6 +539,16 @@ class MainWindow(QMainWindow):
         self.workspace_page.branch_delete_remote_requested.connect(
             self._on_branch_delete_remote_requested
         )
+        self.workspace_page.tag_create_requested.connect(
+            self._on_tag_create_requested
+        )
+        self.workspace_page.tag_delete_requested.connect(
+            self._on_tag_delete_requested
+        )
+        self.workspace_page.tag_push_requested.connect(self._on_tag_push_requested)
+        self.workspace_page.tag_delete_remote_requested.connect(
+            self._on_tag_delete_remote_requested
+        )
         self.workspace_page.older_history_requested.connect(
             self._on_load_older_history
         )
@@ -579,6 +609,15 @@ class MainWindow(QMainWindow):
         )
         self._controller.branch_operation_failed.connect(
             self._on_branch_operation_failed
+        )
+        self._controller.tag_operation_started.connect(
+            self._on_tag_operation_started
+        )
+        self._controller.tag_operation_succeeded.connect(
+            self._on_tag_operation_succeeded
+        )
+        self._controller.tag_operation_failed.connect(
+            self._on_tag_operation_failed
         )
         self._controller.remote_operation_started.connect(
             self._on_remote_operation_started
@@ -2101,10 +2140,199 @@ class MainWindow(QMainWindow):
         self._branch_tracking_remote = None
         self._branch_rename_new_name = None
 
+    # --- теги: создание, удаление, Push, удаление на remote ---
+
+    def _on_tag_create_requested(
+        self, name: str, commit_hash: str, annotated: bool, message: str
+    ) -> None:
+        """Создаёт lightweight/annotated-тег на выбранном коммите.
+
+        Выбранный коммит должен присутствовать в загруженной истории: тег
+        создаётся только на существующем коммите. Сообщение annotated-тега
+        передаётся как есть (многострочный текст сохраняется дословно); пустое
+        сообщение отклоняет Application.
+        """
+        if self._controller.repository is None:
+            return
+        commit = self._find_commit(commit_hash)
+        if commit is None:
+            self.statusBar().showMessage(
+                "Выбранный коммит больше не найден: обновите историю."
+            )
+            return
+        self._tag_commit_hash = commit.hash
+        if annotated:
+            submitted = self._controller.create_annotated_tag(
+                name, commit.hash, message
+            )
+        else:
+            submitted = self._controller.create_lightweight_tag(name, commit.hash)
+        if not submitted:
+            self._tag_commit_hash = None
+            self.statusBar().showMessage(
+                "Другая операция с refs или сетью уже выполняется…"
+            )
+
+    def _on_tag_delete_requested(self, name: str) -> None:
+        """Удаляет выбранный локальный тег после подтверждения (FR-TAG-04)."""
+        data = self.workspace_page.workspace_data
+        if data is None or self._controller.repository is None:
+            return
+        tag = self._find_tag(name)
+        if tag is None:
+            self.statusBar().showMessage(
+                "Тег не найден: обновите список тегов и повторите."
+            )
+            return
+        if not self._confirm_delete_tag(tag):
+            self.statusBar().showMessage("Удаление тега отменено.")
+            return
+        if not self._controller.delete_tag(name):
+            self.statusBar().showMessage(
+                "Другая операция с refs или сетью уже выполняется…"
+            )
+
+    def _on_tag_push_requested(self, name: str) -> None:
+        """Отправляет один тег на выбранный в TopBar remote (FR-TAG-05)."""
+        tag = self._find_tag(name)
+        if tag is None:
+            self.statusBar().showMessage(
+                "Тег не найден: обновите список тегов и повторите."
+            )
+            return
+        remote = self.workspace_page.top_bar.selected_remote
+        if remote is None:
+            self._show_notice(
+                "Push тега невозможен",
+                "В репозитории не настроен ни один remote. Добавьте remote и "
+                "выберите его в верхней панели.",
+            )
+            return
+        if not self._controller.push_tag(remote, name):
+            self._announce_remote_busy()
+
+    def _on_tag_delete_remote_requested(self, name: str) -> None:
+        """Удаляет тег на выбранном remote после подтверждения (FR-TAG-07).
+
+        Подтверждение показывает точное имя тега и remote; локальный тег,
+        остальные теги и ветки не удаляются. Сетевая операция выполняется
+        существующим ``RemoteService`` с таймаутом 120 с.
+        """
+        tag = self._find_tag(name)
+        if tag is None:
+            self.statusBar().showMessage(
+                "Тег не найден: обновите список тегов и повторите."
+            )
+            return
+        remote = self.workspace_page.top_bar.selected_remote
+        if remote is None:
+            self._show_notice(
+                "Удаление тега на remote невозможно",
+                "В репозитории не настроен ни один remote. Добавьте remote и "
+                "выберите его в верхней панели.",
+            )
+            return
+        if not self._confirm_delete_remote_tag(remote, tag):
+            self.statusBar().showMessage("Удаление тега на remote отменено.")
+            return
+        if not self._controller.delete_remote_tag(remote, name):
+            self._announce_remote_busy()
+
+    def _find_tag(self, name: str) -> Tag | None:
+        data = self.workspace_page.workspace_data
+        if data is None:
+            return None
+        return next((tag for tag in data.tags if tag.name == name), None)
+
+    def _confirm_delete_tag(self, tag: Tag) -> bool:
+        """Подтверждает удаление локального тега с его точным именем."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Удаление тега")
+        box.setText(f"Удалить локальный тег «{tag.name}»?")
+        target = (
+            f"Коммит: {tag.target_commit_hash[:12]}\n"
+            if tag.target_commit_hash is not None
+            else "Тег не указывает на коммит.\n"
+        )
+        box.setInformativeText(
+            f"git tag --delete {tag.name}\n\n"
+            f"{target}"
+            "Удаляется только локальная ссылка тега; целевой коммит и остальные "
+            "refs не меняются. Тег на remote не удаляется. Действие необратимо."
+        )
+        box.setStandardButtons(
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        return box.exec() == QMessageBox.StandardButton.Yes
+
+    def _confirm_delete_remote_tag(self, remote: str, tag: Tag) -> bool:
+        """Подтверждает удаление тега на remote с именем remote и тега."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Удаление тега на remote")
+        box.setText(
+            f"Удалить тег «{tag.name}» на remote «{remote}»?"
+        )
+        box.setInformativeText(
+            f"git push {remote} :refs/tags/{tag.name}\n\n"
+            "Это сетевая и необратимая операция: тег будет удалён на сервере. "
+            "Локальный тег останется, другие теги и ветки не затрагиваются. "
+            "Force push не выполняется."
+        )
+        box.setStandardButtons(
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        return box.exec() == QMessageBox.StandardButton.Yes
+
+    def _on_tag_operation_started(self, operation: str, _name: str) -> None:
+        self.workspace_page.set_busy(True)
+        self.workspace_page.changes_panel.set_busy(True)
+        self.statusBar().showMessage(
+            _TAG_PROGRESS.get(operation, "Операция с тегом…")
+        )
+
+    def _on_tag_operation_succeeded(self, operation: str, name: str) -> None:
+        self._tag_commit_hash = None
+        if operation == "create-lightweight":
+            self._pending_workspace_status = f"Тег «{name}» создан."
+        elif operation == "create-annotated":
+            self._pending_workspace_status = f"Annotated-тег «{name}» создан."
+        elif operation == "delete-local":
+            self._pending_workspace_status = f"Тег «{name}» удалён."
+
+    def _on_tag_operation_failed(
+        self, operation: str, name: str, failure: TaskFailure
+    ) -> None:
+        commit_hash = self._tag_commit_hash
+        self._tag_commit_hash = None
+        self._pending_workspace_status = None
+        self.workspace_page.set_busy(False)
+        self.workspace_page.changes_panel.set_busy(False)
+        title = _TAG_ERROR_TITLES.get(operation, "Не удалось изменить тег")
+        self.statusBar().showMessage(f"{title}.")
+        self._show_error(
+            title,
+            failure.exception,
+            message=tag_user_message(
+                failure.exception,
+                operation=operation,
+                tag_name=name,
+                commit_hash=commit_hash,
+            ),
+        )
+
     # --- сетевые операции: Fetch, Pull, Push ---
 
     def _on_fetch_requested(self) -> None:
-        """Fetch выбранного в верхней панели remote."""
+        """Fetch выбранного в верхней панели remote.
+
+        Обычный Fetch выполняется без ``--tags``. ``--tags`` включается только
+        явной опцией «Теги» рядом с кнопкой (FR-TAG-06); это тот же Fetch, без
+        второй кнопки/панели и второго механизма фоновых задач.
+        """
         if self._controller.repository is None:
             return
         remote = self.workspace_page.top_bar.selected_remote
@@ -2115,7 +2343,8 @@ class MainWindow(QMainWindow):
                 "и обновите данные репозитория.",
             )
             return
-        if not self._controller.fetch(remote):
+        include_tags = self.workspace_page.top_bar.include_tags
+        if not self._controller.fetch(remote, tags=include_tags):
             self._announce_remote_busy()
 
     def _on_pull_requested(self) -> None:
@@ -2262,24 +2491,30 @@ class MainWindow(QMainWindow):
         else:
             title = remote_error_title(context.operation)
         branch = self._current_branch()
-        branch_name = (
-            context.branch
-            if context.operation == "delete-branch"
-            else (branch.name if branch is not None else None)
-        )
-        upstream = (
-            None
-            if context.operation == "delete-branch"
-            else (branch.upstream if branch is not None else None)
-        )
+        tag_operation = context.operation in ("push-tag", "delete-tag")
+        branch_name = None
+        upstream = None
+        if not tag_operation:
+            branch_name = (
+                context.branch
+                if context.operation == "delete-branch"
+                else (branch.name if branch is not None else None)
+            )
+            upstream = (
+                None
+                if context.operation == "delete-branch"
+                else (branch.upstream if branch is not None else None)
+            )
         message = remote_user_message(
             failure.exception,
             operation=context.operation,
             remote_name=context.remote,
             remote_url=self._remote_url(
-                context.remote, push=context.operation in ("push", "delete-branch")
+                context.remote,
+                push=context.operation in ("push", "delete-branch", "push-tag", "delete-tag"),
             ),
             branch_name=branch_name,
+            tag_name=context.tag,
             upstream=upstream,
         )
         self.statusBar().showMessage(

@@ -190,8 +190,13 @@ def test_separator_is_unique_per_request() -> None:
             ("HEAD", "refs/heads/main", "refs/remotes/origin/main", "refs/heads/feature/x"),
         ),
         ("refs/remotes/origin/HEAD", ("refs/remotes/origin/HEAD",)),
-        # теги и служебные refs в историю MVP не входят
-        ("tag: refs/tags/v1, refs/heads/main", ("refs/heads/main",)),
+        # теги входят в историю (FR-HIST-08); служебные refs — нет
+        (
+            "tag: refs/tags/v1, refs/heads/main",
+            ("refs/tags/v1", "refs/heads/main"),
+        ),
+        ("refs/tags/v2", ("refs/tags/v2",)),
+        ("tag: refs/tags/v1, tag: refs/tags/v2", ("refs/tags/v1", "refs/tags/v2")),
         ("refs/stash", ()),
         ("grafted, HEAD -> refs/heads/main", ("HEAD", "refs/heads/main")),
         ("refs/heads/ветка-ё", ("refs/heads/ветка-ё",)),
@@ -257,13 +262,18 @@ def test_format_rejects_separator_with_percent() -> None:
 def test_arguments_with_head() -> None:
     args = build_history_arguments(include_head=True, limit=2500, separator=SEP)
 
-    assert args[:4] == ["log", "--branches", "--remotes", "HEAD"]
+    assert args[:5] == ["log", "--branches", "--remotes", "--tags", "HEAD"]
     assert args[-1] == "--"
     assert args[-2] == f"--format={history_log_format(SEP)}"
     assert "--topo-order" in args
     assert "--max-count=2500" in args
     assert "--decorate=full" in args
-    assert {"--decorate-refs=HEAD", "--decorate-refs=refs/heads/", "--decorate-refs=refs/remotes/"} <= set(args)
+    assert {
+        "--decorate-refs=HEAD",
+        "--decorate-refs=refs/heads/",
+        "--decorate-refs=refs/remotes/",
+        "--decorate-refs=refs/tags/",
+    } <= set(args)
     assert "--encoding=UTF-8" in args
     assert "-z" in args
 
@@ -272,7 +282,7 @@ def test_arguments_without_head() -> None:
     args = build_history_arguments(include_head=False, limit=10, separator=SEP)
 
     assert "HEAD" not in args
-    assert args[:3] == ["log", "--branches", "--remotes"]
+    assert args[:4] == ["log", "--branches", "--remotes", "--tags"]
 
 
 def test_arguments_with_skip_continue_the_page() -> None:
@@ -300,11 +310,13 @@ def test_arguments_reject_negative_skip(skip: int) -> None:
 
 
 def test_arguments_never_use_all_refs() -> None:
-    # --all добавил бы refs/stash и служебные коммиты stash в граф (ТЗ FR-HIST-01).
+    # --all добавил бы refs/stash и служебные коммиты stash в граф (ТЗ FR-HIST-01),
+    # поэтому теги подключаются явным --tags (FR-HIST-08).
     for include_head in (True, False):
         args = build_history_arguments(include_head=include_head, limit=5, separator=SEP)
         assert "--all" not in args
-        assert not any(arg.startswith("--tags") for arg in args)
+        assert "--tags" in args
+        assert "--decorate-refs=refs/tags/" in args
 
 
 @pytest.mark.parametrize("limit", [0, -1])

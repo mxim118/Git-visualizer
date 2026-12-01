@@ -112,6 +112,11 @@ def make_ref_labels() -> dict[str, tuple[RefLabel, ...]]:
                 full_name="refs/remotes/origin/main",
                 kind=RefKind.REMOTE_BRANCH,
             ),
+            RefLabel(
+                name="v1",
+                full_name="refs/tags/v1",
+                kind=RefKind.TAG,
+            ),
         ),
     }
 
@@ -166,6 +171,7 @@ def test_graph_is_rendered_with_nodes_edges_and_labels(qt_app) -> None:
     assert "feature/login" in texts
     assert "origin/feature/login" in texts
     assert "origin/main" in texts
+    assert "v1 (tag)" in texts
 
     node_items = [
         item for item in view.scene().items() if hasattr(item, "commit_hash")
@@ -424,6 +430,8 @@ def test_refs_fallback_marks_current_branch_and_skips_remote_head(qt_app) -> Non
             "refs/heads/main",
             "refs/remotes/origin/main",
             "refs/remotes/origin/HEAD",
+            "refs/tags/v1",
+            "refs/tags/v2",
         ),
     )
     view = GraphView()
@@ -439,6 +447,8 @@ def test_refs_fallback_marks_current_branch_and_skips_remote_head(qt_app) -> Non
     assert "HEAD → main" in texts
     assert "origin/main" in texts
     assert "origin/HEAD" not in texts
+    assert "v1 (tag)" in texts
+    assert "v2 (tag)" in texts
     view.close()
 
 
@@ -963,8 +973,11 @@ def test_ref_label_fill_is_not_taken_from_the_node_color(qt_app) -> None:
         assert view.viewport().rect().contains(point)
         sampled = image.pixelColor(point).name()
         assert sampled == item._fill.color().name(), item.label.text
-        if not item.label.is_current:
+        if not item.label.is_current and not item.label.is_tag:
             assert sampled == "#ffffff", item.label.text
+        if item.label.is_tag:
+            # Тег отличается от веток собственной заливкой (FR-GRAPH-12).
+            assert sampled == "#fef3c7", item.label.text
         checked += 1
     assert checked >= 4
     view.close()

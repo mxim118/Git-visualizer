@@ -18,12 +18,16 @@ from git_visualizer.application.errors import (
     InitFailedError,
     InitPathInvalidError,
     InitPermissionDeniedError,
+    InvalidTagMessageError,
+    InvalidTagNameError,
     NotAGitRepositoryError,
     PathDoesNotExistError,
     PathIsNotDirectoryError,
     RemoteTrackingBranchNotFoundError,
     RepositoryInitError,
     RepositoryOpenError,
+    TagAlreadyExistsError,
+    TagNotFoundError,
     UnsafeRepositoryError,
     UntrackedFileDeleteError,
     UpstreamBranchNotFoundError,
@@ -94,6 +98,11 @@ _INDEX_LOCKED_TEXT = (
     "аварийно, файл блокировки может остаться — удалите его вручную; приложение "
     "не делает это автоматически. Технические подробности доступны в разделе "
     "«Подробнее»."
+)
+_TAG_NAME_RULES_TEXT = (
+    "В имени тега нельзя использовать пробелы и символы ~ ^ : ? * [ \\, "
+    "последовательность «..» и «@{», имя не может начинаться с «-», "
+    "заканчиваться точкой или «.lock»."
 )
 
 
@@ -168,6 +177,23 @@ def user_message(error: BaseException) -> str:
             "пробелов, а также содержать переводы строк и управляющие символы. "
             "Значения не изменены."
         )
+    if isinstance(error, TagAlreadyExistsError):
+        return f"Тег «{error.tag_name}» уже существует: теги не перезаписываются."
+    if isinstance(error, TagNotFoundError):
+        return (
+            f"Тег «{error.tag_name}» не найден. Обновите список тегов и повторите; "
+            "локальные refs не изменялись."
+        )
+    if isinstance(error, InvalidTagMessageError):
+        return (
+            f"Annotated-тег «{error.tag_name}» не создан: сообщение обязательно и "
+            "не должно быть пустым или состоять из пробелов."
+        )
+    if isinstance(error, InvalidTagNameError):
+        return (
+            f"Недопустимое имя тега «{error.tag_name}». "
+            f"{_TAG_NAME_RULES_TEXT}"
+        )
 
     if isinstance(error, GitNotFoundError):
         return _GIT_NOT_FOUND_TEXT
@@ -238,6 +264,101 @@ def commit_user_message(error: BaseException) -> str:
                 f"Git не создал коммит (код {error.returncode}). Проверьте настройки "
                 "автора коммита, Git-хуки и состояние индекса. Технические "
                 "подробности доступны в разделе «Подробнее»."
+            )
+    return user_message(error)
+
+
+def tag_user_message(
+    error: BaseException,
+    *,
+    operation: str,
+    tag_name: str | None = None,
+    commit_hash: str | None = None,
+) -> str:
+    """Понятное сообщение для отказа при локальной операции с тегом.
+
+    ``operation`` — ``"create-lightweight"``, ``"create-annotated"`` или
+    ``"delete-local"``. ``commit_hash`` — целевой коммит создаваемого тега. Для
+    неопознанной ошибки Git в основной текст добавляется начало вывода: Git может
+    сообщить собственную причину (недопустимое имя, отсутствие identity теггера).
+    Полные stdout/stderr и команда остаются в «Подробнее».
+    """
+    quoted = f"«{tag_name}»" if tag_name else "тега"
+    is_create = operation in ("create-lightweight", "create-annotated")
+
+    if isinstance(error, InvalidTagNameError):
+        return (
+            f"Недопустимое имя тега «{error.tag_name}». "
+            f"{_TAG_NAME_RULES_TEXT}"
+        )
+    if isinstance(error, TagAlreadyExistsError):
+        return (
+            f"Тег «{error.tag_name}» уже существует. Теги не перезаписываются: "
+            "выберите другое имя или удалите существующий тег."
+        )
+    if isinstance(error, TagNotFoundError):
+        return (
+            f"Тег «{error.tag_name}» не найден. Возможно, его удалили; обновите "
+            "список тегов и повторите."
+        )
+    if isinstance(error, InvalidTagMessageError):
+        return (
+            f"Annotated-тег «{error.tag_name}» не создан: сообщение обязательно и "
+            "не должно быть пустым или состоять из пробелов. Введите текст "
+            "аннотации и повторите."
+        )
+    if isinstance(error, ValueError):
+        if is_create:
+            return (
+                "Тег не создан: проверьте имя тега и выбранный коммит. "
+                f"{_TAG_NAME_RULES_TEXT}"
+            )
+        return "Тег не удалён: проверьте имя тега и обновите список тегов."
+
+    if isinstance(error, GitCommandError):
+        if error.kind is GitErrorKind.TAG_ALREADY_EXISTS:
+            return (
+                f"Тег {quoted} уже существует. Теги не перезаписываются: "
+                "выберите другое имя или удалите существующий тег."
+            )
+        if error.kind is GitErrorKind.TAG_NOT_FOUND:
+            return (
+                f"Тег {quoted} не найден. Обновите список тегов и повторите; "
+                "локальные refs не изменялись."
+            )
+        if error.kind is GitErrorKind.REF_NOT_FOUND:
+            if is_create and commit_hash:
+                return (
+                    f"Тег не создан: коммит «{commit_hash[:12]}» не найден в "
+                    "репозитории. Обновите историю и выберите коммит заново."
+                )
+            return (
+                f"Тег {quoted} не найден. Возможно, его удалили; обновите список "
+                "тегов и повторите."
+            )
+        if error.kind is GitErrorKind.MISSING_AUTHOR:
+            return (
+                "Annotated-тег не создан: Git не знает, кто теггер. Настройте "
+                "user.name и user.email (кнопка «Git Identity») и повторите."
+            )
+        if error.kind is GitErrorKind.INVALID_BRANCH_NAME:
+            return (
+                f"Git отклонил имя тега {quoted}. {_TAG_NAME_RULES_TEXT}"
+            )
+        if error.kind is GitErrorKind.UNKNOWN:
+            excerpt = _output_excerpt(error)
+            action = "создать тег" if is_create else "удалить тег"
+            if excerpt:
+                return (
+                    f"Git не смог {action} (код {error.returncode}). "
+                    "Сообщение Git:\n\n"
+                    f"{excerpt}\n\n"
+                    "Полная команда и вывод — в разделе «Подробнее»."
+                )
+            return (
+                f"Git не смог {action} (код {error.returncode}). Проверьте список "
+                "тегов и состояние репозитория; технические подробности — в "
+                "разделе «Подробнее»."
             )
     return user_message(error)
 

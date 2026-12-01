@@ -37,6 +37,7 @@ from git_visualizer.domain.models import (
     BranchTrackingStatus,
     RefLabel,
     Repository,
+    Tag,
 )
 from git_visualizer.infrastructure.git.git_errors import GitError
 
@@ -70,9 +71,13 @@ class BranchService:
             branches = (unborn, *branches)
         return branches
 
-    def get_ref_labels(self, repository: Repository) -> Mapping[str, tuple[RefLabel, ...]]:
+    def get_ref_labels(
+        self,
+        repository: Repository,
+        tags: Iterable[Tag] = (),
+    ) -> Mapping[str, tuple[RefLabel, ...]]:
         """Метки для графа: hash коммита → все ссылки, указывающие на него."""
-        return build_ref_labels(repository, self.get_branches(repository))
+        return build_ref_labels(repository, self.get_branches(repository), tags)
 
     @staticmethod
     def validate_branch_name(name: str) -> str:
@@ -393,15 +398,18 @@ def _find_remote_branch(
 
 
 def build_ref_labels(
-    repository: Repository, branches: Iterable[Branch]
+    repository: Repository,
+    branches: Iterable[Branch],
+    tags: Iterable[Tag] = (),
 ) -> dict[str, tuple[RefLabel, ...]]:
     """Сопоставляет ссылки с коммитами для меток графа.
 
     Ключ — полный hash коммита; значение — метки всех ссылок на него, ни одна не теряется.
-    Порядок меток детерминирован: ``HEAD`` при detached HEAD, затем локальные ветки (текущая
-    первой, остальные по имени), затем remote-tracking ветки по имени. У ветки без коммита
-    (unborn) метки нет — ей некуда крепиться. Ключи — только коммиты, на которые что-то
-    указывает; коммитов без ссылок в словаре нет.
+    Порядок меток детерминирован (решение 56): ``HEAD`` при detached HEAD, затем локальные
+    ветки (текущая первой, остальные по имени), затем remote-tracking ветки по имени, затем
+    теги по имени. У ветки без коммита (unborn) метки нет — ей некуда крепиться; тег без
+    коммита (например, на tree/blob) метки не даёт. Ключи — только коммиты, на которые
+    что-то указывает; коммитов без ссылок в словаре нет.
 
     При обычном (не detached) HEAD отдельной метки ``HEAD`` нет: текущая ветка помечена
     флагом ``is_current``.
@@ -424,5 +432,17 @@ def build_ref_labels(
             is_current=branch.is_current,
         )
         grouped.setdefault(branch.commit_hash, []).append(label)
+
+    for tag in sorted(tags, key=lambda item: item.name):
+        if tag.target_commit_hash is None:
+            continue
+        grouped.setdefault(tag.target_commit_hash, []).append(
+            RefLabel(
+                name=tag.name,
+                full_name=tag.ref_name,
+                kind=RefKind.TAG,
+                is_current=False,
+            )
+        )
 
     return {commit_hash: tuple(labels) for commit_hash, labels in grouped.items()}

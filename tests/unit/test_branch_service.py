@@ -19,6 +19,7 @@ from git_visualizer.domain.models import (
     BranchTrackingStatus,
     RefLabel,
     Repository,
+    Tag,
 )
 from git_visualizer.infrastructure.git.git_errors import GitCommandError
 
@@ -33,6 +34,33 @@ def local(name: str, commit: str | None, *, current: bool = False, upstream: str
 
 def remote(name: str, commit: str):
     return Branch(name=name, is_remote=True, is_current=False, commit_hash=commit)
+
+
+def lightweight(name: str, commit: str) -> Tag:
+    return Tag(
+        name=name,
+        object_hash=commit,
+        target_commit_hash=commit,
+        is_annotated=False,
+    )
+
+
+def tag_without_target(name: str, commit: str) -> Tag:
+    return Tag(
+        name=name,
+        object_hash=commit,
+        target_commit_hash=None,
+        is_annotated=False,
+    )
+
+
+def annotated(name: str, commit: str) -> Tag:
+    return Tag(
+        name=name,
+        object_hash="a" * 40,
+        target_commit_hash=commit,
+        is_annotated=True,
+    )
 
 
 def make_repository(
@@ -373,6 +401,83 @@ def test_local_and_remote_branches_with_similar_names_stay_distinct(tmp_path: Pa
 
     assert names(labels[H1]) == ["refs/heads/origin/main", "refs/remotes/origin/main"]
     assert [label.kind for label in labels[H1]] == [RefKind.LOCAL_BRANCH, RefKind.REMOTE_BRANCH]
+
+
+def test_tags_are_added_after_branches_in_name_order(tmp_path: Path) -> None:
+    branches = (
+        local("main", H1, current=True),
+        remote("origin/main", H1),
+    )
+    tags = (
+        lightweight("v2", H1),
+        annotated("v1", H1),
+    )
+
+    labels = build_ref_labels(make_repository(tmp_path), branches, tags)
+
+    assert names(labels[H1]) == [
+        "refs/heads/main",
+        "refs/remotes/origin/main",
+        "refs/tags/v1",
+        "refs/tags/v2",
+    ]
+    assert [label.kind for label in labels[H1]] == [
+        RefKind.LOCAL_BRANCH,
+        RefKind.REMOTE_BRANCH,
+        RefKind.TAG,
+        RefKind.TAG,
+    ]
+    assert all(not label.is_current for label in labels[H1][2:])
+
+
+def test_several_tags_on_one_commit_are_all_kept(tmp_path: Path) -> None:
+    tags = (
+        lightweight("release", H1),
+        lightweight("stable", H1),
+        lightweight("old", H2),
+    )
+
+    labels = build_ref_labels(make_repository(tmp_path), (), tags)
+
+    assert names(labels[H1]) == ["refs/tags/release", "refs/tags/stable"]
+    assert names(labels[H2]) == ["refs/tags/old"]
+
+
+def test_tag_without_target_commit_has_no_label(tmp_path: Path) -> None:
+    tags = (tag_without_target("tree-tag", H1),)
+
+    assert build_ref_labels(make_repository(tmp_path), (), tags) == {}
+
+
+def test_detached_head_then_branches_then_tags(tmp_path: Path) -> None:
+    repository = make_repository(tmp_path, branch=None, head=H1)
+    branches = (local("main", H1), remote("origin/main", H1))
+    tags = (lightweight("v1", H1),)
+
+    labels = build_ref_labels(repository, branches, tags)
+
+    assert names(labels[H1]) == [
+        "HEAD",
+        "refs/heads/main",
+        "refs/remotes/origin/main",
+        "refs/tags/v1",
+    ]
+    assert [label.kind for label in labels[H1]] == [
+        RefKind.DETACHED_HEAD,
+        RefKind.LOCAL_BRANCH,
+        RefKind.REMOTE_BRANCH,
+        RefKind.TAG,
+    ]
+
+
+def test_get_ref_labels_passes_tags_to_graph(tmp_path: Path) -> None:
+    service = service_for(FakeGit((local("main", H1, current=True),)))
+
+    labels = service.get_ref_labels(
+        make_repository(tmp_path), (lightweight("v1", H1),)
+    )
+
+    assert names(labels[H1]) == ["refs/heads/main", "refs/tags/v1"]
 
 
 # --- validate_branch_name ---

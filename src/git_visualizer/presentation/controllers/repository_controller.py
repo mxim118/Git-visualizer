@@ -40,6 +40,7 @@ from git_visualizer.application.services.remote_service import (
     RemoteOperationResult,
     RemoteService,
 )
+from git_visualizer.application.services.tag_service import TagService
 from git_visualizer.domain.enums import IdentityScope
 from git_visualizer.domain.models import (
     Branch,
@@ -53,6 +54,7 @@ from git_visualizer.domain.models import (
     RefLabel,
     Remote,
     Repository,
+    Tag,
 )
 from git_visualizer.presentation.workers.task_runner import TaskFailure, TaskRunner
 
@@ -73,6 +75,8 @@ class WorkspaceData:
     ref_labels: Mapping[str, tuple[RefLabel, ...]]
     layout: GraphLayout
     has_more_history: bool
+    # Локальные теги для секции «Теги» и меток графа (FR-TAG-01, FR-GRAPH-12).
+    tags: tuple[Tag, ...] = ()
     # Ahead/Behind локальных веток: имя → счётчики или None (не удалось). Ветки
     # без upstream и с исчезнувшим upstream в словаре отсутствуют.
     tracking_statuses: Mapping[str, BranchTrackingStatus | None] = field(
@@ -131,6 +135,10 @@ class RepositoryController(QObject):
     branch_operation_succeeded = Signal(str, str)  # операция, имя ветки
     branch_operation_failed = Signal(str, str, object)  # операция, имя, TaskFailure
 
+    tag_operation_started = Signal(str, str)  # операция, имя тега
+    tag_operation_succeeded = Signal(str, str)  # операция, имя тега
+    tag_operation_failed = Signal(str, str, object)  # операция, имя, TaskFailure
+
     remote_operation_started = Signal(object)  # RemoteOperationContext
     remote_operation_succeeded = Signal(object)  # RemoteOperationResult
     remote_operation_failed = Signal(object, object)  # контекст, TaskFailure
@@ -159,6 +167,7 @@ class RepositoryController(QObject):
         repository_service: RepositoryService,
         history_service: HistoryService,
         branch_service: BranchService,
+        tag_service: TagService,
         graph_service: GraphService,
         diff_service: DiffService,
         changes_service: ChangesService,
@@ -176,6 +185,7 @@ class RepositoryController(QObject):
         self._repository_service = repository_service
         self._history_service = history_service
         self._branch_service = branch_service
+        self._tag_service = tag_service
         self._graph_service = graph_service
         self._diff_service = diff_service
         self._changes_service = changes_service
@@ -675,8 +685,87 @@ class RepositoryController(QObject):
             partial(self._branch_service.unset_upstream, repository, branch_name),
         )
 
-    def fetch(self, remote_name: str) -> bool:
+    def create_lightweight_tag(
+        self, name: str, commit_hash: str
+    ) -> bool:
+        """Создаёт lightweight-тег на выбранном коммите (FR-TAG-02).
+
+        Делит ключ с остальными операциями с refs/index: тег не должен создаваться
+        параллельно с коммитом, переключением ветки или сетевой операцией. После
+        успеха контроллер перечитывает историю, граф, ветки/refs, теги и remote —
+        новый тег сразу виден в панели и на графе.
+
+        :return: ``True``, если задача поставлена; ``False`` — репозиторий не
+            открыт или другая операция уже выполняется.
+        """
+        repository = self._repository
+        if repository is None:
+            return False
+        return self._submit_tag_operation(
+            "create-lightweight",
+            name,
+            partial(
+                self._tag_service.create_lightweight_tag,
+                repository,
+                name,
+                commit_hash,
+            ),
+        )
+
+    def create_annotated_tag(
+        self, name: str, commit_hash: str, message: str
+    ) -> bool:
+        """Создаёт annotated-тег с сообщением через stdin (FR-TAG-03).
+
+        Сообщение передаётся в фоновую задачу как есть и сохраняется Git
+        дословно; проверка непустого сообщения и имени выполняется Application.
+        После успеха состояние перечитывается, как и для lightweight-тега.
+
+        :return: ``True``, если задача поставлена; ``False`` — репозиторий не
+            открыт или другая операция уже выполняется.
+        """
+        repository = self._repository
+        if repository is None:
+            return False
+        return self._submit_tag_operation(
+            "create-annotated",
+            name,
+            partial(
+                self._tag_service.create_annotated_tag,
+                repository,
+                name,
+                commit_hash,
+                message,
+            ),
+        )
+
+    def delete_tag(self, tag_name: str) -> bool:
+        """Удаляет выбранный локальный тег в фоновой задаче (FR-TAG-04).
+
+        Подтверждение запрашивает Presentation. Делит ключ с остальными
+        операциями с refs: удаление тега не выполняется параллельно с коммитом,
+        ветками или сетью. После успеха/отказа состояние перечитывается, чтобы
+        список тегов и граф показывали фактическое содержимое refs.
+
+        :return: ``True``, если задача поставлена; ``False`` — репозиторий не
+            открыт или другая операция уже выполняется.
+        """
+        repository = self._repository
+        if repository is None:
+            return False
+        return self._submit_tag_operation(
+            "delete-local",
+            tag_name,
+            partial(self._tag_service.delete_tag, repository, tag_name),
+        )
+
+    def fetch(self, remote_name: str, *, tags: bool = False) -> bool:
         """Запускает Fetch выбранного remote в фоновой задаче.
+
+        ``tags=True`` — явная опция существующего Fetch: к команде добавляется
+        ``--tags`` (FR-TAG-06). Обычный Fetch по умолчанию не меняется и
+        выполняется без ``--tags``. Это та же задача, кнопка, сервис и обработка
+        ошибок; второго Fetch нет.
 
         :return: ``True``, если задача поставлена; ``False`` — репозиторий не
             открыт или другая сетевая операция уже выполняется.
@@ -686,11 +775,11 @@ class RepositoryController(QObject):
             return False
         return self._submit_remote_operation(
             RemoteOperationContext(
-                operation="fetch",
+                operation="fetch-tags" if tags else "fetch",
                 remote=remote_name,
                 branch=repository.current_branch,
             ),
-            partial(self._remote_service.fetch, repository, remote_name),
+            partial(self._remote_service.fetch, repository, remote_name, tags=tags),
         )
 
     def pull(self) -> bool:
@@ -772,6 +861,58 @@ class RepositoryController(QObject):
                 repository,
                 remote_name,
                 branch_name,
+            ),
+        )
+
+    def push_tag(self, remote_name: str, tag_name: str) -> bool:
+        """Отправляет один выбранный тег на remote в фоновой задаче (FR-TAG-05).
+
+        Сетевая операция идёт через существующий ``RemoteService`` с его
+        таймаутом 120 с и общим ключом Remote-операций в ``TaskRunner``. Другие
+        теги не отправляются, ``--tags``/``--force`` не используются. После
+        успеха/отказа состояние перечитывается.
+
+        :return: ``True``, если задача поставлена; ``False`` — репозиторий не
+            открыт или другая операция уже выполняется.
+        """
+        repository = self._repository
+        if repository is None:
+            return False
+        return self._submit_remote_operation(
+            RemoteOperationContext(
+                operation="push-tag", remote=remote_name, tag=tag_name
+            ),
+            partial(
+                self._remote_service.push_tag,
+                repository,
+                remote_name,
+                tag_name,
+            ),
+        )
+
+    def delete_remote_tag(self, remote_name: str, tag_name: str) -> bool:
+        """Удаляет один тег на remote в фоновой задаче (FR-TAG-07).
+
+        Подтверждение с точным именем remote и тега запрашивает Presentation до
+        вызова метода. Локальный тег остаётся; при отказе сервера/сети локальные
+        refs не меняются, но состояние перечитывается. Сетевая операция —
+        существующий ``RemoteService`` с таймаутом 120 с.
+
+        :return: ``True``, если задача поставлена; ``False`` — репозиторий не
+            открыт или другая операция уже выполняется.
+        """
+        repository = self._repository
+        if repository is None:
+            return False
+        return self._submit_remote_operation(
+            RemoteOperationContext(
+                operation="delete-tag", remote=remote_name, tag=tag_name
+            ),
+            partial(
+                self._remote_service.delete_remote_tag,
+                repository,
+                remote_name,
+                tag_name,
             ),
         )
 
@@ -1020,6 +1161,40 @@ class RepositoryController(QObject):
         )
         return True
 
+    def _submit_tag_operation(
+        self,
+        operation: str,
+        name: str,
+        work: Callable[[], object],
+    ) -> bool:
+        """Запускает локальную операцию с тегом, не параллеля её с другими."""
+        session = self._session
+        task = self._runner.submit(
+            work,
+            name=f"tag-{operation}",
+            key=f"changes-operation:{session}",
+        )
+        if task is None:
+            return False
+        self.tag_operation_started.emit(operation, name)
+        task.succeeded.connect(
+            partial(
+                self._handle_tag_operation_succeeded,
+                session,
+                operation,
+                name,
+            )
+        )
+        task.failed.connect(
+            partial(
+                self._handle_tag_operation_failed,
+                session,
+                operation,
+                name,
+            )
+        )
+        return True
+
     def _submit_branch_operation(
         self,
         operation: str,
@@ -1154,13 +1329,15 @@ class RepositoryController(QObject):
             repository, limit=self._history_limit
         )
         branches = self._branch_service.get_branches(repository)
+        tags = self._tag_service.get_tags(repository)
         remotes = self._repository_service.get_remotes(repository)
         layout = self._graph_service.build_layout(page.commits)
-        ref_labels = build_ref_labels(repository, branches)
+        ref_labels = build_ref_labels(repository, branches, tags)
         return WorkspaceData(
             repository=repository,
             commits=page.commits,
             branches=branches,
+            tags=tags,
             remotes=remotes,
             ref_labels=ref_labels,
             layout=layout,
@@ -1193,6 +1370,7 @@ class RepositoryController(QObject):
             repository=workspace.repository,
             commits=commits,
             branches=workspace.branches,
+            tags=workspace.tags,
             remotes=workspace.remotes,
             ref_labels=workspace.ref_labels,
             layout=self._graph_service.build_layout(commits),
@@ -1371,6 +1549,28 @@ class RepositoryController(QObject):
         self.branch_operation_failed.emit(operation, name, failure)
         if operation == "delete":
             self._reload_after_head_change("reload-after-branch-failure")
+
+    def _handle_tag_operation_succeeded(
+        self, session: int, operation: str, name: str, _result: object = None
+    ) -> None:
+        if session != self._session:
+            return
+        self.tag_operation_succeeded.emit(operation, name)
+        # Создание/удаление тега меняет refs: история, граф, ветки/refs и теги
+        # перечитываются, чтобы список и метки соответствовали Git.
+        self._reload_after_head_change("reload-after-tag")
+
+    def _handle_tag_operation_failed(
+        self, session: int, operation: str, name: str, failure: TaskFailure
+    ) -> None:
+        if session != self._session:
+            return
+        self.tag_operation_failed.emit(operation, name, failure)
+        # Отказ до запуска Git (недопустимое имя, занятый или отсутствующий тег)
+        # сам refs не меняет, но список тегов мог устареть; после ошибки Git refs
+        # могли измениться снаружи. Перечитываем состояние, чтобы панель и граф
+        # показывали фактическое содержимое.
+        self._reload_after_head_change("reload-after-tag-failure")
 
     def _handle_remote_operation_succeeded(
         self, session: int, result: RemoteOperationResult

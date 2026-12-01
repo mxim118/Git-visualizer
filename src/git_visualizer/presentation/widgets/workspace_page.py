@@ -93,6 +93,10 @@ class WorkspacePage(QWidget):
     branch_rename_requested = Signal(str, str)  # старое имя, новое имя
     branch_delete_requested = Signal(str)  # имя локальной ветки
     branch_delete_remote_requested = Signal(str, str)  # remote, короткое имя ветки
+    tag_create_requested = Signal(str, str, bool, str)  # имя, коммит, annotated, текст
+    tag_delete_requested = Signal(str)  # имя локального тега
+    tag_push_requested = Signal(str)  # имя тега
+    tag_delete_remote_requested = Signal(str)  # имя тега на remote
     older_history_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -229,6 +233,16 @@ class WorkspacePage(QWidget):
         self.branches_panel.delete_remote_branch_requested.connect(
             self.branch_delete_remote_requested
         )
+        self.branches_panel.create_tag_requested.connect(
+            self.tag_create_requested
+        )
+        self.branches_panel.delete_tag_requested.connect(
+            self.tag_delete_requested
+        )
+        self.branches_panel.push_tag_requested.connect(self.tag_push_requested)
+        self.branches_panel.delete_remote_tag_requested.connect(
+            self.tag_delete_remote_requested
+        )
         self.history_notice.load_more_requested.connect(
             self.older_history_requested.emit
         )
@@ -285,7 +299,7 @@ class WorkspacePage(QWidget):
         if self._selected_commit_hash is not None:
             # set_graph пересоздаёт узлы, поэтому выделение возвращается отдельно.
             self.graph_view.select_commit(self._selected_commit_hash)
-        self.branches_panel.set_branches(data.branches, data.remotes)
+        self.branches_panel.set_branches(data.branches, data.remotes, data.tags)
         self.branches_panel.set_selected_commit(selected_commit)
 
         if selected_commit is None:

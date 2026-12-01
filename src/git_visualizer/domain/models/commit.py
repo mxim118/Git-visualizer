@@ -14,9 +14,9 @@ class Commit:
     Даты рекомендуется хранить с часовым поясом (aware datetime): Git сохраняет смещение.
 
     ``refs`` — refs, указывающие на этот коммит: ``HEAD`` и **полные** имена
-    (``refs/heads/main``, ``refs/remotes/origin/main``). Префикс отличает локальную ветку
-    от remote-tracking; короткое имя для показа получает Presentation. Порядок — как
-    выдал Git.
+    (``refs/heads/main``, ``refs/remotes/origin/main``, ``refs/tags/v1``). Префикс
+    отличает локальную ветку от remote-tracking ветки и тега; короткое имя для
+    показа получает Presentation. Порядок — как выдал Git.
     """
 
     hash: str

@@ -12,9 +12,11 @@ from __future__ import annotations
 from git_visualizer.application.errors import (
     InvalidRemoteNameError,
     InvalidRemoteUrlError,
+    InvalidTagNameError,
     NoCurrentBranchError,
     RemoteBranchCleanupError,
     RemoteOperationValidationError,
+    TagNotFoundError,
     UnknownRemoteError,
     UpstreamNotConfiguredError,
 )
@@ -34,16 +36,22 @@ from git_visualizer.presentation.error_texts import user_message
 
 _OPERATION_TITLES = {
     "fetch": "Fetch",
+    "fetch-tags": "Fetch тегов",
     "pull": "Pull",
     "push": "Push",
     "delete-branch": "Удаление удалённой ветки",
+    "push-tag": "Push тега",
+    "delete-tag": "Удаление тега на remote",
 }
 
 _ERROR_TITLES = {
     "fetch": "Не удалось выполнить Fetch",
+    "fetch-tags": "Не удалось получить теги",
     "pull": "Не удалось выполнить Pull",
     "push": "Не удалось выполнить Push",
     "delete-branch": "Не удалось удалить удалённую ветку",
+    "push-tag": "Не удалось отправить тег",
+    "delete-tag": "Не удалось удалить тег на remote",
 }
 
 _CONFIG_PROGRESS = {
@@ -133,6 +141,25 @@ _REMOTE_CLEANUP_TEXT = (
     "повторное удаление на сервере не выполняется, чтобы не повторять "
     "разрушительную сетевую операцию."
 )
+_TAG_FETCH_CONFLICT_TEXT = (
+    "Fetch тегов не выполнен: локальный тег с таким же именем уже существует и "
+    "указывает на другой объект, поэтому Git отказался перезаписывать его "
+    "(«would clobber existing tag»). Локальный тег сохранён без изменений. "
+    "Удалите или переименуйте локальный тег вручную и повторите Fetch тегов; "
+    "приложение не выполняет принудительное обновление. Обычный Fetch без "
+    "опции «Теги» продолжает работать."
+)
+_REMOTE_TAG_NOT_FOUND_TEXT = (
+    "Тег «{tag}» не найден на remote {remote}. Возможно, его уже удалили; "
+    "выполните Fetch тегов и обновите список. Локальный тег и остальные refs не "
+    "изменялись."
+)
+_REMOTE_TAG_CONFLICT_TEXT = (
+    "Не удалось отправить тег «{tag}» на remote {remote}: тег с таким именем уже "
+    "существует на сервере и не может быть обновлён без force push, который "
+    "приложение не выполняет. Локальный тег не изменён. Удалите тег на remote "
+    "или выберите другое имя."
+)
 
 
 def remote_progress_text(context: RemoteOperationContext) -> str:
@@ -140,6 +167,9 @@ def remote_progress_text(context: RemoteOperationContext) -> str:
     if context.operation == "fetch":
         remote = f" «{context.remote}»" if context.remote else ""
         return f"Fetch{remote}: получение изменений…"
+    if context.operation == "fetch-tags":
+        remote = f" «{context.remote}»" if context.remote else ""
+        return f"Fetch тегов{remote}: получение всех тегов…"
     if context.operation == "pull":
         branch = f" ветки «{context.branch}»" if context.branch else ""
         return f"Pull{branch} (--ff-only): выполняется…"
@@ -147,6 +177,14 @@ def remote_progress_text(context: RemoteOperationContext) -> str:
         branch = f"«{context.branch}»" if context.branch else "ветки"
         remote = f" на remote «{context.remote}»" if context.remote else ""
         return f"Удаление удалённой ветки {branch}{remote}…"
+    if context.operation == "push-tag":
+        tag = f"«{context.tag}»" if context.tag else "тега"
+        remote = f" на remote «{context.remote}»" if context.remote else ""
+        return f"Push тега {tag}{remote}: отправка…"
+    if context.operation == "delete-tag":
+        tag = f"«{context.tag}»" if context.tag else "тега"
+        remote = f" на remote «{context.remote}»" if context.remote else ""
+        return f"Удаление тега {tag}{remote}…"
     branch = f" «{context.branch}»" if context.branch else ""
     remote = f" в «{context.remote}»" if context.remote else ""
     return f"Push{branch}{remote}: отправка…"
@@ -158,6 +196,9 @@ def remote_result_text(result: RemoteOperationResult) -> str:
     if result.operation == "fetch":
         return f"Fetch «{result.remote}»: выполнено."
 
+    if result.operation == "fetch-tags":
+        return f"Fetch тегов «{result.remote}»: выполнено."
+
     if result.operation == "delete-branch":
         target = (
             f"{result.remote}/{result.branch}"
@@ -165,6 +206,18 @@ def remote_result_text(result: RemoteOperationResult) -> str:
             else result.branch or "ветка"
         )
         return f"Ветка «{target}» удалена на remote."
+
+    if result.operation == "push-tag":
+        tag = result.tag or "тег"
+        remote = f" на remote «{result.remote}»" if result.remote else ""
+        if "everything up-to-date" in output:
+            return f"Тег «{tag}»{remote}: уже отправлен."
+        return f"Тег «{tag}»{remote}: отправлен."
+
+    if result.operation == "delete-tag":
+        tag = result.tag or "тег"
+        remote = f" на remote «{result.remote}»" if result.remote else ""
+        return f"Тег «{tag}»{remote}: удалён."
 
     if result.operation == "pull":
         base = f"Pull «{result.branch}»"
@@ -297,14 +350,16 @@ def remote_user_message(
     remote_name: str | None = None,
     remote_url: str | None = None,
     branch_name: str | None = None,
+    tag_name: str | None = None,
     upstream: str | None = None,
 ) -> str:
-    """Понятное пользователю сообщение об отказе Fetch, Pull или Push.
+    """Понятное пользователю сообщение об отказе сетевой операции.
 
     ``remote_name``/``remote_url`` описывают выбранный remote, ``branch_name`` и
-    ``upstream`` — текущую ветку. Для неопознанной ошибки Git в основной текст
-    добавляется начало вывода: удалённый сервер и хуки могут печатать собственную
-    причину отказа, не совпадающую со стандартными маркерами Git.
+    ``upstream`` — текущую ветку, ``tag_name`` — тег для ``push-tag``/
+    ``delete-tag``. Для неопознанной ошибки Git в основной текст добавляется
+    начало вывода: удалённый сервер и хуки могут печатать собственную причину
+    отказа, не совпадающую со стандартными маркерами Git.
     """
     remote_label = _remote_label(remote_name, remote_url)
 
@@ -326,6 +381,16 @@ def remote_user_message(
         return (
             f"Push невозможен: у ветки {quoted_branch} не настроен upstream. "
             "Выполните первый Push с явным выбором remote и параметром -u."
+        )
+    if isinstance(error, InvalidTagNameError):
+        return (
+            f"Недопустимое имя тега «{error.tag_name}». Проверьте имя: пробелы, "
+            "символы ~ ^ : ? * [ \\ и последовательности «..»/«@{» недопустимы."
+        )
+    if isinstance(error, TagNotFoundError):
+        return (
+            f"Локальный тег «{error.tag_name}» не найден. Обновите список тегов и "
+            "повторите; на сервере ничего не изменялось."
         )
     if isinstance(error, RemoteOperationValidationError):
         return _VALIDATION_TEXT
@@ -354,6 +419,16 @@ def remote_user_message(
         if error.kind is GitErrorKind.REMOTE_DELETE_REJECTED:
             return _REMOTE_DELETE_REJECTED_TEXT.format(
                 branch=branch_name or "удалённая ветка", remote=remote_label
+            )
+        if error.kind is GitErrorKind.TAG_FETCH_CONFLICT:
+            return _TAG_FETCH_CONFLICT_TEXT
+        if error.kind is GitErrorKind.TAG_ALREADY_EXISTS:
+            return _REMOTE_TAG_CONFLICT_TEXT.format(
+                tag=tag_name or "тег", remote=remote_label
+            )
+        if error.kind is GitErrorKind.TAG_NOT_FOUND:
+            return _REMOTE_TAG_NOT_FOUND_TEXT.format(
+                tag=tag_name or "тег", remote=remote_label
             )
         if error.kind is GitErrorKind.AUTHENTICATION_FAILED:
             return _AUTH_TEXT.format(remote=remote_label)

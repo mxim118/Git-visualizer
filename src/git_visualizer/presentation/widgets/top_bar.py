@@ -6,6 +6,7 @@ from collections.abc import Iterable
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFrame,
     QHBoxLayout,
@@ -102,6 +103,17 @@ class TopBar(QFrame):
         self.pull_button = self._make_action_button("Pull", "pull_button")
         self.push_button = self._make_action_button("Push", "push_button")
 
+        # Явная опция существующего Fetch (FR-TAG-06): обычный Fetch по умолчанию
+        # выполняется без --tags. Отдельной кнопки/второго Fetch нет.
+        self.fetch_tags_checkbox = QCheckBox("Теги", self)
+        self.fetch_tags_checkbox.setObjectName("fetch_tags_checkbox")
+        self.fetch_tags_checkbox.setToolTip(
+            "Получить все теги выбранного remote (git fetch <remote> --tags). "
+            "Снятая опция — обычный Fetch без тегов."
+        )
+        self.fetch_tags_checkbox.setEnabled(False)
+        self.fetch_tags_checkbox.toggled.connect(self._update_action_states)
+
         self.remote_settings_button = self._make_action_button(
             "Настройки remote", "remote_settings_button"
         )
@@ -144,6 +156,7 @@ class TopBar(QFrame):
         layout.addStretch(1)
         layout.addWidget(self.remote_status_label)
         layout.addWidget(self.status_label)
+        layout.addWidget(self.fetch_tags_checkbox)
         layout.addWidget(self.fetch_button)
         layout.addWidget(self.pull_button)
         layout.addWidget(self.push_button)
@@ -261,6 +274,9 @@ class TopBar(QFrame):
         self.remote_combo.blockSignals(True)
         self.remote_combo.clear()
         self.remote_combo.blockSignals(False)
+        self.fetch_tags_checkbox.blockSignals(True)
+        self.fetch_tags_checkbox.setChecked(False)
+        self.fetch_tags_checkbox.blockSignals(False)
         self.clear_remote_status()
         self.close_button.setEnabled(False)
         self.set_busy(False)
@@ -315,6 +331,11 @@ class TopBar(QFrame):
         name = self.remote_combo.currentText().strip()
         return name or None
 
+    @property
+    def include_tags(self) -> bool:
+        """Включена ли явная опция Fetch Tags (``git fetch <remote> --tags``)."""
+        return self.fetch_tags_checkbox.isChecked()
+
     def _update_action_states(self) -> None:
         ready = self._has_repository and not self._busy
         has_remotes = bool(self._remote_names)
@@ -329,6 +350,7 @@ class TopBar(QFrame):
 
         self.refresh_button.setEnabled(ready)
         self.remote_combo.setEnabled(ready and has_remotes)
+        self.fetch_tags_checkbox.setEnabled(ready and has_remotes)
         self.remote_settings_button.setEnabled(ready)
         self.identity_settings_button.setEnabled(ready)
         self.fetch_button.setEnabled(ready and has_remotes)
@@ -372,7 +394,15 @@ class TopBar(QFrame):
         if not has_remotes:
             return "В репозитории не настроен ни один remote."
         remote = self.selected_remote or "remote"
-        return f"Получить изменения из «{remote}» (git fetch)."
+        if self.fetch_tags_checkbox.isChecked():
+            return (
+                f"Получить изменения и все теги из «{remote}» "
+                f"(git fetch {remote} --tags)."
+            )
+        return (
+            f"Получить изменения из «{remote}» (git fetch). Теги получаются "
+            "только при включённой опции «Теги»."
+        )
 
     def _branch_tooltip(self, ready: bool, has_remotes: bool) -> str:
         if self._busy:

@@ -7,6 +7,7 @@ import pytest
 from git_visualizer.application.errors import (
     NoCurrentBranchError,
     RemoteBranchCleanupError,
+    TagNotFoundError,
     UnknownRemoteError,
     UpstreamNotConfiguredError,
 )
@@ -14,7 +15,7 @@ from git_visualizer.application.services.remote_service import (
     RemoteService,
     RemoteOperationResult,
 )
-from git_visualizer.domain.models import Remote, Repository
+from git_visualizer.domain.models import Remote, Repository, Tag
 from git_visualizer.infrastructure.git.git_errors import GitCommandError
 
 
@@ -30,6 +31,9 @@ class FakeGit:
         push_error: BaseException | None = None,
         initial_push_error: BaseException | None = None,
         delete_error: BaseException | None = None,
+        push_tag_error: BaseException | None = None,
+        delete_tag_error: BaseException | None = None,
+        tags: tuple[Tag, ...] = (),
         tracking_ref_exists: bool = False,
         tracking_ref_check_error: BaseException | None = None,
         tracking_ref_delete_error: BaseException | None = None,
@@ -42,14 +46,20 @@ class FakeGit:
         self.push_error = push_error
         self.initial_push_error = initial_push_error
         self.delete_error = delete_error
+        self.push_tag_error = push_tag_error
+        self.delete_tag_error = delete_tag_error
+        self.tags = tags
         self.tracking_ref_exists = tracking_ref_exists
         self.tracking_ref_check_error = tracking_ref_check_error
         self.tracking_ref_delete_error = tracking_ref_delete_error
         self.fetch_calls: list[tuple[str, float]] = []
+        self.fetch_tags_flags: list[bool] = []
         self.pull_calls: list[float] = []
         self.push_calls: list[float] = []
         self.initial_push_calls: list[tuple[str, str, float]] = []
         self.delete_calls: list[tuple[str, str, float]] = []
+        self.push_tag_calls: list[tuple[str, str, float]] = []
+        self.delete_tag_calls: list[tuple[str, str, float]] = []
         self.tracking_ref_checks: list[tuple[str, str]] = []
         self.tracking_ref_deletes: list[tuple[str, str]] = []
 
@@ -63,11 +73,33 @@ class FakeGit:
         assert branch_name == self.branch
         return self.upstream
 
-    def fetch(self, remote_name: str, *, timeout: float) -> str:
+    def fetch(
+        self, remote_name: str, *, timeout: float, tags: bool = False
+    ) -> str:
         self.fetch_calls.append((remote_name, timeout))
+        self.fetch_tags_flags.append(tags)
         if self.fetch_error is not None:
             raise self.fetch_error
         return f"From origin\n * [new branch] main -> origin/main\n"
+
+    def get_tags(self) -> tuple[Tag, ...]:
+        return self.tags
+
+    def push_tag(
+        self, remote_name: str, tag_name: str, *, timeout: float
+    ) -> str:
+        self.push_tag_calls.append((remote_name, tag_name, timeout))
+        if self.push_tag_error is not None:
+            raise self.push_tag_error
+        return f"To {remote_name}\n * [new tag] {tag_name} -> {tag_name}\n"
+
+    def delete_remote_tag(
+        self, remote_name: str, tag_name: str, *, timeout: float
+    ) -> str:
+        self.delete_tag_calls.append((remote_name, tag_name, timeout))
+        if self.delete_tag_error is not None:
+            raise self.delete_tag_error
+        return f"To {remote_name}\n - [deleted]         {tag_name}\n"
 
     def pull_ff_only(self, *, timeout: float) -> str:
         self.pull_calls.append(timeout)
@@ -421,3 +453,92 @@ def test_delete_remote_branch_ref_check_error_reports_partial_success(
 
     assert info.value.__cause__ is check_error
     assert fake.delete_calls == [("origin", "feature", 42.0)]
+
+
+# --- теги ---
+
+
+def test_fetch_tags_is_explicit_and_keeps_same_timeout(tmp_path: Path) -> None:
+    fake = FakeGit()
+
+    result = service_for(fake, timeout=99.0).fetch(
+        make_repository(tmp_path), "origin", tags=True
+    )
+
+    assert fake.fetch_calls == [("origin", 99.0)]
+    assert fake.fetch_tags_flags == [True]
+    assert result.operation == "fetch-tags"
+    assert result.remote == "origin"
+
+
+def test_default_fetch_never_passes_tags(tmp_path: Path) -> None:
+    fake = FakeGit()
+
+    result = service_for(fake).fetch(make_repository(tmp_path), "origin")
+
+    assert fake.fetch_tags_flags == [False]
+    assert result.operation == "fetch"
+
+
+def test_push_tag_sends_only_selected_tag_with_network_timeout(
+    tmp_path: Path,
+) -> None:
+    tag = Tag(
+        name="v1",
+        object_hash="a" * 40,
+        target_commit_hash="a" * 40,
+        is_annotated=False,
+    )
+    fake = FakeGit(tags=(tag,))
+
+    result = service_for(fake, timeout=77.0).push_tag(
+        make_repository(tmp_path), "origin", " v1 "
+    )
+
+    assert fake.push_tag_calls == [("origin", "v1", 77.0)]
+    assert result.operation == "push-tag"
+    assert result.remote == "origin"
+    assert result.tag == "v1"
+
+
+def test_push_tag_requires_local_tag(tmp_path: Path) -> None:
+    fake = FakeGit(tags=())
+
+    with pytest.raises(TagNotFoundError):
+        service_for(fake).push_tag(make_repository(tmp_path), "origin", "v1")
+
+    assert fake.push_tag_calls == []
+
+
+def test_delete_remote_tag_keeps_local_tag_and_uses_network_timeout(
+    tmp_path: Path,
+) -> None:
+    tag = Tag(
+        name="v1",
+        object_hash="a" * 40,
+        target_commit_hash="a" * 40,
+        is_annotated=False,
+    )
+    fake = FakeGit(tags=(tag,))
+
+    result = service_for(fake, timeout=88.0).delete_remote_tag(
+        make_repository(tmp_path), "origin", "v1"
+    )
+
+    assert fake.delete_tag_calls == [("origin", "v1", 88.0)]
+    assert fake.tags == (tag,)  # локальный список не изменяется сервисом
+    assert result.operation == "delete-tag"
+    assert result.tag == "v1"
+
+
+def test_remote_tag_operations_require_configured_remote(tmp_path: Path) -> None:
+    fake = FakeGit(remotes=())
+    repository = make_repository(tmp_path)
+
+    with pytest.raises(UnknownRemoteError):
+        service_for(fake).push_tag(repository, "origin", "v1")
+    with pytest.raises(UnknownRemoteError):
+        service_for(fake).delete_remote_tag(repository, "origin", "v1")
+
+    assert fake.push_tag_calls == []
+    assert fake.delete_tag_calls == []

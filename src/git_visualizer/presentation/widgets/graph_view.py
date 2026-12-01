@@ -109,6 +109,7 @@ class _LabelSpec:
     full_name: str
     is_remote: bool
     is_current: bool
+    is_tag: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1012,6 +1013,16 @@ class GraphView(QGraphicsView):
                 if label.name.endswith("/HEAD"):
                     continue
                 result.append(_LabelSpec(label.name, label.full_name, True, False))
+            elif label.kind is RefKind.TAG:
+                result.append(
+                    _LabelSpec(
+                        f"{label.name} (tag)",
+                        label.full_name,
+                        False,
+                        False,
+                        True,
+                    )
+                )
             else:
                 text = (
                     f"HEAD → {label.name}" if label.is_current else label.name
@@ -1042,6 +1053,12 @@ class GraphView(QGraphicsView):
                     continue
                 name = ref.removeprefix("refs/remotes/")
                 result.append(_LabelSpec(name, ref, True, False))
+                continue
+            if ref.startswith("refs/tags/"):
+                name = ref.removeprefix("refs/tags/")
+                result.append(
+                    _LabelSpec(f"{name} (tag)", ref, False, False, True)
+                )
         return tuple(result)
 
     @staticmethod
@@ -1192,6 +1209,12 @@ class _RefLabelItem(QGraphicsItem):
             self._fill = QBrush(lane_color)
             border = QPen(lane_color.darker(140), 1.0)
             self._text_color = QColor("#ffffff")
+        elif label.is_tag:
+            # Тег отличается от веток цветом и рамкой (FR-GRAPH-12): не только
+            # подписью, но и оформлением метки.
+            self._fill = QBrush(QColor("#fef3c7"))
+            border = QPen(QColor("#b45309"), 1.0)
+            self._text_color = QColor("#92400e")
         elif label.is_remote:
             self._fill = QBrush(QColor("#ffffff"))
             border = QPen(QColor("#94a3b8"), 1.0, Qt.PenStyle.DashLine)

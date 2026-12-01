@@ -17,6 +17,7 @@ from git_visualizer.domain.models import (
     FileChange,
     GitIdentity,
     Remote,
+    Tag,
 )
 
 
@@ -62,6 +63,18 @@ class GitRepositoryPort(Protocol):
 
     def get_branches(self) -> tuple[Branch, ...]: ...
 
+    def get_tags(self) -> tuple[Tag, ...]: ...
+
+    def validate_tag_name(self, name: str) -> None: ...
+
+    def create_lightweight_tag(self, name: str, commit_hash: str) -> None: ...
+
+    def create_annotated_tag(
+        self, name: str, commit_hash: str, message: str
+    ) -> None: ...
+
+    def delete_tag(self, name: str) -> None: ...
+
     def validate_branch_name(self, name: str) -> None: ...
 
     def create_branch(self, name: str, *, start_point: str | None = None) -> None: ...
@@ -102,7 +115,7 @@ class GitRepositoryPort(Protocol):
 
     def get_branch_upstream(self, branch_name: str) -> str | None: ...
 
-    def fetch(self, remote_name: str, *, timeout: float) -> str: ...
+    def fetch(self, remote_name: str, *, timeout: float, tags: bool = False) -> str: ...
 
     def pull_ff_only(self, *, timeout: float) -> str: ...
 
@@ -114,6 +127,14 @@ class GitRepositoryPort(Protocol):
 
     def push_delete_branch(
         self, remote_name: str, branch_name: str, *, timeout: float
+    ) -> str: ...
+
+    def push_tag(
+        self, remote_name: str, tag_name: str, *, timeout: float
+    ) -> str: ...
+
+    def delete_remote_tag(
+        self, remote_name: str, tag_name: str, *, timeout: float
     ) -> str: ...
 
     def has_remote_tracking_ref(

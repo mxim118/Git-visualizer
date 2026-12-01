@@ -12,10 +12,14 @@ from git_visualizer.application.errors import (
     InitFailedError,
     InitPathInvalidError,
     InitPermissionDeniedError,
+    InvalidTagMessageError,
+    InvalidTagNameError,
     NotAGitRepositoryError,
     PathDoesNotExistError,
     PathIsNotDirectoryError,
     RemoteTrackingBranchNotFoundError,
+    TagAlreadyExistsError,
+    TagNotFoundError,
     UnsafeRepositoryError,
     UntrackedFileDeleteError,
     UpstreamBranchNotFoundError,
@@ -34,6 +38,7 @@ from git_visualizer.presentation.error_texts import (
     GIT_INSTALL_URL,
     branch_user_message,
     commit_user_message,
+    tag_user_message,
     technical_details,
     user_message,
 )
@@ -808,3 +813,115 @@ def test_tracking_branch_dirty_worktree_message_keeps_changes_and_files() -> Non
     assert "stash" in message and "reset" in message and "discard" in message
     assert "file0.txt" in message
     assert "Закоммитьте" in message
+
+
+# --- тексты тегов ---
+
+
+def test_invalid_tag_name_message_is_actionable() -> None:
+    message = tag_user_message(
+        InvalidTagNameError("bad..name"),
+        operation="create-lightweight",
+        tag_name="bad..name",
+    )
+
+    assert "Недопустимое имя тега" in message
+    assert "bad..name" in message
+    assert "«..»" in message
+
+
+def test_tag_already_exists_and_not_found_messages() -> None:
+    exists = tag_user_message(
+        TagAlreadyExistsError("v1"),
+        operation="create-lightweight",
+        tag_name="v1",
+    )
+    missing = tag_user_message(
+        TagNotFoundError("v1"),
+        operation="delete-local",
+        tag_name="v1",
+    )
+
+    assert "«v1» уже существует" in exists
+    assert "не перезаписываются" in exists
+    assert "«v1» не найден" in missing
+    assert "обновите список тегов" in missing
+
+
+def test_annotated_tag_requires_message_text() -> None:
+    message = tag_user_message(
+        InvalidTagMessageError("v1"),
+        operation="create-annotated",
+        tag_name="v1",
+    )
+
+    assert "Annotated-тег" in message
+    assert "сообщение обязательно" in message
+
+
+def test_tag_git_already_exists_uses_same_explanation() -> None:
+    error = GitCommandError(
+        128,
+        command=("git", "tag", "v1", "a" * 40),
+        stderr="fatal: tag 'v1' already exists\n",
+    )
+
+    message = tag_user_message(
+        error, operation="create-lightweight", tag_name="v1"
+    )
+
+    assert error.kind is GitErrorKind.TAG_ALREADY_EXISTS
+    assert "«v1» уже существует" in message
+    assert "не перезаписываются" in message
+
+
+def test_annotated_tag_missing_target_commit_names_hash() -> None:
+    commit = "b" * 40
+    error = GitCommandError(
+        128,
+        command=("git", "tag", "--annotate", "-F", "-", "v1", commit),
+        stderr="fatal: failed to resolve 'b' as a valid ref.\n",
+    )
+
+    message = tag_user_message(
+        error,
+        operation="create-annotated",
+        tag_name="v1",
+        commit_hash=commit,
+    )
+
+    assert "коммит" in message
+    assert commit[:12] in message
+    assert "Обновите историю" in message
+
+
+def test_tag_delete_git_not_found_message() -> None:
+    error = GitCommandError(
+        1,
+        command=("git", "tag", "--delete", "nope"),
+        stderr="error: tag 'nope' not found.\n",
+    )
+
+    message = tag_user_message(
+        error, operation="delete-local", tag_name="nope"
+    )
+
+    assert error.kind is GitErrorKind.TAG_NOT_FOUND
+    assert "«nope» не найден" in message
+    assert "refs не изменялись" in message
+
+
+def test_tag_unknown_git_error_includes_git_output() -> None:
+    error = GitCommandError(
+        128,
+        command=("git", "tag", "v1", "a" * 40),
+        stderr="fatal: something unexpected\n",
+    )
+
+    message = tag_user_message(
+        error, operation="create-lightweight", tag_name="v1"
+    )
+
+    assert "Git не смог создать тег" in message
+    assert "something unexpected" in message
+    assert "Подробнее" in message

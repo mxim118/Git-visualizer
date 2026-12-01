@@ -20,6 +20,7 @@ from git_visualizer.application.services.graph_service import GraphService
 from git_visualizer.application.services.history_service import HistoryService
 from git_visualizer.application.services.identity_service import IdentityService
 from git_visualizer.application.services.repository_service import RepositoryService
+from git_visualizer.application.services.tag_service import TagService
 from git_visualizer.application.services.remote_service import RemoteService
 from git_visualizer.domain.models import Repository
 from git_visualizer.infrastructure.git.git_errors import GitCommandError, GitErrorKind
@@ -65,6 +66,7 @@ def build_controller() -> RepositoryController:
         repository_service=RepositoryService(factory),
         history_service=HistoryService(factory),
         branch_service=BranchService(factory),
+        tag_service=TagService(factory),
         graph_service=GraphService(),
         diff_service=DiffService(factory),
         changes_service=ChangesService(factory),

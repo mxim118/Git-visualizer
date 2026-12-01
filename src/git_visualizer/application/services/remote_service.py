@@ -25,10 +25,12 @@ from git_visualizer.application.errors import (
     InvalidRemoteUrlError,
     NoCurrentBranchError,
     RemoteBranchCleanupError,
+    TagNotFoundError,
     UnknownRemoteError,
     UpstreamNotConfiguredError,
 )
 from git_visualizer.application.ports import GitRepositoryFactory, GitRepositoryPort
+from git_visualizer.application.services.tag_service import normalize_tag_name
 from git_visualizer.domain.models import Remote, Repository
 from git_visualizer.infrastructure.git.git_errors import GitError
 
@@ -46,27 +48,34 @@ DEFAULT_REMOTE_TIMEOUT_SECONDS = 120.0
 
 @dataclass(frozen=True, kw_only=True)
 class RemoteOperationContext:
-    """Что за операция запущена — для индикации выполнения и текста ошибки."""
+    """Что за операция запущена — для индикации выполнения и текста ошибки.
 
-    operation: str  # "fetch" | "pull" | "push" | "delete-branch"
+    ``operation`` — ``"fetch"`` (обычный Fetch без тегов), ``"fetch-tags"``
+    (явная опция ``--tags`` существующего Fetch), ``"pull"``, ``"push"``,
+    ``"delete-branch"``, ``"push-tag"`` или ``"delete-tag"``.
+    """
+
+    operation: str  # "fetch" | "fetch-tags" | "pull" | "push" | "delete-branch" | ...
     remote: str | None = None
     branch: str | None = None
+    tag: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
 class RemoteOperationResult:
     """Результат успешной сетевой операции.
 
-    ``operation`` — ``"fetch"``/``"pull"``/``"push"``/``"delete-branch"``;
-    ``remote`` — выбранный remote (None, если операция шла по настроенному
-    upstream); ``branch`` — текущая ветка или удалённая ветка для
-    ``delete-branch``; ``upstream`` — её upstream после операции; ``output`` —
-    вывод Git для показа.
+    ``operation`` — одна из операций ``RemoteOperationContext``; ``remote`` —
+    выбранный remote (None, если операция шла по настроенному upstream);
+    ``branch`` — текущая ветка или удалённая ветка для ``delete-branch``;
+    ``tag`` — имя тега для ``push-tag``/``delete-tag``; ``upstream`` — upstream
+    ветки после операции; ``output`` — вывод Git для показа.
     """
 
     operation: str
     remote: str | None = None
     branch: str | None = None
+    tag: str | None = None
     upstream: str | None = None
     output: str = ""
 
@@ -255,19 +264,34 @@ class RemoteService:
 
     # --- сетевые операции ---
 
-    def fetch(self, repository: Repository, remote_name: str) -> RemoteOperationResult:
+    def fetch(
+        self, repository: Repository, remote_name: str, *, tags: bool = False
+    ) -> RemoteOperationResult:
         """Получает изменения выбранного remote.
 
+        ``tags=False`` — обычный Fetch без ``--tags``; поведение не менялось.
+        ``tags=True`` — явная опция существующего Fetch (FR-TAG-06): к команде
+        добавляется ``--tags``, и все теги remote появляются локально. Если
+        локальный тег с тем же именем указывает на другой объект, Git
+        отказывается перезаписывать его и завершается ошибкой
+        (``GitErrorKind.TAG_FETCH_CONFLICT``); локальный тег сохраняется, а
+        сетевой клиент не выполняет force-обновление.
+
         :raises UnknownRemoteError: remote с таким именем не настроен.
-        :raises GitError: Git завершился с ошибкой (сеть, авторизация, права и т. п.).
+        :raises GitError: Git завершился с ошибкой (сеть, авторизация, права,
+            конфликт тегов и т. п.).
         """
         name = remote_name.strip()
         if not name:
             raise ValueError("Remote name must not be empty")
         git = self._git_repository_factory(repository.path)
         self._ensure_configured(git, name)
-        output = git.fetch(name, timeout=self._timeout)
-        return RemoteOperationResult(operation="fetch", remote=name, output=output)
+        output = git.fetch(name, timeout=self._timeout, tags=tags)
+        return RemoteOperationResult(
+            operation="fetch-tags" if tags else "fetch",
+            remote=name,
+            output=output,
+        )
 
     def pull(self, repository: Repository) -> RemoteOperationResult:
         """Выполняет Pull текущей ветки только с ``--ff-only``.
@@ -392,6 +416,61 @@ class RemoteService:
             remote=name,
             branch=branch,
             output=output,
+        )
+
+    def push_tag(
+        self, repository: Repository, remote_name: str, tag_name: str
+    ) -> RemoteOperationResult:
+        """Отправляет один выбранный локальный тег на remote (FR-TAG-05).
+
+        Сетевая операция идёт через существующий ``RemoteService`` с timeout
+        120 с и общим ключом Remote-операций в ``TaskRunner``. Команда —
+        ``git push <remote> refs/tags/<name>``: отправляется только этот тег,
+        ``--tags`` и ``--force`` не используются. Локальный тег не меняется;
+        при отказе сервера/сети force-обновление не выполняется.
+
+        :raises InvalidRemoteNameError: имя remote пустое или недопустимо.
+        :raises UnknownRemoteError: remote не настроен.
+        :raises TagNotFoundError: локального тега с таким именем нет.
+        :raises InvalidTagNameError: имя тега заведомо недопустимо.
+        :raises GitError: Git отказал (конфликт тега на сервере, права,
+            авторизация, сеть).
+        """
+        name = self.validate_remote_name(remote_name)
+        tag = normalize_tag_name(tag_name)
+        git = self._git_repository_factory(repository.path)
+        self._ensure_configured(git, name)
+        if not any(tag_item.name == tag for tag_item in git.get_tags()):
+            raise TagNotFoundError(tag)
+        output = git.push_tag(name, tag, timeout=self._timeout)
+        return RemoteOperationResult(
+            operation="push-tag", remote=name, tag=tag, output=output
+        )
+
+    def delete_remote_tag(
+        self, repository: Repository, remote_name: str, tag_name: str
+    ) -> RemoteOperationResult:
+        """Удаляет один выбранный тег на remote (FR-TAG-07).
+
+        Команда — ``git push <remote> :refs/tags/<name>``: удаляется только
+        указанный tag ref на сервере. Локальный тег **не** удаляется и не
+        меняется, как и остальные теги и ветки. ``--force`` не используется,
+        повторная попытка автоматически не выполняется. Подтверждение с именем
+        remote и тега запрашивает Presentation до вызова метода.
+
+        :raises InvalidRemoteNameError: имя remote пустое или недопустимо.
+        :raises UnknownRemoteError: remote не настроен.
+        :raises InvalidTagNameError: имя тега заведомо недопустимо.
+        :raises GitError: Git отказал (тег отсутствует на сервере, нет прав,
+            сеть, авторизация).
+        """
+        name = self.validate_remote_name(remote_name)
+        tag = normalize_tag_name(tag_name)
+        git = self._git_repository_factory(repository.path)
+        self._ensure_configured(git, name)
+        output = git.delete_remote_tag(name, tag, timeout=self._timeout)
+        return RemoteOperationResult(
+            operation="delete-tag", remote=name, tag=tag, output=output
         )
 
     @staticmethod

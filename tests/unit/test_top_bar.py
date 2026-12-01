@@ -73,6 +73,39 @@ def test_no_remotes_disables_actions_with_clear_tooltips(qt_app) -> None:
     assert not bar.push_button.isEnabled()
 
 
+def test_fetch_tags_is_explicit_option_disabled_by_default(qt_app) -> None:
+    bar = TopBar()
+    bar.set_repository(repository())
+    bar.set_remotes((Remote(name="origin"),))
+
+    assert not bar.fetch_tags_checkbox.isChecked()
+    assert bar.include_tags is False
+    assert "--tags" not in bar.fetch_button.toolTip()
+    assert "опции «Теги»" in bar.fetch_button.toolTip()
+
+    bar.fetch_tags_checkbox.setChecked(True)
+
+    assert bar.include_tags is True
+    assert "git fetch origin --tags" in bar.fetch_button.toolTip()
+
+
+def test_fetch_tags_checkbox_requires_remote_and_is_reset_on_clear(qt_app) -> None:
+    bar = TopBar()
+    bar.set_repository(repository())
+    bar.set_remotes(())
+    assert not bar.fetch_tags_checkbox.isEnabled()
+
+    bar.set_remotes((Remote(name="origin"),))
+    assert bar.fetch_tags_checkbox.isEnabled()
+    bar.fetch_tags_checkbox.setChecked(True)
+
+    bar.clear()
+
+    assert not bar.fetch_tags_checkbox.isChecked()
+    assert not bar.fetch_tags_checkbox.isEnabled()
+    assert bar.include_tags is False
+
+
 def test_detached_head_and_unborn_repository_disable_pull_and_push(qt_app) -> None:
     bar = TopBar()
     bar.set_remotes((Remote(name="origin"),))

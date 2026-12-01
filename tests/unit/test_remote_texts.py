@@ -3,8 +3,10 @@
 from git_visualizer.application.errors import (
     InvalidRemoteNameError,
     InvalidRemoteUrlError,
+    InvalidTagNameError,
     NoCurrentBranchError,
     RemoteBranchCleanupError,
+    TagNotFoundError,
     UnknownRemoteError,
     UpstreamNotConfiguredError,
 )
@@ -16,6 +18,7 @@ from git_visualizer.application.services.remote_service import (
 )
 from git_visualizer.infrastructure.git.git_errors import (
     GitCommandError,
+    GitErrorKind,
     GitTimeoutError,
 )
 from git_visualizer.presentation.remote_texts import (
@@ -507,3 +510,134 @@ def test_unknown_configuration_error_includes_git_output() -> None:
 
     assert "could not remove config section" in message
     assert "Подробнее" in message
+
+
+# --- теги ---
+
+
+def test_fetch_tags_progress_and_result() -> None:
+    context = RemoteOperationContext(operation="fetch-tags", remote="origin")
+    result = RemoteOperationResult(
+        operation="fetch-tags", remote="origin", output=""
+    )
+
+    assert "всех тегов" in remote_progress_text(context)
+    assert remote_result_text(result) == "Fetch тегов «origin»: выполнено."
+
+
+def test_push_tag_progress_and_result() -> None:
+    context = RemoteOperationContext(
+        operation="push-tag", remote="origin", tag="v1"
+    )
+    result = RemoteOperationResult(
+        operation="push-tag",
+        remote="origin",
+        tag="v1",
+        output=" * [new tag] v1 -> v1",
+    )
+
+    assert "Push тега «v1»" in remote_progress_text(context)
+    assert "«origin»" in remote_progress_text(context)
+    assert remote_result_text(result) == "Тег «v1» на remote «origin»: отправлен."
+
+
+def test_delete_remote_tag_progress_and_result() -> None:
+    context = RemoteOperationContext(
+        operation="delete-tag", remote="origin", tag="v1"
+    )
+    result = RemoteOperationResult(
+        operation="delete-tag", remote="origin", tag="v1", output=""
+    )
+
+    assert "Удаление тега «v1»" in remote_progress_text(context)
+    assert remote_result_text(result) == "Тег «v1» на remote «origin»: удалён."
+
+
+def test_tag_error_titles() -> None:
+    assert remote_error_title("fetch-tags") == "Не удалось получить теги"
+    assert remote_error_title("push-tag") == "Не удалось отправить тег"
+    assert remote_error_title("delete-tag") == "Не удалось удалить тег на remote"
+
+
+def test_fetch_tags_conflict_message_keeps_local_tag_and_explains() -> None:
+    error = GitCommandError(
+        1,
+        command=("git", "fetch", "origin", "--tags"),
+        stderr=(
+            " ! [rejected]        v1 -> v1  (would clobber existing tag)\n"
+            "error: failed to fetch refs/tags/v1\n"
+        ),
+    )
+
+    message = remote_user_message(
+        error, operation="fetch-tags", remote_name="origin", tag_name="v1"
+    )
+
+    assert error.kind is GitErrorKind.TAG_FETCH_CONFLICT
+    assert "Локальный тег сохранён" in message
+    assert "перезаписывать" in message
+    assert "Обычный Fetch" in message
+
+
+def test_missing_remote_tag_message() -> None:
+    error = GitCommandError(
+        1,
+        command=("git", "push", "origin", ":refs/tags/v1"),
+        stderr=(
+            "error: unable to delete 'refs/tags/v1': remote ref does not exist\n"
+            "error: failed to push some refs to 'origin'\n"
+        ),
+    )
+
+    message = remote_user_message(
+        error, operation="delete-tag", remote_name="origin", tag_name="v1"
+    )
+
+    assert error.kind is GitErrorKind.TAG_NOT_FOUND
+    assert "«v1» не найден" in message
+    assert "«origin»" in message
+    assert "Локальный тег" in message
+
+
+def test_remote_tag_push_conflict_message() -> None:
+    error = GitCommandError(
+        1,
+        command=("git", "push", "origin", "refs/tags/v1"),
+        stderr=(
+            " ! [rejected]        v1 -> v1  (already exists)\n"
+            "error: failed to push some refs to 'origin'\n"
+        ),
+    )
+
+    message = remote_user_message(
+        error, operation="push-tag", remote_name="origin", tag_name="v1"
+    )
+
+    assert error.kind is GitErrorKind.TAG_ALREADY_EXISTS
+    assert "«v1»" in message
+    assert "force push" in message
+    assert "не изменён" in message
+
+
+def test_local_tag_missing_for_push_is_explained() -> None:
+    message = remote_user_message(
+        TagNotFoundError("v1"),
+        operation="push-tag",
+        remote_name="origin",
+        tag_name="v1",
+    )
+
+    assert "Локальный тег «v1» не найден" in message
+    assert "на сервере ничего не изменялось" in message
+
+
+def test_invalid_remote_tag_name_is_explained() -> None:
+    message = remote_user_message(
+        InvalidTagNameError("bad..name"),
+        operation="push-tag",
+        remote_name="origin",
+        tag_name="bad..name",
+    )
+
+    assert "Недопустимое имя тега" in message
+    assert "bad..name" in message

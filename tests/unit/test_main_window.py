@@ -41,9 +41,11 @@ from git_visualizer.domain.models import (
     GitIdentityValue,
     Remote,
     Repository,
+    Tag,
 )
 from git_visualizer.infrastructure.git.git_errors import (
     GitCommandError,
+    GitErrorKind,
     GitNotFoundError,
 )
 from git_visualizer.main import main
@@ -54,6 +56,7 @@ from git_visualizer.presentation.dialogs.identity_dialog import IdentityDialog
 from git_visualizer.presentation.dialogs.settings_dialog import SettingsDialog
 from git_visualizer.presentation.error_texts import user_message
 from git_visualizer.presentation.settings import AppSettings
+from git_visualizer.presentation.widgets.commit_details_panel import _format_refs
 from git_visualizer.presentation.widgets.diff_view import (
     ADDED_BACKGROUND,
     DELETED_BACKGROUND,
@@ -209,6 +212,37 @@ class FakeHistoryService:
             commits=self.commits[skip : skip + limit],
             has_more=len(self.commits) > skip + limit,
         )
+
+
+class FakeTagService:
+    def __init__(self, tags: tuple[Tag, ...] = ()) -> None:
+        self.tags = tags
+        self.lightweight_created: list[tuple[str, str]] = []
+        self.annotated_created: list[tuple[str, str, str]] = []
+        self.deleted: list[str] = []
+        self.error: BaseException | None = None
+
+    def get_tags(self, repository: Repository) -> tuple[Tag, ...]:
+        return self.tags
+
+    def create_lightweight_tag(
+        self, repository: Repository, name: str, commit_hash: str
+    ) -> None:
+        self.lightweight_created.append((name, commit_hash))
+        if self.error is not None:
+            raise self.error
+
+    def create_annotated_tag(
+        self, repository: Repository, name: str, commit_hash: str, message: str
+    ) -> None:
+        self.annotated_created.append((name, commit_hash, message))
+        if self.error is not None:
+            raise self.error
+
+    def delete_tag(self, repository: Repository, name: str) -> None:
+        self.deleted.append(name)
+        if self.error is not None:
+            raise self.error
 
 
 class FakeBranchService:
@@ -473,10 +507,13 @@ class FakeRemoteService:
         self._gate = gate
         self._started = started
         self.fetch_requests: list[str] = []
+        self.fetch_tags_requests: list[bool] = []
         self.pull_requests = 0
         self.push_requests = 0
         self.initial_push_requests: list[str] = []
         self.delete_requests: list[tuple[str, str]] = []
+        self.pushed_tags: list[tuple[str, str]] = []
+        self.deleted_tags: list[tuple[str, str]] = []
 
     def _wait(self) -> None:
         if self._started is not None:
@@ -484,12 +521,17 @@ class FakeRemoteService:
         if self._gate is not None:
             assert self._gate.wait(5.0)
 
-    def fetch(self, repository: Repository, remote_name: str):
+    def fetch(
+        self, repository: Repository, remote_name: str, *, tags: bool = False
+    ):
         self.fetch_requests.append(remote_name)
+        self.fetch_tags_requests.append(tags)
         self._wait()
         if self.error is not None:
             raise self.error
-        return RemoteOperationResult(operation="fetch", remote=remote_name)
+        return RemoteOperationResult(
+            operation="fetch-tags" if tags else "fetch", remote=remote_name
+        )
 
     def pull(self, repository: Repository):
         self.pull_requests += 1
@@ -539,6 +581,28 @@ class FakeRemoteService:
             branch=branch_name,
         )
 
+    def push_tag(
+        self, repository: Repository, remote_name: str, tag_name: str
+    ):
+        self.pushed_tags.append((remote_name, tag_name))
+        self._wait()
+        if self.error is not None:
+            raise self.error
+        return RemoteOperationResult(
+            operation="push-tag", remote=remote_name, tag=tag_name
+        )
+
+    def delete_remote_tag(
+        self, repository: Repository, remote_name: str, tag_name: str
+    ):
+        self.deleted_tags.append((remote_name, tag_name))
+        self._wait()
+        if self.error is not None:
+            raise self.error
+        return RemoteOperationResult(
+            operation="delete-tag", remote=remote_name, tag=tag_name
+        )
+
 
 def build_controller(
     *,
@@ -562,6 +626,7 @@ def build_controller(
     identity_service: FakeIdentityService | None = None,
     environment_service: FakeEnvironmentService | None = None,
     branch_service: FakeBranchService | None = None,
+    tag_service: FakeTagService | None = None,
 ) -> tuple[RepositoryController, FakeHistoryService]:
     history = FakeHistoryService(commits, error=history_error)
     controller = RepositoryController(
@@ -574,6 +639,7 @@ def build_controller(
         ),
         history_service=history,
         branch_service=branch_service or FakeBranchService(branches),
+        tag_service=tag_service or FakeTagService(),
         graph_service=GraphService(),
         diff_service=FakeDiffService(
             files, diff, files_error=files_error, diff_error=diff_error
@@ -888,7 +954,7 @@ def test_open_repository_through_folder_dialog_shows_workspace(
         assert workspace.graph_view.commit_count == 2
         assert workspace.main_splitter.count() == 2
         assert workspace.body_splitter.count() == 3
-        assert workspace.branches_panel.tree.topLevelItemCount() == 3
+        assert workspace.branches_panel.tree.topLevelItemCount() == 4
         assert workspace.details_panel.current_commit is None
         assert workspace.details_panel.placeholder_text == "Коммит не выбран"
         assert workspace.changes_panel.objectName() == "changes_panel"
@@ -4063,3 +4129,358 @@ def test_delete_confirmation_text_names_exact_object_and_upstreams(
     finally:
         window.close()
 
+
+# --- теги ---
+
+
+def open_workspace_with_tags(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[MainWindow, FakeTagService, FakeRemoteService]:
+    commit = make_commit("only")
+    tags = (
+        Tag(
+            name="v1",
+            object_hash=commit.hash,
+            target_commit_hash=commit.hash,
+            is_annotated=False,
+            subject="Subject",
+        ),
+        Tag(
+            name="v2",
+            object_hash="b" * 40,
+            target_commit_hash=commit.hash,
+            is_annotated=True,
+            subject="Release two",
+        ),
+    )
+    branches = (
+        Branch(
+            name="main",
+            is_remote=False,
+            is_current=True,
+            commit_hash=commit.hash,
+        ),
+        Branch(
+            name="origin/main",
+            is_remote=True,
+            is_current=False,
+            commit_hash=commit.hash,
+        ),
+    )
+    remotes = (Remote(name="origin", fetch_url="https://example.com/repo.git"),)
+    tag_service = FakeTagService(tags)
+    remote_service = FakeRemoteService()
+    controller, _ = build_controller(
+        repository=make_repository(tmp_path, head_commit=commit.hash),
+        commits=(commit,),
+        branches=branches,
+        remotes=remotes,
+        branch_service=FakeBranchService(branches),
+        tag_service=tag_service,
+        remote_service=remote_service,
+    )
+    patch_folder_dialog(monkeypatch, tmp_path)
+    window = MainWindow(controller, memory_settings())
+    window.start_screen.open_button.click()
+    wait_until(qt_app, lambda: window.workspace_page.workspace_data is not None)
+    return window, tag_service, remote_service
+
+
+def test_fetch_tags_is_explicit_option_of_existing_fetch(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, _, remote_service = open_workspace_with_tags(
+        qt_app, tmp_path, monkeypatch
+    )
+    try:
+        top_bar = window.workspace_page.top_bar
+        assert remote_service.fetch_tags_requests == []
+
+        # Обычный Fetch по умолчанию остаётся без --tags.
+        top_bar.fetch_button.click()
+        wait_until(qt_app, lambda: remote_service.fetch_tags_requests == [False])
+        wait_until(qt_app, lambda: top_bar.fetch_button.isEnabled())
+
+        # Явная опция «Теги» включает --tags в том же существующем Fetch.
+        top_bar.fetch_tags_checkbox.setChecked(True)
+        top_bar.fetch_button.click()
+        wait_until(
+            qt_app,
+            lambda: remote_service.fetch_tags_requests == [False, True],
+        )
+        wait_until(
+            qt_app,
+            lambda: "Fetch тегов «origin»: выполнено."
+            in top_bar.remote_status_label.text(),
+        )
+    finally:
+        window.close()
+
+
+def test_create_tag_from_selected_commit_uses_dialog_values(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, tag_service, _ = open_workspace_with_tags(
+        qt_app, tmp_path, monkeypatch
+    )
+    commit = window.workspace_page.workspace_data.commits[0]
+    try:
+        panel = window.workspace_page.branches_panel
+        panel.set_selected_commit(commit)
+
+        class FakeDialog:
+            tag_name = "v3"
+            annotated = True
+            message = "Subject\n\n  body line"
+
+            def exec(self):
+                from PySide6.QtWidgets import QDialog
+
+                return QDialog.DialogCode.Accepted
+
+        panel._create_tag_dialog = lambda *, commit: FakeDialog()  # type: ignore[method-assign]
+        panel.create_tag_button.click()
+
+        wait_until(qt_app, lambda: bool(tag_service.annotated_created))
+        assert tag_service.annotated_created == [
+            ("v3", commit.hash, "Subject\n\n  body line")
+        ]
+        wait_until(
+            qt_app,
+            lambda: window.statusBar().currentMessage()
+            == "Annotated-тег «v3» создан.",
+        )
+    finally:
+        window.close()
+
+
+def test_delete_local_tag_requires_confirmation_with_exact_name(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, tag_service, _ = open_workspace_with_tags(
+        qt_app, tmp_path, monkeypatch
+    )
+    try:
+        panel = window.workspace_page.branches_panel
+        confirmations: list[Tag] = []
+        monkeypatch.setattr(
+            window,
+            "_confirm_delete_tag",
+            lambda tag: confirmations.append(tag) or False,
+        )
+        assert panel.select_tag("v1")
+
+        panel.delete_tag_button.click()
+
+        assert [tag.name for tag in confirmations] == ["v1"]
+        assert tag_service.deleted == []
+        assert window.statusBar().currentMessage() == "Удаление тега отменено."
+
+        monkeypatch.setattr(window, "_confirm_delete_tag", lambda tag: True)
+        panel.delete_tag_button.click()
+        wait_until(qt_app, lambda: tag_service.deleted == ["v1"])
+        wait_until(
+            qt_app,
+            lambda: window.statusBar().currentMessage() == "Тег «v1» удалён.",
+        )
+    finally:
+        window.close()
+
+
+def test_push_tag_uses_selected_remote(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, _, remote_service = open_workspace_with_tags(
+        qt_app, tmp_path, monkeypatch
+    )
+    try:
+        panel = window.workspace_page.branches_panel
+        assert panel.select_tag("v2")
+
+        panel.push_tag_button.click()
+
+        wait_until(
+            qt_app,
+            lambda: remote_service.pushed_tags == [("origin", "v2")],
+        )
+        wait_until(
+            qt_app,
+            lambda: window.statusBar().currentMessage()
+            == "Тег «v2» на remote «origin»: отправлен.",
+        )
+    finally:
+        window.close()
+
+
+def test_delete_remote_tag_requires_confirmation_names_remote_and_tag(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, tag_service, remote_service = open_workspace_with_tags(
+        qt_app, tmp_path, monkeypatch
+    )
+    try:
+        panel = window.workspace_page.branches_panel
+        confirmations: list[tuple[str, str]] = []
+        monkeypatch.setattr(
+            window,
+            "_confirm_delete_remote_tag",
+            lambda remote, tag: confirmations.append((remote, tag.name)) or False,
+        )
+        assert panel.select_tag("v1")
+
+        panel.delete_remote_tag_button.click()
+
+        assert confirmations == [("origin", "v1")]
+        assert remote_service.deleted_tags == []
+        assert window.statusBar().currentMessage() == (
+            "Удаление тега на remote отменено."
+        )
+
+        monkeypatch.setattr(
+            window, "_confirm_delete_remote_tag", lambda remote, tag: True
+        )
+        panel.delete_remote_tag_button.click()
+        wait_until(
+            qt_app,
+            lambda: remote_service.deleted_tags == [("origin", "v1")],
+        )
+        wait_until(
+            qt_app,
+            lambda: window.statusBar().currentMessage()
+            == "Тег «v1» на remote «origin»: удалён.",
+        )
+        # Локальный tag не удаляется: controller.delete_tag не вызывался.
+        assert tag_service.deleted == []
+    finally:
+        window.close()
+
+
+def test_tag_delete_confirmation_text_names_tag_target_and_command(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, _, _ = open_workspace_with_tags(qt_app, tmp_path, monkeypatch)
+    try:
+        boxes: list[QMessageBox] = []
+        monkeypatch.setattr(
+            QMessageBox,
+            "exec",
+            lambda box: boxes.append(box) or QMessageBox.StandardButton.No,
+        )
+        tag = window.workspace_page.workspace_data.tags[0]
+
+        assert window._confirm_delete_tag(tag) is False
+        local_box = boxes[-1]
+        assert "«v1»" in local_box.text()
+        assert "git tag --delete v1" in local_box.informativeText()
+        assert "необратимо" in local_box.informativeText()
+
+        assert window._confirm_delete_remote_tag("origin", tag) is False
+        remote_box = boxes[-1]
+        assert "«v1»" in remote_box.text()
+        assert "origin" in remote_box.text()
+        info = remote_box.informativeText()
+        assert "git push origin :refs/tags/v1" in info
+        assert "Локальный тег останется" in info
+        assert remote_box.defaultButton().text() in ("No", "Нет", "&No", "&Нет")
+    finally:
+        window.close()
+
+
+def test_tag_create_failure_reports_git_reason(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, tag_service, _ = open_workspace_with_tags(
+        qt_app, tmp_path, monkeypatch
+    )
+    commit = window.workspace_page.workspace_data.commits[0]
+    try:
+        panel = window.workspace_page.branches_panel
+        panel.set_selected_commit(commit)
+
+        class FakeDialog:
+            tag_name = "v1"
+            annotated = False
+            message = ""
+
+            def exec(self):
+                from PySide6.QtWidgets import QDialog
+
+                return QDialog.DialogCode.Accepted
+
+        panel._create_tag_dialog = lambda *, commit: FakeDialog()  # type: ignore[method-assign]
+        shown: list[tuple[str, BaseException, str]] = []
+        monkeypatch.setattr(
+            window,
+            "_show_error",
+            lambda title, error, **kwargs: shown.append(
+                (title, error, kwargs.get("message", ""))
+            ),
+        )
+        tag_service.error = GitCommandError(
+            128,
+            command=("git", "tag", "v1", commit.hash),
+            stderr="fatal: tag 'v1' already exists\n",
+        )
+
+        panel.create_tag_button.click()
+
+        wait_until(qt_app, lambda: bool(shown))
+        title, error, message = shown[0]
+        assert title == "Не удалось создать тег"
+        assert isinstance(error, GitCommandError)
+        assert error.kind is GitErrorKind.TAG_ALREADY_EXISTS
+        assert "«v1» уже существует" in message
+    finally:
+        window.close()
+
+
+def test_fetch_tags_conflict_is_reported_and_local_tag_kept(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, tag_service, remote_service = open_workspace_with_tags(
+        qt_app, tmp_path, monkeypatch
+    )
+    try:
+        remote_service.error = GitCommandError(
+            1,
+            command=("git", "fetch", "origin", "--tags"),
+            stderr=(
+                " ! [rejected]        v1 -> v1  (would clobber existing tag)\n"
+                "error: failed to fetch refs/tags/v1\n"
+            ),
+        )
+        shown: list[tuple[str, BaseException, str]] = []
+        monkeypatch.setattr(
+            window,
+            "_show_error",
+            lambda title, error, **kwargs: shown.append(
+                (title, error, kwargs.get("message", ""))
+            ),
+        )
+        top_bar = window.workspace_page.top_bar
+        top_bar.fetch_tags_checkbox.setChecked(True)
+
+        top_bar.fetch_button.click()
+
+        wait_until(qt_app, lambda: bool(shown))
+        title, error, message = shown[0]
+        assert title == "Не удалось получить теги"
+        assert isinstance(error, GitCommandError)
+        assert error.kind is GitErrorKind.TAG_FETCH_CONFLICT
+        assert "Локальный тег сохранён" in message
+        assert "перезаписывать" in message
+        assert tag_service.tags  # локальный список тегов не опустел
+    finally:
+        window.close()
+
+
+def test_commit_details_refs_show_tags_separately_from_branches() -> None:
+    assert _format_refs(
+        (
+            "HEAD",
+            "refs/heads/main",
+            "refs/remotes/origin/main",
+            "refs/tags/v1",
+        )
+    ) == "HEAD, main, origin/main, v1 (tag)"
+    assert _format_refs(()) == "—"

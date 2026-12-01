@@ -32,6 +32,7 @@ from git_visualizer.application.services.identity_service import (
 from git_visualizer.domain.enums import (
     FileChangeType,
     IdentityScope,
+    RefKind,
 )
 from git_visualizer.domain.models import (
     Branch,
@@ -44,6 +45,7 @@ from git_visualizer.domain.models import (
     GitIdentityValue,
     Remote,
     Repository,
+    Tag,
 )
 from git_visualizer.infrastructure.git.git_errors import GitCommandError, GitNotFoundError
 from git_visualizer.presentation.controllers.repository_controller import (
@@ -242,6 +244,37 @@ class FakeBranchService:
             raise self.delete_error
 
 
+class FakeTagService:
+    def __init__(self, tags: tuple[Tag, ...] = ()) -> None:
+        self.tags = tags
+        self.lightweight_created: list[tuple[str, str]] = []
+        self.annotated_created: list[tuple[str, str, str]] = []
+        self.deleted: list[str] = []
+        self.error: BaseException | None = None
+
+    def get_tags(self, repository: Repository) -> tuple[Tag, ...]:
+        return self.tags
+
+    def create_lightweight_tag(
+        self, repository: Repository, name: str, commit_hash: str
+    ) -> None:
+        self.lightweight_created.append((name, commit_hash))
+        if self.error is not None:
+            raise self.error
+
+    def create_annotated_tag(
+        self, repository: Repository, name: str, commit_hash: str, message: str
+    ) -> None:
+        self.annotated_created.append((name, commit_hash, message))
+        if self.error is not None:
+            raise self.error
+
+    def delete_tag(self, repository: Repository, name: str) -> None:
+        self.deleted.append(name)
+        if self.error is not None:
+            raise self.error
+
+
 class FakeDiffService:
     def __init__(
         self,
@@ -387,9 +420,12 @@ class FakeRemoteService:
         self._gate = gate
         self._started = started
         self.fetch_requests: list[str] = []
+        self.fetch_tags_requests: list[bool] = []
         self.pull_requests = 0
         self.push_requests = 0
         self.initial_push_requests: list[str] = []
+        self.pushed_tags: list[tuple[str, str]] = []
+        self.deleted_tags: list[tuple[str, str]] = []
         self.add_requests: list[tuple[str, str]] = []
         self.edit_requests: list[tuple[str, str, str]] = []
         self.remove_requests: list[str] = []
@@ -445,12 +481,17 @@ class FakeRemoteService:
         self.remove_requests.append(name)
         return self._configuration_result("remove", remote_name=name)
 
-    def fetch(self, repository: Repository, remote_name: str) -> RemoteOperationResult:
+    def fetch(
+        self, repository: Repository, remote_name: str, *, tags: bool = False
+    ) -> RemoteOperationResult:
         self.fetch_requests.append(remote_name)
+        self.fetch_tags_requests.append(tags)
         self._wait()
         if self.error is not None:
             raise self.error
-        return RemoteOperationResult(operation="fetch", remote=remote_name)
+        return RemoteOperationResult(
+            operation="fetch-tags" if tags else "fetch", remote=remote_name
+        )
 
     def pull(self, repository: Repository) -> RemoteOperationResult:
         self.pull_requests += 1
@@ -486,6 +527,28 @@ class FakeRemoteService:
             remote=remote_name,
             branch=repository.current_branch,
             upstream=f"{remote_name}/{repository.current_branch}",
+        )
+
+    def push_tag(
+        self, repository: Repository, remote_name: str, tag_name: str
+    ) -> RemoteOperationResult:
+        self.pushed_tags.append((remote_name, tag_name))
+        self._wait()
+        if self.error is not None:
+            raise self.error
+        return RemoteOperationResult(
+            operation="push-tag", remote=remote_name, tag=tag_name
+        )
+
+    def delete_remote_tag(
+        self, repository: Repository, remote_name: str, tag_name: str
+    ) -> RemoteOperationResult:
+        self.deleted_tags.append((remote_name, tag_name))
+        self._wait()
+        if self.error is not None:
+            raise self.error
+        return RemoteOperationResult(
+            operation="delete-tag", remote=remote_name, tag=tag_name
         )
 
 
@@ -560,6 +623,8 @@ def build_controller(
     identity_service: FakeIdentityService | None = None,
     history_limit: int = DEFAULT_HISTORY_LIMIT,
     branch_service: FakeBranchService | None = None,
+    tag_service: FakeTagService | None = None,
+    tags: tuple[Tag, ...] = (),
 ) -> tuple[
     RepositoryController,
     FakeRepositoryService,
@@ -581,6 +646,7 @@ def build_controller(
         repository_service=repository_service,
         history_service=history_service,
         branch_service=branch_service or FakeBranchService(branches),
+        tag_service=tag_service or FakeTagService(tags),
         graph_service=GraphService(),
         diff_service=diff_service,
         changes_service=changes_service or FakeChangesService(),
@@ -2282,4 +2348,167 @@ def test_delete_branch_failure_is_reported_and_refreshes_workspace(
     assert branch_service.deleted == ["dev"]
     # FR-BRANCH-13: после отказа список веток перечитывается.
     assert len(history.limits) == history_before + 1
+    controller.wait_for_done()
+
+
+# --- теги ---
+
+
+def make_tag_action_controller(tmp_path: Path):
+    commit = make_commit("only")
+    branches = (
+        Branch(
+            name="main",
+            is_remote=False,
+            is_current=True,
+            commit_hash=commit.hash,
+        ),
+    )
+    tags = (
+        Tag(
+            name="v1",
+            object_hash="b" * 40,
+            target_commit_hash=commit.hash,
+            is_annotated=True,
+            subject="Release one",
+        ),
+    )
+    tag_service = FakeTagService(tags)
+    controller, _, history, _ = build_controller(
+        repository=make_repository(tmp_path, head_commit=commit.hash),
+        commits=(commit,),
+        branches=branches,
+        branch_service=FakeBranchService(branches),
+        tag_service=tag_service,
+    )
+    return controller, tag_service, history, commit
+
+
+def test_workspace_data_includes_tags_and_graph_labels(qt_app, tmp_path: Path) -> None:
+    controller, _, _, commit = make_tag_action_controller(tmp_path)
+    loaded: list[WorkspaceData] = []
+    controller.repository_loaded.connect(loaded.append)
+
+    controller.open_repository(str(tmp_path))
+
+    wait_until(qt_app, lambda: bool(loaded))
+    data = loaded[0]
+    assert [tag.name for tag in data.tags] == ["v1"]
+    assert [label.full_name for label in data.ref_labels[commit.hash]] == [
+        "refs/heads/main",
+        "refs/tags/v1",
+    ]
+    assert [label.kind for label in data.ref_labels[commit.hash]] == [
+        RefKind.LOCAL_BRANCH,
+        RefKind.TAG,
+    ]
+    controller.wait_for_done()
+
+
+def test_create_tag_runs_in_background_and_reloads_workspace(
+    qt_app, tmp_path: Path
+) -> None:
+    controller, tag_service, history, commit = make_tag_action_controller(tmp_path)
+    started: list[tuple[str, str]] = []
+    succeeded: list[tuple[str, str]] = []
+    loaded: list[WorkspaceData] = []
+    controller.tag_operation_started.connect(
+        lambda operation, name: started.append((operation, name))
+    )
+    controller.tag_operation_succeeded.connect(
+        lambda operation, name: succeeded.append((operation, name))
+    )
+    controller.repository_loaded.connect(loaded.append)
+
+    controller.open_repository(str(tmp_path))
+    wait_until(qt_app, lambda: controller.workspace is not None)
+    history_before = len(history.limits)
+
+    assert controller.create_annotated_tag("v2", commit.hash, "Line one\n\nLine two")
+
+    wait_until(qt_app, lambda: bool(succeeded) and len(loaded) == 2)
+    assert started == [("create-annotated", "v2")]
+    assert tag_service.annotated_created == [
+        ("v2", commit.hash, "Line one\n\nLine two")
+    ]
+    assert len(history.limits) == history_before + 1
+    controller.wait_for_done()
+
+
+def test_delete_tag_failure_reloads_workspace(qt_app, tmp_path: Path) -> None:
+    controller, tag_service, history, _ = make_tag_action_controller(tmp_path)
+    error = GitCommandError(
+        1,
+        command=("git", "tag", "--delete", "v1"),
+        stderr="error: tag 'v1' not found.\n",
+    )
+    tag_service.error = error
+    failures: list[tuple[str, str, object]] = []
+    loaded: list[WorkspaceData] = []
+    controller.tag_operation_failed.connect(
+        lambda operation, name, failure: failures.append(
+            (operation, name, failure)
+        )
+    )
+    controller.repository_loaded.connect(loaded.append)
+
+    controller.open_repository(str(tmp_path))
+    wait_until(qt_app, lambda: controller.workspace is not None)
+    history_before = len(history.limits)
+
+    assert controller.delete_tag("v1")
+
+    wait_until(qt_app, lambda: bool(failures) and len(loaded) == 2)
+    operation, name, failure = failures[0]
+    assert (operation, name) == ("delete-local", "v1")
+    assert failure.exception is error
+    assert tag_service.deleted == ["v1"]
+    assert len(history.limits) == history_before + 1
+    controller.wait_for_done()
+
+
+def test_remote_tag_operations_use_shared_remote_key(
+    qt_app, tmp_path: Path
+) -> None:
+    commit = make_commit("only")
+    branches = (
+        Branch(
+            name="main",
+            is_remote=False,
+            is_current=True,
+            commit_hash=commit.hash,
+        ),
+    )
+    gate = threading.Event()
+    remote_service = FakeRemoteService(gate=gate)
+    controller, _, _, _ = build_controller(
+        repository=make_repository(tmp_path, head_commit=commit.hash),
+        commits=(commit,),
+        branches=branches,
+        branch_service=FakeBranchService(branches),
+        remote_service=remote_service,
+    )
+    contexts: list[object] = []
+    controller.remote_operation_started.connect(contexts.append)
+
+    controller.open_repository(str(tmp_path))
+    wait_until(qt_app, lambda: controller.workspace is not None)
+
+    try:
+        assert controller.push_tag("origin", "v1")
+        # Задача дошла до FakeRemoteService и ждёт gate. Пока ключ занят,
+        # вторая сетевая операция не запускается.
+        wait_until(
+            qt_app,
+            lambda: remote_service.pushed_tags == [("origin", "v1")],
+        )
+        assert not controller.delete_remote_tag("origin", "v1")
+    finally:
+        gate.set()
+
+    wait_until(qt_app, lambda: remote_service.pushed_tags == [("origin", "v1")])
+    wait_until(qt_app, lambda: not controller.is_loading)
+
+    operations = [getattr(context, "operation", None) for context in contexts]
+    assert operations == ["push-tag"]
     controller.wait_for_done()

@@ -55,6 +55,24 @@ def test_not_found_error_keeps_executable() -> None:
     assert "'git'" in str(error)
 
 
+# Сообщения ниже получены от реального Git 2.56.1 (LC_ALL=C) при работе с тегами.
+TAG_ALREADY_EXISTS_STDERR = "fatal: tag 'v1' already exists\n"
+TAG_NOT_FOUND_STDERR = "error: tag 'nope' not found.\n"
+REMOTE_TAG_NOT_FOUND_STDERR = (
+    "error: unable to delete 'refs/tags/nope': remote ref does not exist\n"
+    "error: failed to push some refs to 'origin'\n"
+)
+TAG_FETCH_CONFLICT_STDERR = (
+    " ! [rejected]        v1         -> v1  (would clobber existing tag)\n"
+    "error: failed to fetch refs/tags/v1\n"
+)
+REMOTE_TAG_ALREADY_EXISTS_STDERR = (
+    " ! [rejected]        v1 -> v1  (already exists)\n"
+    "error: failed to push some refs to 'origin'\n"
+    "hint: Updates were rejected because the tag already exists in the remote.\n"
+)
+
+
 # Сообщения ниже получены от реального Git 2.43.0 (LC_ALL=C).
 NOT_A_REPOSITORY_STDERR = "fatal: not a git repository (or any of the parent directories): .git\n"
 DUBIOUS_OWNERSHIP_STDERR = (
@@ -337,3 +355,84 @@ def test_remote_delete_missing_branch_wins_over_generic_push_failure() -> None:
 
     # «failed to push some refs» не должно маскировать отсутствие remote ref.
     assert error.kind is GitErrorKind.REMOTE_BRANCH_NOT_FOUND
+
+
+def test_tag_errors_are_classified_by_subcommand() -> None:
+    assert (
+        GitCommandError(
+            128,
+            command=("git", "tag", "v1", "a" * 40),
+            stderr=TAG_ALREADY_EXISTS_STDERR,
+        ).kind
+        is GitErrorKind.TAG_ALREADY_EXISTS
+    )
+    assert (
+        GitCommandError(
+            1,
+            command=("git", "tag", "--delete", "nope"),
+            stderr=TAG_NOT_FOUND_STDERR,
+        ).kind
+        is GitErrorKind.TAG_NOT_FOUND
+    )
+    assert (
+        GitCommandError(
+            1,
+            command=("git", "push", "origin", ":refs/tags/nope"),
+            stderr=REMOTE_TAG_NOT_FOUND_STDERR,
+        ).kind
+        is GitErrorKind.TAG_NOT_FOUND
+    )
+    assert (
+        GitCommandError(
+            1,
+            command=("git", "push", "origin", "refs/tags/v1"),
+            stderr=REMOTE_TAG_ALREADY_EXISTS_STDERR,
+        ).kind
+        is GitErrorKind.TAG_ALREADY_EXISTS
+    )
+    assert (
+        GitCommandError(
+            1,
+            command=("git", "fetch", "origin", "--tags"),
+            stderr=TAG_FETCH_CONFLICT_STDERR,
+        ).kind
+        is GitErrorKind.TAG_FETCH_CONFLICT
+    )
+
+
+def test_missing_tag_target_is_ref_not_found() -> None:
+    # Реальное сообщение Git 2.56.1: git tag v1 <missing>
+    error = GitCommandError(
+        128,
+        command=("git", "tag", "v1", "b" * 40),
+        stderr="fatal: Failed to resolve 'b' as a valid ref.\n",
+    )
+    nonexistent = GitCommandError(
+        128,
+        command=("git", "tag", "v1", "b" * 40),
+        stderr=(
+            "fatal: trying to write ref 'refs/tags/v1' with nonexistent "
+            f"object {'b' * 40}\n"
+        ),
+    )
+
+    assert error.kind is GitErrorKind.REF_NOT_FOUND
+    assert nonexistent.kind is GitErrorKind.REF_NOT_FOUND
+
+
+def test_tag_messages_without_tag_command_stay_unknown() -> None:
+    # Одинаковый текст без команды тега не должен менять существующие виды.
+    assert (
+        classify_command_error(
+            TAG_ALREADY_EXISTS_STDERR,
+            command=("git", "commit", "-m", "x"),
+        )
+        is GitErrorKind.UNKNOWN
+    )
+    assert (
+        classify_command_error(
+            TAG_NOT_FOUND_STDERR,
+            command=("git", "status"),
+        )
+        is GitErrorKind.UNKNOWN
+    )

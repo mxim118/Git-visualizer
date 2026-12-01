@@ -29,11 +29,14 @@ from git_visualizer.domain.models import (
     GitIdentity,
     GitIdentityValue,
     Remote,
+    Tag,
 )
 from git_visualizer.infrastructure.git.git_errors import GitCommandError
 from git_visualizer.infrastructure.git.git_parser import (
     BRANCH_FORMAT,
     BRANCH_PATTERNS,
+    TAG_FORMAT,
+    TAGS_PATTERN,
     history_log_format,
     is_binary_diff,
     new_history_separator,
@@ -43,6 +46,7 @@ from git_visualizer.infrastructure.git.git_parser import (
     parse_name_status,
     parse_remotes,
     parse_status,
+    parse_tags,
     parse_upstream,
 )
 from git_visualizer.infrastructure.git.git_runner import GitResult, GitRunner
@@ -51,10 +55,11 @@ from git_visualizer.infrastructure.git.git_runner import GitResult, GitRunner
 def build_history_arguments(
     *, include_head: bool, limit: int, skip: int = 0, separator: str
 ) -> list[str]:
-    """Аргументы ``git log`` для получения истории (ТЗ 5.2, FR-HIST-01, FR-HIST-07).
+    """Аргументы ``git log`` для получения истории (ТЗ 5.2, FR-HIST-01, FR-HIST-07, FR-HIST-08).
 
-    * ``--branches --remotes`` — локальные и remote-tracking ветки. ``--all`` не
-      используется: он добавляет ``refs/stash`` и служебные коммиты stash в граф.
+    * ``--branches --remotes --tags`` — локальные и remote-tracking ветки и теги.
+      ``--all`` не используется: он добавляет ``refs/stash`` и служебные коммиты
+      stash в граф.
     * ``HEAD`` добавляется только если он указывает на коммит (``include_head``): без
       него пропали бы коммиты detached HEAD, а в репозитории без коммитов Git с ``HEAD``
       завершается ошибкой.
@@ -63,10 +68,11 @@ def build_history_arguments(
     * ``--skip``/``--max-count`` применяются к уже отсортированному списку, поэтому
       ``--skip=N`` продолжает историю ровно с того места, где закончилась страница из
       ``N`` коммитов: страницы не пересекаются и не теряют коммитов (FR-HIST-07).
-    * ``--decorate-refs`` — явный список декорируемых refs (``HEAD``, ветки, remote-tracking
-      ветки): настройка пользователя ``log.excludeDecoration`` иначе молча скрывала бы
-      ветки в ``%D``; теги и ``refs/stash`` отсекаются тут же. ``HEAD`` нужно перечислять
-      явно, иначе пропадает маркер ``HEAD ->``. Опция есть в Git 2.22+.
+    * ``--decorate-refs`` — явный список декорируемых refs (``HEAD``, ветки,
+      remote-tracking ветки, теги): настройка пользователя ``log.excludeDecoration``
+      иначе молча скрывала бы ветки и теги в ``%D``; ``refs/stash`` отсекается тут
+      же. ``HEAD`` нужно перечислять явно, иначе пропадает маркер ``HEAD ->``. Опция
+      есть в Git 2.22+.
     * ``--encoding=UTF-8`` — вывод в UTF-8, даже если у пользователя настроен
       ``i18n.logOutputEncoding``; ``--no-show-signature`` и ``--no-color`` — вывод Git не
       засоряется настройками пользователя; ``-z`` — записи разделены NUL.
@@ -77,7 +83,7 @@ def build_history_arguments(
         raise ValueError(f"History limit must be positive, got {limit}")
     if skip < 0:
         raise ValueError(f"History skip must not be negative, got {skip}")
-    arguments = ["log", "--branches", "--remotes"]
+    arguments = ["log", "--branches", "--remotes", "--tags"]
     if include_head:
         arguments.append("HEAD")
     arguments += ["--topo-order"]
@@ -90,6 +96,7 @@ def build_history_arguments(
         "--decorate-refs=HEAD",
         "--decorate-refs=refs/heads/",
         "--decorate-refs=refs/remotes/",
+        "--decorate-refs=refs/tags/",
         "--encoding=UTF-8",
         "--no-color",
         "--no-show-signature",
@@ -527,6 +534,109 @@ def build_delete_remote_tracking_ref_arguments(ref_name: str) -> list[str]:
     return ["update-ref", "-d", ref]
 
 
+def build_validate_tag_name_arguments(name: str) -> list[str]:
+    """Аргументы проверки имени тега: ``git check-ref-format refs/tags/<name>``.
+
+    Проверяется полный tag ref по правилам Git, без создания ref. При недопустимом
+    имени команда завершается кодом 1 с пустыми stdout/stderr (решение 59): этот
+    отказ переводит в типизированную ошибку Application-сервис тегов, а не
+    ``classify_command_error``. Имя передаётся отдельным аргументом.
+    """
+    tag = name.strip()
+    if not tag:
+        raise ValueError("Tag name must not be empty")
+    return ["check-ref-format", f"refs/tags/{tag}"]
+
+
+def build_create_lightweight_tag_arguments(
+    name: str, commit_hash: str
+) -> list[str]:
+    """Аргументы lightweight-тега: ``git tag <name> <commit_hash>``.
+
+    Тег создаётся на существующем коммите и не перезаписывает существующий тег:
+    занятое имя отклоняет Git. Подпись не выполняется.
+    """
+    tag = name.strip()
+    commit = commit_hash.strip()
+    if not tag:
+        raise ValueError("Tag name must not be empty")
+    if not commit:
+        raise ValueError("Tag target commit must not be empty")
+    return ["tag", tag, commit]
+
+
+def build_create_annotated_tag_arguments(
+    name: str, commit_hash: str
+) -> list[str]:
+    """Аргументы annotated-тега: ``git tag --annotate --cleanup=verbatim -F - ...``.
+
+    Сообщение передаётся через stdin (``-F -``), а не в argv: оно может быть
+    многострочным, содержать кавычки и Unicode, а длина командной строки на
+    Windows ограничена. ``--cleanup=verbatim`` сохраняет текст дословно: Git не
+    удаляет пустые строки, комментарии и пробелы. Пустое сообщение отклоняет
+    Application до запуска Git. GPG/SSH-подпись не используется.
+    """
+    tag = name.strip()
+    commit = commit_hash.strip()
+    if not tag:
+        raise ValueError("Tag name must not be empty")
+    if not commit:
+        raise ValueError("Tag target commit must not be empty")
+    return [
+        "tag",
+        "--annotate",
+        "--cleanup=verbatim",
+        "-F",
+        "-",
+        tag,
+        commit,
+    ]
+
+
+def build_delete_tag_arguments(name: str) -> list[str]:
+    """Аргументы удаления локального тега: ``git tag --delete <name>``.
+
+    Удаляется только локальный tag ref; целевой коммит и другие refs не меняются.
+    Принудительных опций нет: отсутствующий тег Git отклоняет.
+    """
+    tag = name.strip()
+    if not tag:
+        raise ValueError("Tag name must not be empty")
+    return ["tag", "--delete", tag]
+
+
+def build_push_tag_arguments(remote_name: str, tag_name: str) -> list[str]:
+    """Аргументы Push одного тега: ``git push <remote> refs/tags/<name>``.
+
+    Отправляется только явно выбранный тег полным ref: ``--tags`` и ``--force`` не
+    используются, другие теги на сервер не попадают.
+    """
+    remote = remote_name.strip()
+    tag = tag_name.strip()
+    if not remote:
+        raise ValueError("Remote name must not be empty")
+    if not tag:
+        raise ValueError("Tag name must not be empty")
+    return ["push", remote, f"refs/tags/{tag}"]
+
+
+def build_delete_remote_tag_arguments(
+    remote_name: str, tag_name: str
+) -> list[str]:
+    """Аргументы удаления тега на remote: ``git push <remote> :refs/tags/<name>``.
+
+    Пустой источник означает удаление указанного ref на сервере. Локальный тег при
+    этом не меняется; ``--force`` не используется. Только один тег за операцию.
+    """
+    remote = remote_name.strip()
+    tag = tag_name.strip()
+    if not remote:
+        raise ValueError("Remote name must not be empty")
+    if not tag:
+        raise ValueError("Tag name must not be empty")
+    return ["push", remote, f":refs/tags/{tag}"]
+
+
 def build_ahead_behind_arguments(
     *, upstream_ref: str, local_branch_ref: str
 ) -> list[str]:
@@ -550,17 +660,23 @@ def build_ahead_behind_arguments(
 
 
 
-def build_fetch_arguments(remote_name: str) -> list[str]:
-    """Аргументы Fetch выбранного remote: ``git fetch <remote>``.
+def build_fetch_arguments(remote_name: str, *, tags: bool = False) -> list[str]:
+    """Аргументы Fetch выбранного remote: ``git fetch <remote> [--tags]``.
 
     Remote передаётся по имени, а не по URL: авторизация и URL остаются делом
     конфигурации Git. ``--prune`` не используется — удаление remote-tracking refs
     не входит в задачу и меняло бы историю без явной команды пользователя.
+
+    ``tags=True`` — явная опция существующего Fetch (FR-TAG-06): ``--tags``
+    получает все теги remote, включая недостижимые из полученных веток. По
+    умолчанию опция не передаётся, поэтому обычный Fetch не меняется. При
+    конфликте локального и удалённого тега Git отказывает и не перезаписывает
+    локальный тег; принудительное обновление не используется.
     """
     name = remote_name.strip()
     if not name:
         raise ValueError("Remote name must not be empty")
-    return ["fetch", name]
+    return ["fetch", name, "--tags"] if tags else ["fetch", name]
 
 
 def build_pull_ff_only_arguments() -> list[str]:
@@ -770,7 +886,7 @@ class GitRepository:
         return self.get_head_commit() is not None
 
     def get_history(self, *, limit: int, skip: int = 0) -> tuple[Commit, ...]:
-        """История коммитов всех локальных и remote-tracking веток и ``HEAD``.
+        """История коммитов всех локальных и remote-tracking веток, тегов и ``HEAD``.
 
         Коммиты идут в топологическом порядке (потомок раньше родителей), новые — первыми.
         Не более ``limit`` коммитов после пропуска первых ``skip``: ``skip`` — смещение
@@ -814,6 +930,81 @@ class GitRepository:
         """
         result = self._run(["for-each-ref", f"--format={BRANCH_FORMAT}", *BRANCH_PATTERNS])
         return parse_branches(result.stdout, command=result.command)
+
+    def get_tags(self) -> tuple[Tag, ...]:
+        """Локальные теги (``git --no-optional-locks for-each-ref refs/tags``).
+
+        Один процесс Git. Порядок — как у Git (по полному имени). Для annotated
+        тега возвращается объект тега и peeled-коммит; lightweight-тег сразу
+        указывает на коммит. Тег, который после peel не является коммитом,
+        возвращается без ``target_commit_hash``. ``--no-optional-locks`` не даёт
+        read-only запросу брать ``.git/index.lock``.
+
+        :raises GitError: команда Git завершилась с ошибкой.
+        :raises GitOutputParseError: вывод Git не соответствует ожидаемому формату.
+        """
+        result = self._run(
+            [
+                "--no-optional-locks",
+                "for-each-ref",
+                f"--format={TAG_FORMAT}",
+                *TAGS_PATTERN,
+            ]
+        )
+        return parse_tags(result.stdout, command=result.command)
+
+    def validate_tag_name(self, name: str) -> None:
+        """Проверяет имя тега по правилам Git, не создавая ref.
+
+        ``git check-ref-format refs/tags/<name>`` — авторитетная проверка полного
+        tag ref. При недопустимом имени Git завершается кодом 1 с пустыми
+        stdout/stderr (решение 59); Application переводит этот отказ в
+        типизированную ошибку.
+
+        :raises GitError: Git завершился с ошибкой.
+        """
+        self._run(build_validate_tag_name_arguments(name))
+
+    def create_lightweight_tag(self, name: str, commit_hash: str) -> None:
+        """Создаёт lightweight-тег на выбранном коммите (FR-TAG-02).
+
+        Команда ``git tag <name> <commit_hash>`` не перезаписывает существующий
+        тег и не меняет HEAD, рабочую директорию и индекс. Подпись не выполняется.
+
+        :raises ValueError: пустое имя или коммит.
+        :raises GitError: Git отказал (тег уже существует, коммит не найден).
+        """
+        self._run(build_create_lightweight_tag_arguments(name, commit_hash))
+
+    def create_annotated_tag(
+        self, name: str, commit_hash: str, message: str
+    ) -> None:
+        """Создаёт annotated-тег, передавая сообщение через stdin (FR-TAG-03).
+
+        Используется ``git tag --annotate --cleanup=verbatim -F - <name> <commit>``:
+        сообщение не попадает в argv и сохраняется дословно, включая пустые строки,
+        отступы и Unicode. Пустое сообщение проверяет Application до запуска Git.
+        Git создаёт tag object; теггер определяется конфигурацией Git.
+
+        :raises ValueError: пустое имя или коммит.
+        :raises GitError: Git отказал (тег уже существует, нет identity теггера,
+            коммит не найден).
+        """
+        self._run(
+            build_create_annotated_tag_arguments(name, commit_hash),
+            stdin_data=message,
+        )
+
+    def delete_tag(self, name: str) -> None:
+        """Удаляет локальный тег: ``git tag --delete <name>`` (FR-TAG-04).
+
+        Удаляется только tag ref; целевой коммит, ветки и рабочая директория не
+        затрагиваются. Принудительных опций нет.
+
+        :raises ValueError: пустое имя.
+        :raises GitError: Git отказал (тег не найден).
+        """
+        self._run(build_delete_tag_arguments(name))
 
     def validate_branch_name(self, name: str) -> None:
         """Проверяет имя ветки по правилам Git, не создавая ref.
@@ -1081,19 +1272,26 @@ class GitRepository:
                 return parse_upstream(upstream)
         return None
 
-    def fetch(self, remote_name: str, *, timeout: float) -> str:
-        """Получает изменения выбранного remote (``git fetch <remote>``).
+    def fetch(self, remote_name: str, *, timeout: float, tags: bool = False) -> str:
+        """Получает изменения выбранного remote (``git fetch <remote> [--tags]``).
 
         Авторизация — стандартная для Git (SSH-ключи, credential helpers); приложение
         не передаёт и не хранит пароли. ``GIT_TERMINAL_PROMPT=0`` в ``GitRunner``
         не даёт процессу зависнуть в ожидании ввода. ``timeout`` обязателен: сетевые
         команды могут выполняться дольше локальных.
 
+        ``tags=True`` — явная опция существующего Fetch (FR-TAG-06): ``--tags``
+        получает все теги remote. В случае конфликта одинакового имени Git
+        завершается ошибкой и не перезаписывает локальный тег; повторная попытка с
+        force не выполняется.
+
         :return: вывод Git (stdout и stderr) для показа результата.
         :raises ValueError: пустое имя remote.
         :raises GitError: Git завершился с ошибкой; ``kind`` уточняет причину.
         """
-        result = self._run(build_fetch_arguments(remote_name), timeout=timeout)
+        result = self._run(
+            build_fetch_arguments(remote_name, tags=tags), timeout=timeout
+        )
         return _combined_output(result)
 
     def pull_ff_only(self, *, timeout: float) -> str:
@@ -1152,6 +1350,43 @@ class GitRepository:
         """
         result = self._run(
             build_push_delete_branch_arguments(remote_name, branch_name),
+            timeout=timeout,
+        )
+        return _combined_output(result)
+
+    def push_tag(
+        self, remote_name: str, tag_name: str, *, timeout: float
+    ) -> str:
+        """Отправляет один тег на remote: ``git push <remote> refs/tags/<name>``.
+
+        FR-TAG-05: отправляется только выбранный тег; ``--tags`` и ``--force`` не
+        передаются. Локальный тег не меняется.
+
+        :return: вывод Git (stdout и stderr) для показа результата.
+        :raises ValueError: пустое имя remote или тега.
+        :raises GitError: Git завершился с ошибкой (сервер недоступен, отказ прав,
+            конфликт тега на сервере).
+        """
+        result = self._run(
+            build_push_tag_arguments(remote_name, tag_name), timeout=timeout
+        )
+        return _combined_output(result)
+
+    def delete_remote_tag(
+        self, remote_name: str, tag_name: str, *, timeout: float
+    ) -> str:
+        """Удаляет один тег на remote: ``git push <remote> :refs/tags/<name>``.
+
+        FR-TAG-07: удаляется только указанный tag ref на сервере; локальный тег и
+        остальные refs не меняются. ``--force`` не используется.
+
+        :return: вывод Git (stdout и stderr) для показа результата.
+        :raises ValueError: пустое имя remote или тега.
+        :raises GitError: Git завершился с ошибкой (тег не найден на сервере,
+            сервер недоступен, отказ прав).
+        """
+        result = self._run(
+            build_delete_remote_tag_arguments(remote_name, tag_name),
             timeout=timeout,
         )
         return _combined_output(result)

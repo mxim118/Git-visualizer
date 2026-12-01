@@ -274,6 +274,59 @@ class BranchInUseError(ValueError):
         self.reason = reason
 
 
+class InvalidTagNameError(ValueError):
+    """Имя тега недопустимо по правилам Git.
+
+    ``git check-ref-format refs/tags/<name>`` при недопустимом имени завершается
+    кодом 1 с пустыми stdout/stderr (решение 59), поэтому отказ переводится в
+    типизированную ошибку Application, а не в ``GitErrorKind``. До этой проверки
+    отсекаются пустое имя, имя из ASCII-пробелов, ведущий дефис и управляющие
+    символы, которые нельзя безопасно передать процессу.
+    """
+
+    def __init__(self, tag_name: str) -> None:
+        super().__init__(f"Invalid tag name: {tag_name!r}")
+        self.tag_name = tag_name
+
+
+class TagAlreadyExistsError(ValueError):
+    """Локальный тег с выбранным именем уже существует.
+
+    Проверяется по актуальному ``git for-each-ref refs/tags`` до запуска Git:
+    существующий тег не перезаписывается, в том числе если он указывает на другой
+    объект.
+    """
+
+    def __init__(self, tag_name: str) -> None:
+        super().__init__(f"Local tag already exists: {tag_name!r}")
+        self.tag_name = tag_name
+
+
+class TagNotFoundError(ValueError):
+    """Выбранный локальный тег отсутствует в репозитории.
+
+    Проверяется до запуска Git: тег могли удалить снаружи. Ref остаётся
+    неизменным, повторная команда автоматически не выполняется.
+    """
+
+    def __init__(self, tag_name: str) -> None:
+        super().__init__(f"Local tag not found: {tag_name!r}")
+        self.tag_name = tag_name
+
+
+class InvalidTagMessageError(ValueError):
+    """Annotated-тег нельзя создать без непустого сообщения (FR-TAG-03).
+
+    Git с ``--cleanup=verbatim`` принимает пустое сообщение и создаёт тег, поэтому
+    обязательность сообщения проверяет Application до запуска Git. Текст
+    сообщения не обрезается: переводы строк и отступы сохраняются дословно.
+    """
+
+    def __init__(self, tag_name: str) -> None:
+        super().__init__(f"Annotated tag message is empty: {tag_name!r}")
+        self.tag_name = tag_name
+
+
 class RemoteBranchCleanupError(Exception):
     """Ветка на remote удалена, но локальный remote-tracking ref остался.
 

@@ -250,6 +250,8 @@ def _format_refs(refs: Sequence[str]) -> str:
             result.append(ref.removeprefix("refs/heads/"))
         elif ref.startswith("refs/remotes/"):
             result.append(ref.removeprefix("refs/remotes/"))
+        elif ref.startswith("refs/tags/"):
+            result.append(f"{ref.removeprefix('refs/tags/')} (tag)")
         else:
             result.append(ref)
     return ", ".join(result)

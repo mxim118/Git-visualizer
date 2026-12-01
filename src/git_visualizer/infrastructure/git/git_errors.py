@@ -39,6 +39,9 @@ class GitErrorKind(Enum):
     REMOTE_NOT_FOUND = "remote_not_found"  # remote недоступен / не является репозиторием
     REMOTE_BRANCH_NOT_FOUND = "remote_branch_not_found"  # удалённая ветка не найдена
     REMOTE_DELETE_REJECTED = "remote_delete_rejected"  # сервер отклонил удаление ветки
+    TAG_ALREADY_EXISTS = "tag_already_exists"  # тег с таким именем уже есть
+    TAG_NOT_FOUND = "tag_not_found"  # локальный или удалённый тег не найден
+    TAG_FETCH_CONFLICT = "tag_fetch_conflict"  # --tags не перезаписал локальный тег
     AUTHENTICATION_FAILED = "authentication_failed"  # Git не смог авторизоваться
     PERMISSION_DENIED = "permission_denied"  # remote отклонил операцию: нет прав
     NON_FAST_FORWARD = "non_fast_forward"  # fast-forward невозможен, ветки разошлись
@@ -124,6 +127,10 @@ _STDERR_RULES: tuple[tuple[GitErrorKind, str], ...] = (
     (GitErrorKind.REMOTE_NOT_CONFIGURED, "no such remote"),
     (GitErrorKind.REF_NOT_FOUND, "invalid reference:"),
     (GitErrorKind.REF_NOT_FOUND, "not a valid object name"),
+    # git tag <name> <missing> — «fatal: Failed to resolve '<x>' as a valid ref.»
+    # либо «fatal: trying to write ref 'refs/tags/x' with nonexistent object ...».
+    (GitErrorKind.REF_NOT_FOUND, "failed to resolve"),
+    (GitErrorKind.REF_NOT_FOUND, "nonexistent object"),
     (GitErrorKind.DIRTY_WORKTREE, "would be overwritten by checkout"),
     (GitErrorKind.DIRTY_WORKTREE, "would be overwritten by merge"),
     (
@@ -162,13 +169,32 @@ def classify_command_error(
     ситуации в зависимости от выполняемой команды. Сейчас это ``git push
     --delete``: отказ сервера удалить ветку отличается от отказа обычного push
     (оба печатают ``remote rejected``), а FR-BRANCH-14 требует отдельного
-    состояния ``REMOTE_DELETE_REJECTED``.
+    состояния ``REMOTE_DELETE_REJECTED``. По той же причине теговые отказы
+    различаются по подкоманде: ``git tag``/``git tag --delete``/удаление
+    ``:refs/tags/...`` и ``git fetch --tags``.
     """
     lowered = stderr.lower()
     if _is_remote_delete_push(command) and any(
         fragment in lowered for fragment in _REMOTE_DELETE_REJECTION_FRAGMENTS
     ):
         return GitErrorKind.REMOTE_DELETE_REJECTED
+    # Теги: реальные сообщения Git (проверено на Git 2.56.1):
+    #   git tag v1           -> "fatal: tag 'v1' already exists" (код 128)
+    #   git tag --delete x   -> "error: tag 'x' not found." (код 1)
+    #   git push <r> :refs/tags/x -> "error: unable to delete 'refs/tags/x':
+    #                                remote ref does not exist"
+    #   git fetch <r> --tags -> "! [rejected] x -> x (would clobber existing tag)"
+    # Без проверки команды эти строки попадали бы в UNKNOWN или в веточные виды.
+    if _is_tag_create(command) and "already exists" in lowered:
+        return GitErrorKind.TAG_ALREADY_EXISTS
+    if _is_tag_delete(command) and "not found" in lowered:
+        return GitErrorKind.TAG_NOT_FOUND
+    if _is_remote_tag_delete_push(command) and "remote ref does not exist" in lowered:
+        return GitErrorKind.TAG_NOT_FOUND
+    if _is_push_tag(command) and "already exists" in lowered:
+        return GitErrorKind.TAG_ALREADY_EXISTS
+    if _is_fetch(command) and "would clobber existing tag" in lowered:
+        return GitErrorKind.TAG_FETCH_CONFLICT
     for kind, fragment in _STDERR_RULES:
         if fragment in lowered:
             return kind
@@ -194,6 +220,43 @@ def _is_remote_delete_push(command: Sequence[str]) -> bool:
     return "push" in arguments and any(
         argument in ("--delete", "-d") for argument in arguments
     )
+
+
+def _is_tag_create(command: Sequence[str]) -> bool:
+    """Является ли команда созданием тега (``git tag <name> <commit>``)."""
+    arguments = list(command)
+    return "tag" in arguments and not any(
+        argument in ("--delete", "-d") for argument in arguments
+    )
+
+
+def _is_tag_delete(command: Sequence[str]) -> bool:
+    """Является ли команда удалением локального тега (``git tag --delete``)."""
+    arguments = list(command)
+    return "tag" in arguments and any(
+        argument in ("--delete", "-d") for argument in arguments
+    )
+
+
+def _is_remote_tag_delete_push(command: Sequence[str]) -> bool:
+    """Является ли команда удалением тега на remote (``git push <r> :refs/tags/...``)."""
+    arguments = list(command)
+    return "push" in arguments and any(
+        argument.startswith(":refs/tags/") for argument in arguments
+    )
+
+
+def _is_push_tag(command: Sequence[str]) -> bool:
+    """Является ли команда отправкой одного тега (``git push <r> refs/tags/...``)."""
+    arguments = list(command)
+    return "push" in arguments and any(
+        argument.startswith("refs/tags/") for argument in arguments
+    )
+
+
+def _is_fetch(command: Sequence[str]) -> bool:
+    """Является ли команда ``git fetch``."""
+    return "fetch" in list(command)
 
 
 class GitError(Exception):

@@ -6,7 +6,14 @@ from collections.abc import Callable, Sequence
 from datetime import datetime
 
 from git_visualizer.domain.enums import FileChangeType
-from git_visualizer.domain.models import Branch, ChangedFile, Commit, FileChange, Remote
+from git_visualizer.domain.models import (
+    Branch,
+    ChangedFile,
+    Commit,
+    FileChange,
+    Remote,
+    Tag,
+)
 from git_visualizer.infrastructure.git.git_errors import GitOutputParseError
 
 _FETCH_SUFFIX = " (fetch)"
@@ -88,11 +95,12 @@ _HISTORY_PLACEHOLDERS: tuple[str, ...] = (
 _HASH_PATTERN = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")  # SHA-1 и SHA-256
 _SHORT_HASH_PATTERN = re.compile(r"[0-9a-f]{4,64}")
 
-# Какие refs попадают в ``Commit.refs`` (ТЗ 5.2, FR-HIST-01): локальные и remote-tracking
-# ветки и ``HEAD``. Теги добавляются вместе с ``--tags`` (реализация тегов); служебные
-# refs (``refs/stash``) и пометка ``grafted`` отбрасываются.
-_BRANCH_REF_PREFIXES = ("refs/heads/", "refs/remotes/")
+# Какие refs попадают в ``Commit.refs`` (ТЗ 5.2, FR-HIST-01, FR-HIST-08): ``HEAD``,
+# локальные и remote-tracking ветки и теги. Служебные refs (``refs/stash``) и пометка
+# ``grafted`` отбрасываются.
+_HISTORY_REF_PREFIXES = ("refs/heads/", "refs/remotes/", "refs/tags/")
 _HEAD_ARROW = "HEAD -> "
+_TAG_DECORATION_PREFIX = "tag: "
 
 
 def new_history_separator() -> str:
@@ -206,10 +214,13 @@ def parse_decoration(decoration: str) -> tuple[str, ...]:
     """Разбирает ``%D`` (при ``--decorate=full``) в кортеж имён refs.
 
     Формат имён: ``HEAD`` и **полные** имена (``refs/heads/main``,
-    ``refs/remotes/origin/main``) — по префиксу видно, ветка это или remote-tracking
-    ветка. ``HEAD -> refs/heads/main`` даёт два элемента: ``HEAD`` и ветку; при detached
-    HEAD остаётся только ``HEAD``. Порядок — как у Git. Пробелов в именах refs быть не
-    может, поэтому разделитель ``", "`` однозначен.
+    ``refs/remotes/origin/main``, ``refs/tags/v1``) — по префиксу видно, ветка это,
+    remote-tracking ветка или тег. ``HEAD -> refs/heads/main`` даёт два элемента:
+    ``HEAD`` и ветку; при detached HEAD остаётся только ``HEAD``. Git печатает теги
+    как ``tag: refs/tags/v1`` (решение 56): префикс ``tag: `` снимается, формат
+    ``refs/...`` сохраняется. ``refs/stash`` и служебные пометки (``grafted``)
+    отбрасываются. Порядок — как у Git. Пробелов в именах refs быть не может,
+    поэтому разделитель ``", "`` однозначен.
     """
     refs: list[str] = []
     for item in decoration.split(", "):
@@ -218,11 +229,16 @@ def parse_decoration(decoration: str) -> tuple[str, ...]:
         elif item.startswith(_HEAD_ARROW):
             refs.append("HEAD")
             target = item.removeprefix(_HEAD_ARROW)
-            if target.startswith(_BRANCH_REF_PREFIXES):
+            if target.startswith(_HISTORY_REF_PREFIXES):
                 refs.append(target)
-        elif item.startswith(_BRANCH_REF_PREFIXES):
+        elif item.startswith(_TAG_DECORATION_PREFIX):
+            tag_ref = item.removeprefix(_TAG_DECORATION_PREFIX)
+            if tag_ref.startswith("refs/tags/"):
+                refs.append(tag_ref)
+            # Иные значения с префиксом «tag: » не являются корректной декорацией.
+        elif item.startswith(_HISTORY_REF_PREFIXES):
             refs.append(item)
-        # Остальное (``tag: ...``, ``refs/stash``, ``grafted``, пусто) не входит в MVP-историю.
+        # Остальное (``refs/stash``, ``grafted``, пусто) не входит в историю.
     return tuple(refs)
 
 
@@ -316,6 +332,98 @@ def parse_upstream(upstream: str) -> str | None:
         if upstream.startswith(prefix):
             return upstream.removeprefix(prefix) or None
     return upstream
+
+
+# --- Теги (``git for-each-ref refs/tags``) ---
+#
+# Формат как у веток: одна строка на ref, поля разделены NUL (``%00``). Полное имя
+# ref берётся вместо ``%(refname:short)``: так префикс ``refs/tags/`` снимается
+# однозначно, а имя тега с необычными символами не зависит от сокращения Git.
+# ``%(*objectname)``/``%(*objecttype)`` — peel-объект: у annotated tag это целевой
+# коммит, у lightweight-тега полей нет. Тип объекта определяет ``is_annotated``;
+# эвристика по наличию subject не используется (FR-TAG-01).
+
+_TAG_PLACEHOLDERS: tuple[str, ...] = (
+    "%(refname)",  # полное имя ref (refs/tags/<name>)
+    "%(objectname)",  # объект, на который прямо указывает ref
+    "%(*objectname)",  # peel-объект (для annotated tag); иначе пусто
+    "%(objecttype)",  # тип прямого объекта: commit/tag/tree/blob
+    "%(*objecttype)",  # тип peel-объекта; иначе пусто
+    "%(subject)",  # subject тега (annotated) или коммита (lightweight)
+)
+TAG_FORMAT = "%00".join(_TAG_PLACEHOLDERS)
+TAGS_PATTERN: tuple[str, ...] = ("refs/tags",)
+
+_TAG_PREFIX = "refs/tags/"
+_OBJECT_TYPES = frozenset({"commit", "tag", "tree", "blob"})
+
+
+def parse_tags(output: str, *, command: Sequence[str] = ()) -> tuple[Tag, ...]:
+    """Разбирает вывод ``git for-each-ref --format=<TAG_FORMAT> refs/tags``.
+
+    Порядок тегов сохраняется как у Git (по полному имени). Annotated-тег
+    распознаётся по типу объекта ``tag`` и разворачивается до целевого коммита
+    через peel-поля; lightweight-тег сразу указывает на коммит. Тег, который после
+    peel не является коммитом (tree/blob), возвращается с
+    ``target_commit_hash=None``. Пустой вывод — тегов нет.
+
+    :raises GitOutputParseError: запись не соответствует формату, ref вне
+        ``refs/tags``, пустое имя или неверный hash.
+    """
+    lines = output.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return tuple(
+        _parse_tag_line(line.removesuffix("\r"), index, command)
+        for index, line in enumerate(lines)
+    )
+
+
+def _parse_tag_line(
+    line: str, index: int, command: Sequence[str]
+) -> Tag:
+    def fail(problem: str) -> GitOutputParseError:
+        return GitOutputParseError(
+            f"Cannot parse git for-each-ref tag record #{index}: {problem}",
+            command=command,
+        )
+
+    fields = line.split("\0")
+    if len(fields) != len(_TAG_PLACEHOLDERS):
+        raise fail(f"expected {len(_TAG_PLACEHOLDERS)} fields, got {len(fields)}")
+    ref_name, object_name, peeled_name, object_type, peeled_type, subject = fields
+
+    if not ref_name.startswith(_TAG_PREFIX):
+        raise fail(f"unexpected ref {ref_name!r}")
+    name = ref_name.removeprefix(_TAG_PREFIX)
+    if not name:
+        raise fail(f"empty tag name in {ref_name!r}")
+    if not _HASH_PATTERN.fullmatch(object_name):
+        raise fail(f"invalid object name {object_name!r} for {ref_name!r}")
+    if object_type not in _OBJECT_TYPES:
+        raise fail(f"invalid object type {object_type!r} for {ref_name!r}")
+    if peeled_name and not _HASH_PATTERN.fullmatch(peeled_name):
+        raise fail(f"invalid peeled object name {peeled_name!r} for {ref_name!r}")
+    if peeled_type and peeled_type not in _OBJECT_TYPES:
+        raise fail(f"invalid peeled object type {peeled_type!r} for {ref_name!r}")
+
+    is_annotated = object_type == "tag"
+    if is_annotated:
+        target_commit_hash = (
+            peeled_name if peeled_type == "commit" and peeled_name else None
+        )
+    elif object_type == "commit":
+        target_commit_hash = object_name
+    else:
+        target_commit_hash = None
+
+    return Tag(
+        name=name,
+        object_hash=object_name,
+        target_commit_hash=target_commit_hash,
+        is_annotated=is_annotated,
+        subject=subject or None,
+    )
 
 
 # --- Ahead / Behind (``git rev-list --left-right --count``) ---
