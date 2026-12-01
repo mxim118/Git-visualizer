@@ -58,7 +58,8 @@ class WorkspacePage(QWidget):
     создания/переключения веток сигналами ``branch_create_requested`` и
     ``branch_switch_requested``, а запросы назначения/снятия upstream —
     сигналами ``branch_set_upstream_requested`` и
-    ``branch_unset_upstream_requested``.
+    ``branch_unset_upstream_requested``. Создание локальной tracking branch из
+    remote-tracking ветки передаётся сигналом ``branch_track_requested``.
 
     Ручку ``main_splitter`` можно утянуть до края: верхняя область (граф с боковыми
     панелями) или нижняя панель Changes исчезают. Тогда на месте исчезнувшей панели
@@ -86,6 +87,7 @@ class WorkspacePage(QWidget):
     changes_commit_requested = Signal()  # открыть окно сообщения коммита
     branch_create_requested = Signal(str, object)  # имя, hash коммита или None
     branch_switch_requested = Signal(str)  # имя локальной ветки
+    branch_track_requested = Signal(str, str)  # remote-tracking ветка, локальное имя
     branch_set_upstream_requested = Signal(str, str)  # локальная ветка, upstream
     branch_unset_upstream_requested = Signal(str)  # локальная ветка
     older_history_requested = Signal()
@@ -205,6 +207,9 @@ class WorkspacePage(QWidget):
         )
         self.branches_panel.switch_branch_requested.connect(
             self.branch_switch_requested
+        )
+        self.branches_panel.track_branch_requested.connect(
+            self.branch_track_requested
         )
         self.branches_panel.set_upstream_requested.connect(
             self.branch_set_upstream_requested

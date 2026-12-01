@@ -215,6 +215,7 @@ class FakeBranchService:
     def __init__(self, branches: tuple[Branch, ...]) -> None:
         self.branches = branches
         self.tracking_statuses: dict[str, object] = {}
+        self.tracking_created: list[tuple[str, str]] = []
         self.upstreams_set: list[tuple[str, str]] = []
         self.upstreams_unset: list[str] = []
 
@@ -233,6 +234,11 @@ class FakeBranchService:
 
     def unset_upstream(self, repository: Repository, branch_name: str) -> None:
         self.upstreams_unset.append(branch_name)
+
+    def create_tracking_branch(
+        self, repository: Repository, remote_branch: str, local_name: str
+    ) -> None:
+        self.tracking_created.append((remote_branch, local_name))
 
 
 class FakeDiffService:
@@ -3620,6 +3626,102 @@ def test_upstream_unset_action_uses_selected_branch(
             == "Upstream снят с ветки «dev».",
         )
         assert "dev" in window.statusBar().currentMessage()
+    finally:
+        window.close()
+
+
+# --- tracking branch из remote-tracking ветки (FR-BRANCH-08) ---
+
+
+def install_fake_tracking_dialog(
+    panel, *, local_name: str = "local/feature"
+) -> list[tuple[Branch, str]]:
+    opened: list[tuple[Branch, str]] = []
+
+    class FakeDialog:
+        branch_name = local_name
+
+        def exec(self) -> QDialog.DialogCode:
+            return QDialog.DialogCode.Accepted
+
+    def make_dialog(branch: Branch) -> FakeDialog:
+        opened.append((branch, panel.suggested_local_name(branch)))
+        return FakeDialog()
+
+    panel._create_tracking_dialog = make_dialog  # type: ignore[method-assign]
+    return opened
+
+
+def test_tracking_branch_action_uses_selected_remote_branch(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, branch_service = open_workspace_with_upstream_branch(
+        qt_app, tmp_path, monkeypatch, upstream=None
+    )
+    try:
+        panel = window.workspace_page.branches_panel
+        opened = install_fake_tracking_dialog(panel, local_name="local/feature")
+        assert panel.select_branch("origin/main", remote=True)
+        assert panel.track_branch_action.isEnabled()
+
+        panel.track_branch_action.trigger()
+
+        wait_until(
+            qt_app,
+            lambda: branch_service.tracking_created
+            == [("origin/main", "local/feature")],
+        )
+        wait_until(
+            qt_app,
+            lambda: window.statusBar().currentMessage()
+            == "Локальная ветка «local/feature» создана и отслеживает "
+            "«origin/main».",
+        )
+        assert [(branch.name, name) for branch, name in opened] == [
+            ("origin/main", "main")
+        ]
+    finally:
+        window.close()
+
+
+def test_tracking_branch_dirty_refusal_is_reported_without_stash(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, branch_service = open_workspace_with_upstream_branch(
+        qt_app, tmp_path, monkeypatch, upstream=None
+    )
+    try:
+        panel = window.workspace_page.branches_panel
+        install_fake_tracking_dialog(panel, local_name="local/feature")
+
+        def fail(*_args, **_kwargs) -> None:
+            raise GitCommandError(
+                1,
+                command=("git", "switch", "--track", "-c"),
+                stderr=(
+                    "error: Your local changes to the following files would be "
+                    "overwritten by checkout:\n\tfile0.txt\n"
+                ),
+            )
+
+        monkeypatch.setattr(branch_service, "create_tracking_branch", fail)
+        assert panel.select_branch("origin/main", remote=True)
+
+        def capture(title: str, error: BaseException, **kwargs) -> None:
+            shown.append((title, error, kwargs.get("message", "")))
+
+        shown: list[tuple[str, BaseException, str]] = []
+        monkeypatch.setattr(window, "_show_error", capture)
+
+        panel.track_branch_action.trigger()
+
+        wait_until(qt_app, lambda: bool(shown))
+        title, error, message = shown[0]
+        assert title == "Не удалось создать tracking branch"
+        assert isinstance(error, GitCommandError)
+        assert "изменения в рабочей директории были бы перезаписаны" in message
+        assert "stash" in message and "reset" in message and "discard" in message
+        assert panel.create_button.isEnabled()
     finally:
         window.close()
 

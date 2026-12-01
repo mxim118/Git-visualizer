@@ -235,6 +235,29 @@ class UpstreamBranchNotFoundError(ValueError):
         self.upstream = upstream
 
 
+class RemoteTrackingBranchNotFoundError(ValueError):
+    """Remote-tracking ветка, от которой создаётся tracking branch, не найдена.
+
+    Проверяется по уже известным локальному Git refs до запуска Git: приложение
+    не выполняет Fetch автоматически. Состояние репозитория не меняется.
+    """
+
+    def __init__(self, remote_branch: str) -> None:
+        super().__init__(f"Remote-tracking branch not found: {remote_branch!r}")
+        self.remote_branch = remote_branch
+
+
+class BranchAlreadyExistsError(ValueError):
+    """Локальная ветка с выбранным именем уже существует.
+
+    Проверяется до запуска Git: существующая ветка не перезаписывается, а
+    создание tracking branch не меняет HEAD и рабочую директорию.
+    """
+
+    def __init__(self, branch_name: str) -> None:
+        super().__init__(f"Local branch already exists: {branch_name!r}")
+        self.branch_name = branch_name
+
 
 class IdentityValueInvalidError(ValueError):
     """Недопустимое имя или email Git Identity: запись не выполнялась."""

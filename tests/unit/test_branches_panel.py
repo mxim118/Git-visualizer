@@ -129,7 +129,7 @@ def test_remote_and_current_branches_cannot_be_switched(qt_app) -> None:
     try:
         assert panel.select_branch("origin/main", remote=True)
         assert not panel.switch_button.isEnabled()
-        assert "только для просмотра" in panel.switch_button.toolTip()
+        assert "tracking branch" in panel.switch_button.toolTip()
         panel.switch_button.click()
         assert requested == []
 
@@ -500,5 +500,173 @@ def test_cancelled_upstream_dialog_emits_nothing(qt_app) -> None:
 
         assert set_requests == []
         assert unset_requests == []
+    finally:
+        panel.close()
+
+
+# --- tracking branch из remote-tracking ветки (FR-BRANCH-08) ---
+
+
+def install_tracking_dialog(
+    panel: BranchesPanel,
+    *,
+    local_name: str = "feature/local",
+    result: QDialog.DialogCode = QDialog.DialogCode.Accepted,
+) -> list[tuple[Branch, str]]:
+    """Подменяет окно tracking branch; возвращает ветку и предложенное имя."""
+    opened: list[tuple[Branch, str]] = []
+
+    class FakeDialog:
+        branch_name = local_name
+
+        def exec(self) -> QDialog.DialogCode:
+            return result
+
+    def make_dialog(branch: Branch) -> FakeDialog:
+        opened.append((branch, panel.suggested_local_name(branch)))
+        return FakeDialog()
+
+    panel._create_tracking_dialog = make_dialog  # type: ignore[method-assign]
+    return opened
+
+
+def test_track_action_is_available_only_for_remote_branches(qt_app) -> None:
+    panel = make_panel()
+    try:
+        assert not panel.track_branch_action.isEnabled()
+        assert "Выберите remote-tracking" in panel.track_branch_action.toolTip()
+
+        assert panel.select_branch("main")
+        assert not panel.track_branch_action.isEnabled()
+        assert "только из remote-tracking" in panel.track_branch_action.toolTip()
+
+        assert panel.select_branch("origin/main", remote=True)
+        assert panel.track_branch_action.isEnabled()
+        assert "origin/main" in panel.track_branch_action.toolTip()
+        assert "Сеть не используется" in panel.track_branch_action.toolTip()
+    finally:
+        panel.close()
+
+
+def test_track_action_is_disabled_for_remote_branch_without_commits(qt_app) -> None:
+    panel = BranchesPanel()
+    panel.set_branches(
+        (
+            Branch(
+                name="origin/empty",
+                is_remote=True,
+                is_current=False,
+                commit_hash=None,
+            ),
+        ),
+        (),
+    )
+    try:
+        assert panel.select_branch("origin/empty", remote=True)
+        assert not panel.track_branch_action.isEnabled()
+        assert "нет коммитов" in panel.track_branch_action.toolTip()
+    finally:
+        panel.close()
+
+
+def test_track_action_is_disabled_while_busy(qt_app) -> None:
+    panel = make_panel()
+    try:
+        assert panel.select_branch("origin/main", remote=True)
+        panel.set_busy(True)
+
+        assert not panel.track_branch_action.isEnabled()
+        assert "Выполняется" in panel.track_branch_action.toolTip()
+    finally:
+        panel.close()
+
+
+def test_track_action_opens_dialog_with_suggested_short_name_and_emits(
+    qt_app,
+) -> None:
+    panel = make_panel()
+    requested: list[tuple[str, str]] = []
+    panel.track_branch_requested.connect(
+        lambda remote, local: requested.append((remote, local))
+    )
+    opened = install_tracking_dialog(panel, local_name="local/feature")
+    try:
+        assert panel.select_branch("origin/main", remote=True)
+        panel.track_branch_action.trigger()
+
+        assert [(branch.name, name) for branch, name in opened] == [
+            ("origin/main", "main")
+        ]
+        assert requested == [("origin/main", "local/feature")]
+    finally:
+        panel.close()
+
+
+def test_cancelled_tracking_dialog_emits_nothing(qt_app) -> None:
+    panel = make_panel()
+    requested: list[tuple[str, str]] = []
+    panel.track_branch_requested.connect(
+        lambda remote, local: requested.append((remote, local))
+    )
+    install_tracking_dialog(panel, result=QDialog.DialogCode.Rejected)
+    try:
+        assert panel.select_branch("origin/main", remote=True)
+        panel.track_branch_action.trigger()
+
+        assert requested == []
+    finally:
+        panel.close()
+
+
+def test_suggested_local_name_uses_longest_matching_remote(qt_app) -> None:
+    panel = BranchesPanel()
+    branch = Branch(
+        name="a/b/feature/x",
+        is_remote=True,
+        is_current=False,
+        commit_hash=HASH,
+    )
+    panel.set_branches(
+        (branch,),
+        (
+            Remote(name="a", fetch_url="https://example.com/a.git"),
+            Remote(name="a/b", fetch_url="https://example.com/ab.git"),
+        ),
+    )
+    try:
+        # Git допускает «/» в имени remote: префикс выбирается по самому длинному.
+        assert panel.suggested_local_name(branch) == "feature/x"
+
+        panel.set_branches((branch,), ())
+        assert panel.suggested_local_name(branch) == "b/feature/x"
+    finally:
+        panel.close()
+
+
+def test_remote_branch_item_points_to_context_menu_action(qt_app) -> None:
+    panel = make_panel()
+    try:
+        item = find_branch_item(panel, "origin/main")
+        assert item is not None
+        assert "контекстном меню" in item.toolTip(0)
+        assert "только для просмотра" not in item.toolTip(0)
+
+        branch = item.data(0, Qt.ItemDataRole.UserRole)
+        menu = panel._create_context_menu(branch)
+        try:
+            assert menu.actions() == [panel.track_branch_action]
+        finally:
+            menu.deleteLater()
+    finally:
+        panel.close()
+
+
+def test_context_menu_is_configured_on_the_tree(qt_app) -> None:
+    panel = make_panel()
+    try:
+        assert (
+            panel.tree.contextMenuPolicy()
+            == Qt.ContextMenuPolicy.CustomContextMenu
+        )
     finally:
         panel.close()

@@ -192,6 +192,7 @@ class FakeBranchService:
         self.tracking_statuses = tracking_statuses or {}
         self.created: list[tuple[str, str | None]] = []
         self.switched: list[str] = []
+        self.tracking_created: list[tuple[str, str]] = []
         self.upstreams_set: list[tuple[str, str]] = []
         self.upstreams_unset: list[str] = []
 
@@ -210,6 +211,11 @@ class FakeBranchService:
 
     def switch_branch(self, repository: Repository, name: str) -> None:
         self.switched.append(name)
+
+    def create_tracking_branch(
+        self, repository: Repository, remote_branch: str, local_name: str
+    ) -> None:
+        self.tracking_created.append((remote_branch, local_name))
 
     def set_upstream(
         self, repository: Repository, branch_name: str, upstream: str
@@ -2107,3 +2113,65 @@ def test_upstream_operations_require_open_repository(qt_app) -> None:
 
     assert controller.set_upstream("main", "origin/main") is False
     assert controller.unset_upstream("main") is False
+
+
+# --- tracking branch через контроллер (FR-BRANCH-08) ---
+
+
+def test_create_tracking_branch_runs_in_background_and_reloads_workspace(
+    qt_app, tmp_path: Path
+) -> None:
+    commit = make_commit("only")
+    branches = (
+        Branch(
+            name="main",
+            is_remote=False,
+            is_current=True,
+            commit_hash=commit.hash,
+        ),
+        Branch(
+            name="origin/feature",
+            is_remote=True,
+            is_current=False,
+            commit_hash=commit.hash,
+        ),
+    )
+    branch_service = FakeBranchService(branches)
+    controller, _, _, _ = build_controller(
+        repository=make_repository(tmp_path, head_commit=commit.hash),
+        commits=(commit,),
+        branches=branches,
+        branch_service=branch_service,
+    )
+    started: list[tuple[str, str]] = []
+    succeeded: list[tuple[str, str]] = []
+    loaded: list[WorkspaceData] = []
+    controller.branch_operation_started.connect(
+        lambda operation, name: started.append((operation, name))
+    )
+    controller.branch_operation_succeeded.connect(
+        lambda operation, name: succeeded.append((operation, name))
+    )
+    controller.repository_loaded.connect(loaded.append)
+
+    controller.open_repository(str(tmp_path))
+    wait_until(qt_app, lambda: controller.workspace is not None)
+    assert len(loaded) == 1
+
+    assert controller.create_tracking_branch("origin/feature", "local/feature")
+
+    wait_until(qt_app, lambda: len(loaded) == 2)
+    assert branch_service.tracking_created == [
+        ("origin/feature", "local/feature")
+    ]
+    assert started == [("track", "local/feature")]
+    assert succeeded == [("track", "local/feature")]
+    controller.wait_for_done()
+
+
+def test_create_tracking_branch_requires_open_repository(qt_app) -> None:
+    controller, _, _, _ = build_controller(
+        repository=make_repository(Path("repo"), head_commit=None)
+    )
+
+    assert controller.create_tracking_branch("origin/main", "local") is False

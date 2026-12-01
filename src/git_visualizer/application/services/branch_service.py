@@ -3,10 +3,13 @@
 Создание и переключение выполняются через ``git switch``. Перед созданием имя
 проверяется по правилам Git (``check-ref-format --branch``); собственная проверка
 Application отсекает только заведомо недопустимые значения (пустое имя, дефис в
-начале, shorthand ``@{...}``). Принудительных опций нет: если незакоммиченные
-изменения конфликтуют с переключением, Git отказывает и репозиторий остаётся
-неизменённым. После успешной операции снимок ``Repository`` устаревает (он
-описывает HEAD на момент открытия) — Presentation переоткрывает репозиторий.
+начале, shorthand ``@{...}``). Tracking branch создаётся от уже известной
+remote-tracking ветки одной командой ``git switch --track -c``: Fetch не
+выполняется, remote не меняется, detached HEAD не мешает. Принудительных опций
+нет: если незакоммиченные изменения конфликтуют с переключением, Git отказывает и
+репозиторий остаётся неизменённым. После успешной операции снимок ``Repository``
+устаревает (он описывает HEAD на момент открытия) — Presentation переоткрывает
+репозиторий.
 
 Назначение и снятие upstream работают с выбранной локальной веткой и не зависят
 от HEAD: ветка может быть не текущей, а HEAD — detached. Upstream назначается
@@ -20,7 +23,9 @@ remote-tracking ветка и сбой подсчёта — разные сос�
 from collections.abc import Iterable, Mapping, Sequence
 
 from git_visualizer.application.errors import (
+    BranchAlreadyExistsError,
     BranchNotFoundError,
+    RemoteTrackingBranchNotFoundError,
     UpstreamBranchNotFoundError,
     UpstreamNotConfiguredError,
 )
@@ -137,6 +142,50 @@ class BranchService:
         name = self.validate_branch_name(name)
         git = self._git_repository_factory(repository.path)
         git.switch_branch(name)
+
+    def create_tracking_branch(
+        self, repository: Repository, remote_branch: str, local_name: str
+    ) -> None:
+        """Создаёт локальную tracking branch и переключается на неё (FR-BRANCH-08).
+
+        ``remote_branch`` — короткое имя уже известной remote-tracking ветки
+        (``origin/feature/x``); ``local_name`` — имя новой локальной ветки.
+        Сеть не используется: Fetch не выполняется, настройки Remote не меняются.
+        Ветка создаётся одной командой ``git switch --track -c``, поэтому HEAD,
+        upstream и рабочая директория меняются только по правилам Git.
+
+        Detached HEAD не является запретом: новая ветка создаётся от
+        remote-tracking ref, а не от текущего HEAD. Dirty working tree также не
+        блокируется приложением: если Git не может безопасно переключиться, он
+        отказывает, а приложение не делает stash/reset/discard.
+
+        До запуска Git проверяется, что remote-tracking ref существует, а
+        локальная ветка с выбранным именем ещё не создана. Имя проверяется
+        Application (заведомо недопустимые значения) и Git
+        (``check-ref-format --branch``).
+
+        :raises ValueError: пустое или заведомо недопустимое локальное имя.
+        :raises RemoteTrackingBranchNotFoundError: remote-tracking ref не найден.
+        :raises BranchAlreadyExistsError: локальная ветка уже существует.
+        :raises GitError: Git отклонил имя, ref исчез или переключение небезопасно
+            (пробрасывается без изменений).
+        """
+        local_name = self.validate_branch_name(local_name)
+        remote_branch = remote_branch.strip()
+        if not remote_branch:
+            raise ValueError("Remote-tracking branch name must not be empty")
+
+        git = self._git_repository_factory(repository.path)
+        branches = git.get_branches()
+        remote = _find_remote_branch(branches, remote_branch)
+        if remote is None:
+            raise RemoteTrackingBranchNotFoundError(remote_branch)
+        if _find_local_branch(branches, local_name) is not None:
+            raise BranchAlreadyExistsError(local_name)
+
+        git.validate_branch_name(local_name)
+        # Полное имя ref исключает неоднозначность короткого «origin/main».
+        git.create_tracking_branch(local_name, remote.ref_name)
 
     def set_upstream(
         self, repository: Repository, branch_name: str, upstream: str

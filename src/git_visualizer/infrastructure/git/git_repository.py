@@ -363,13 +363,41 @@ def build_create_branch_arguments(
     return arguments
 
 
+def build_create_tracking_branch_arguments(
+    *, local_branch: str, remote_branch_ref: str
+) -> list[str]:
+    """Аргументы создания локальной tracking branch (FR-BRANCH-08, ТЗ 25.3).
+
+    ``git switch --track -c <local_branch> <remote_branch_ref>`` создаёт ветку
+    от remote-tracking ref, назначает её upstream и сразу переключается на неё.
+    ``switch --track`` и ``-c`` поддерживаются минимальной версией Git 2.23.
+
+    Remote-tracking ref передаётся **полным** именем (``refs/remotes/origin/main``),
+    а не коротким ``origin/main``: при существующей локальной ветке с таким же
+    коротким именем Git не может однозначно разобрать короткую форму, а
+    ``--track`` требует именно remote-tracking ветку (решение 18). Имя локальной
+    ветки — значение ``-c``, поэтому даже начинающееся с дефиса не воспринимается
+    как опция. Принудительных опций нет: если незакоммиченные изменения были бы
+    перезаписаны, Git откажет, а рабочая директория и refs останутся прежними.
+    Сеть не используется: команда не выполняет Fetch.
+    """
+    local = local_branch.strip()
+    remote = remote_branch_ref.strip()
+    if not local:
+        raise ValueError("Local branch name must not be empty")
+    if not remote:
+        raise ValueError("Remote-tracking branch ref must not be empty")
+    return ["switch", "--track", "-c", local, remote]
+
+
 def build_switch_branch_arguments(name: str) -> list[str]:
     """Аргументы переключения на существующую локальную ветку.
 
-    ``--no-guess`` запрещает Git сам создавать локальную ветку из remote-tracking
-    (для неё нужно отдельное явное действие, не входящее в MVP). Опции принудительного
-    переключения не передаются: Git сам проверяет рабочую директорию и индекс и
-    отказывает, если незакоммиченные изменения были бы перезаписаны (FR-BRANCH-06).
+    ``--no-guess`` запрещает Git сам создавать локальную ветку из remote-tracking:
+    для этого есть отдельное явное действие ``create_tracking_branch``
+    (FR-BRANCH-08). Опции принудительного переключения не передаются: Git сам
+    проверяет рабочую директорию и индекс и отказывает, если незакоммиченные
+    изменения были бы перезаписаны (FR-BRANCH-06).
     """
     return ["switch", "--no-guess", name]
 
@@ -735,6 +763,28 @@ class GitRepository:
             идёт merge/rebase и т. п.).
         """
         self._run(build_switch_branch_arguments(name))
+
+    def create_tracking_branch(
+        self, local_name: str, remote_branch_ref: str
+    ) -> None:
+        """Создаёт локальную tracking branch и переключается на неё (FR-BRANCH-08).
+
+        Один ``git switch --track -c`` создаёт ветку от remote-tracking ref,
+        назначает ей upstream и переносит ``HEAD``. Fetch не выполняется: ref
+        должен быть уже известен локальному Git. Существующая локальная ветка не
+        перезаписывается, незакоммиченные изменения не удаляются: при конфликте
+        Git отказывает, оставляя refs, index и рабочую директорию как были.
+
+        :raises ValueError: пустое имя локальной ветки или remote-tracking ref.
+        :raises GitError: Git отказал (имя занято/недопустимо, ref не найден,
+            переключение небезопасно и т. п.).
+        """
+        self._run(
+            build_create_tracking_branch_arguments(
+                local_branch=local_name,
+                remote_branch_ref=remote_branch_ref,
+            )
+        )
 
     def set_upstream(self, branch_name: str, upstream_ref: str) -> None:
         """Назначает upstream выбранной локальной ветке (FR-BRANCH-09).

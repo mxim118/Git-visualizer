@@ -5,7 +5,9 @@ from pathlib import Path
 import pytest
 
 from git_visualizer.application.errors import (
+    BranchAlreadyExistsError,
     BranchNotFoundError,
+    RemoteTrackingBranchNotFoundError,
     UpstreamBranchNotFoundError,
     UpstreamNotConfiguredError,
 )
@@ -51,6 +53,7 @@ class FakeGit:
         ahead_behind_error: Exception | None = None,
         set_upstream_error: Exception | None = None,
         unset_upstream_error: Exception | None = None,
+        create_tracking_error: Exception | None = None,
     ) -> None:
         self.branches = branches
         self.error = error
@@ -61,12 +64,14 @@ class FakeGit:
         self.ahead_behind_error = ahead_behind_error
         self.set_upstream_error = set_upstream_error
         self.unset_upstream_error = unset_upstream_error
+        self.create_tracking_error = create_tracking_error
         self.validated: list[str] = []
         self.created: list[tuple[str, str | None]] = []
         self.switched: list[str] = []
         self.ahead_behind_calls: list[tuple[str, str]] = []
         self.upstreams_set: list[tuple[str, str]] = []
         self.upstreams_unset: list[str] = []
+        self.tracking_created: list[tuple[str, str]] = []
 
     def get_branches(self) -> tuple[Branch, ...]:
         if self.error is not None:
@@ -87,6 +92,13 @@ class FakeGit:
         self.switched.append(name)
         if self.switch_error is not None:
             raise self.switch_error
+
+    def create_tracking_branch(
+        self, local_name: str, remote_branch_ref: str
+    ) -> None:
+        self.tracking_created.append((local_name, remote_branch_ref))
+        if self.create_tracking_error is not None:
+            raise self.create_tracking_error
 
     def get_ahead_behind(
         self, *, upstream_ref: str, local_branch_ref: str
@@ -456,6 +468,191 @@ def test_create_and_switch_errors_are_propagated_unchanged(tmp_path: Path) -> No
 
     assert created.value is create_error
     assert switched.value is switch_error
+
+
+# --- create_tracking_branch (FR-BRANCH-08) ---
+
+
+def test_create_tracking_branch_uses_full_remote_ref_and_validates_name(
+    tmp_path: Path,
+) -> None:
+    fake = FakeGit(
+        (
+            local("main", H1, current=True),
+            remote("origin/feature/x", H2),
+        )
+    )
+
+    service_for(fake).create_tracking_branch(
+        make_repository(tmp_path), "origin/feature/x", " local/feature "
+    )
+
+    # Короткое имя origin/feature/x неоднозначно рядом с локальной веткой того
+    # же имени, поэтому Infrastructure получает полный ref.
+    assert fake.validated == ["local/feature"]
+    assert fake.tracking_created == [
+        ("local/feature", "refs/remotes/origin/feature/x")
+    ]
+    # Отдельные create/switch не вызываются: одна команда создаёт и переключает.
+    assert fake.created == []
+    assert fake.switched == []
+
+
+def test_create_tracking_branch_does_not_depend_on_head(tmp_path: Path) -> None:
+    # Detached HEAD не запрет: ветка создаётся от remote-tracking ref.
+    repository = make_repository(tmp_path, branch=None, head=H1)
+    fake = FakeGit((local("main", H1), remote("origin/main", H2)))
+
+    service_for(fake).create_tracking_branch(
+        repository, "origin/main", "tracked-main"
+    )
+
+    assert fake.tracking_created == [
+        ("tracked-main", "refs/remotes/origin/main")
+    ]
+
+
+def test_create_tracking_branch_supports_several_remotes(tmp_path: Path) -> None:
+    fake = FakeGit(
+        (
+            local("main", H1),
+            remote("origin/feature", H1),
+            remote("backup/feature", H2),
+        )
+    )
+
+    service_for(fake).create_tracking_branch(
+        make_repository(tmp_path), "backup/feature", "feature"
+    )
+
+    assert fake.tracking_created == [
+        ("feature", "refs/remotes/backup/feature")
+    ]
+
+
+def test_create_tracking_branch_supports_remote_name_with_slash(
+    tmp_path: Path,
+) -> None:
+    # Git разрешает имя remote с «/»: remote-tracking ветка называется a/b/main.
+    fake = FakeGit(
+        (local("main", H1), remote("a/b/main", H2))
+    )
+
+    service_for(fake).create_tracking_branch(
+        make_repository(tmp_path), "a/b/main", "from-ab"
+    )
+
+    assert fake.tracking_created == [
+        ("from-ab", "refs/remotes/a/b/main")
+    ]
+
+
+def test_create_tracking_branch_rejects_missing_remote_ref_without_git(
+    tmp_path: Path,
+) -> None:
+    fake = FakeGit((local("main", H1), remote("origin/main", H1)))
+
+    with pytest.raises(RemoteTrackingBranchNotFoundError) as info:
+        service_for(fake).create_tracking_branch(
+            make_repository(tmp_path), "origin/missing", "feature"
+        )
+
+    assert info.value.remote_branch == "origin/missing"
+    assert fake.tracking_created == []
+    assert fake.validated == []
+
+
+def test_create_tracking_branch_rejects_existing_local_branch_without_git(
+    tmp_path: Path,
+) -> None:
+    fake = FakeGit(
+        (
+            local("main", H1),
+            local("feature", H2),
+            remote("origin/feature", H3),
+        )
+    )
+
+    with pytest.raises(BranchAlreadyExistsError) as info:
+        service_for(fake).create_tracking_branch(
+            make_repository(tmp_path), "origin/feature", "feature"
+        )
+
+    assert info.value.branch_name == "feature"
+    assert fake.tracking_created == []
+    # Существующее имя уже валидно: Git не запускается вообще.
+    assert fake.validated == []
+
+
+@pytest.mark.parametrize("local_name", ["", "   ", "-bad", "@{-1}"])
+def test_create_tracking_branch_rejects_invalid_name_before_git(
+    tmp_path: Path, local_name: str
+) -> None:
+    fake = FakeGit((local("main", H1), remote("origin/main", H1)))
+
+    with pytest.raises(ValueError):
+        service_for(fake).create_tracking_branch(
+            make_repository(tmp_path), "origin/main", local_name
+        )
+
+    assert fake.tracking_created == []
+
+
+def test_create_tracking_branch_requires_non_empty_remote_name(
+    tmp_path: Path,
+) -> None:
+    fake = FakeGit((local("main", H1), remote("origin/main", H1)))
+
+    with pytest.raises(ValueError):
+        service_for(fake).create_tracking_branch(
+            make_repository(tmp_path), "   ", "local"
+        )
+
+    assert fake.tracking_created == []
+
+
+def test_create_tracking_branch_stops_when_git_rejects_name(
+    tmp_path: Path,
+) -> None:
+    error = GitCommandError(
+        128,
+        stderr="fatal: 'bad name' is not a valid branch name\n",
+    )
+    fake = FakeGit(
+        (local("main", H1), remote("origin/main", H1)),
+        validation_error=error,
+    )
+
+    with pytest.raises(GitCommandError) as info:
+        service_for(fake).create_tracking_branch(
+            make_repository(tmp_path), "origin/main", "bad name"
+        )
+
+    assert info.value is error
+    assert fake.tracking_created == []
+
+
+def test_create_tracking_branch_git_error_is_propagated_unchanged(
+    tmp_path: Path,
+) -> None:
+    error = GitCommandError(
+        1,
+        stderr="error: Your local changes would be overwritten by checkout\n",
+    )
+    fake = FakeGit(
+        (local("main", H1), remote("origin/feature", H2)),
+        create_tracking_error=error,
+    )
+
+    with pytest.raises(GitCommandError) as info:
+        service_for(fake).create_tracking_branch(
+            make_repository(tmp_path), "origin/feature", "feature"
+        )
+
+    assert info.value is error
+    assert fake.tracking_created == [
+        ("feature", "refs/remotes/origin/feature")
+    ]
 
 
 # --- set_upstream / unset_upstream (FR-BRANCH-09/10) ---

@@ -4,6 +4,7 @@ from pathlib import Path
 
 from git_visualizer.application.errors import (
     BareRepositoryNotSupportedError,
+    BranchAlreadyExistsError,
     BranchNotFoundError,
     IdentityValueInvalidError,
     InitAlreadyRepositoryError,
@@ -13,6 +14,7 @@ from git_visualizer.application.errors import (
     NotAGitRepositoryError,
     PathDoesNotExistError,
     PathIsNotDirectoryError,
+    RemoteTrackingBranchNotFoundError,
     UnsafeRepositoryError,
     UntrackedFileDeleteError,
     UpstreamBranchNotFoundError,
@@ -600,3 +602,98 @@ def test_upstream_validation_value_error_is_russian() -> None:
 
     assert "Upstream не назначен" in message
     assert "недопустимо" in message
+
+
+# --- tracking branch (FR-BRANCH-08) ---
+
+
+def test_tracking_branch_missing_remote_ref_is_reported_with_fetch_hint() -> None:
+    message = branch_user_message(
+        RemoteTrackingBranchNotFoundError("origin/missing"),
+        operation="track",
+        branch_name="feature",
+        remote_branch="origin/missing",
+    )
+
+    assert "Tracking branch не создана" in message
+    assert "«origin/missing»" in message
+    assert "Fetch" in message
+
+
+def test_tracking_branch_existing_local_name_suggests_another_name() -> None:
+    message = branch_user_message(
+        BranchAlreadyExistsError("feature"),
+        operation="track",
+        branch_name="feature",
+        remote_branch="origin/feature",
+    )
+
+    assert "Tracking branch не создана" in message
+    assert "«feature» уже существует" in message
+    assert "другое имя" in message
+
+
+def test_tracking_branch_invalid_value_error_explains_name_rules() -> None:
+    message = branch_user_message(
+        ValueError("Branch name must not start with '-'"),
+        operation="track",
+        branch_name="-bad",
+        remote_branch="origin/main",
+    )
+
+    assert "Tracking branch не создана" in message
+    assert "недопустимо" in message
+    assert "пробелы" in message
+
+
+def test_tracking_branch_invalid_name_git_error_is_translated() -> None:
+    error = GitCommandError(
+        128, stderr="fatal: 'bad name' is not a valid branch name\n"
+    )
+
+    message = branch_user_message(
+        error,
+        operation="track",
+        branch_name="bad name",
+        remote_branch="origin/main",
+    )
+
+    assert error.kind is GitErrorKind.INVALID_BRANCH_NAME
+    assert "Git отклонил имя" in message
+
+
+def test_tracking_branch_dirty_worktree_message_keeps_changes_and_files() -> None:
+    error = GitCommandError(
+        1,
+        command=(
+            "git",
+            "switch",
+            "--track",
+            "-c",
+            "local",
+            "refs/remotes/origin/feature",
+        ),
+        stderr=(
+            "error: Your local changes to the following files would be "
+            "overwritten by checkout:\n"
+            "\tfile0.txt\n"
+            "Please commit your changes or stash them before you switch "
+            "branches.\n"
+            "Aborting\n"
+        ),
+    )
+
+    message = branch_user_message(
+        error,
+        operation="track",
+        branch_name="local",
+        remote_branch="origin/feature",
+    )
+
+    assert error.kind is GitErrorKind.DIRTY_WORKTREE
+    assert "Tracking branch не создана" in message
+    assert "изменения в рабочей директории были бы перезаписаны" in message
+    assert "не тронуты" in message
+    assert "stash" in message and "reset" in message and "discard" in message
+    assert "file0.txt" in message
+    assert "Закоммитьте" in message

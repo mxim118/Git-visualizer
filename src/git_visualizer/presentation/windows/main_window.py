@@ -120,12 +120,14 @@ _OPERATION_ERROR_TITLES: dict[str, str] = {
 _BRANCH_PROGRESS: dict[str, str] = {
     "create": "Создание ветки…",
     "switch": "Переключение ветки…",
+    "track": "Создание tracking branch…",
     "set-upstream": "Назначение upstream…",
     "unset-upstream": "Снятие upstream…",
 }
 _BRANCH_ERROR_TITLES: dict[str, str] = {
     "create": "Не удалось создать ветку",
     "switch": "Не удалось переключить ветку",
+    "track": "Не удалось создать tracking branch",
     "set-upstream": "Не удалось назначить upstream",
     "unset-upstream": "Не удалось снять upstream",
 }
@@ -145,6 +147,7 @@ _CLOSE_TASK_LABELS: dict[str, str] = {
     "commit": "создание коммита",
     "branch-create": "создание ветки",
     "branch-switch": "переключение ветки",
+    "branch-track": "создание tracking branch",
     "branch-set-upstream": "назначение upstream",
     "branch-unset-upstream": "снятие upstream",
     "stage-file": "добавление файла в индекс",
@@ -247,6 +250,9 @@ class MainWindow(QMainWindow):
         # Upstream, который назначается выбранной ветке: нужен для отчёта об успехе
         # и текста ошибки, пока операция выполняется в фоне.
         self._branch_upstream: str | None = None
+        # Remote-tracking ветка, из которой создаётся tracking branch: нужна для
+        # отчёта об успехе и текста ошибки, пока операция выполняется в фоне.
+        self._branch_tracking_remote: str | None = None
         # Сообщение, которое нужно показать после перезагрузки после смены HEAD.
         self._pending_workspace_status: str | None = None
         # Контекст и результат последней сетевой операции.
@@ -483,6 +489,9 @@ class MainWindow(QMainWindow):
         )
         self.workspace_page.branch_switch_requested.connect(
             self._on_branch_switch_requested
+        )
+        self.workspace_page.branch_track_requested.connect(
+            self._on_branch_track_requested
         )
         self.workspace_page.branch_set_upstream_requested.connect(
             self._on_branch_set_upstream_requested
@@ -1679,6 +1688,41 @@ class MainWindow(QMainWindow):
                 "Другая операция с индексом или смена HEAD уже выполняется…"
             )
 
+    def _on_branch_track_requested(
+        self, remote_branch: str, local_name: str
+    ) -> None:
+        """Создаёт локальную tracking branch из выбранной remote-tracking ветки.
+
+        Remote-tracking ref должен быть уже получен Fetch: приложение не делает
+        сетевых запросов и не меняет настройки Remote. При dirty working tree
+        безопасность переключения обеспечивает Git: если он откажет, изменения
+        не будут удалены или спрятаны (stash/reset/discard не выполняются).
+        """
+        data = self.workspace_page.workspace_data
+        if data is None or self._controller.repository is None:
+            return
+        branch = next(
+            (
+                candidate
+                for candidate in data.branches
+                if candidate.is_remote and candidate.name == remote_branch
+            ),
+            None,
+        )
+        if branch is None:
+            self.statusBar().showMessage(
+                "Remote-tracking ветка не найдена: обновите список веток."
+            )
+            return
+
+        self._reset_branch_operation()
+        self._branch_tracking_remote = remote_branch
+        if not self._controller.create_tracking_branch(remote_branch, local_name):
+            self._reset_branch_operation()
+            self.statusBar().showMessage(
+                "Другая операция с индексом или смена HEAD уже выполняется…"
+            )
+
     def _on_branch_set_upstream_requested(
         self, name: str, upstream: str
     ) -> None:
@@ -1780,7 +1824,7 @@ class MainWindow(QMainWindow):
         # Операции с индексом делят с ветками ключ в контроллере, но и в UI они
         # недоступны, пока Git меняет HEAD/рабочую директорию.
         self.workspace_page.changes_panel.set_busy(True)
-        if operation in ("create", "switch"):
+        if operation in ("create", "switch", "track"):
             # Смена HEAD делает открытый diff устаревшим; изменение upstream
             # файлов и индекса не касается.
             self._hide_diff_overlay()
@@ -1798,6 +1842,11 @@ class MainWindow(QMainWindow):
             self._pending_workspace_status = (
                 f"Переключение на ветку «{name}» выполнено."
             )
+        elif operation == "track":
+            remote = self._branch_tracking_remote or "удалённую ветку"
+            self._pending_workspace_status = (
+                f"Локальная ветка «{name}» создана и отслеживает «{remote}»."
+            )
         elif operation == "set-upstream":
             upstream = self._branch_upstream or "выбранная ветка"
             self._pending_workspace_status = (
@@ -1814,6 +1863,7 @@ class MainWindow(QMainWindow):
     ) -> None:
         start_point = self._branch_start_point
         upstream = self._branch_upstream
+        tracking_remote = self._branch_tracking_remote
         self._reset_branch_operation()
         self._pending_workspace_status = None
         self.workspace_page.set_busy(False)
@@ -1829,12 +1879,14 @@ class MainWindow(QMainWindow):
                 branch_name=name,
                 start_point=start_point,
                 upstream=upstream,
+                remote_branch=tracking_remote,
             ),
         )
 
     def _reset_branch_operation(self) -> None:
         self._branch_start_point = None
         self._branch_upstream = None
+        self._branch_tracking_remote = None
 
     # --- сетевые операции: Fetch, Pull, Push ---
 

@@ -563,6 +563,34 @@ class RepositoryController(QObject):
             partial(self._branch_service.switch_branch, repository, name),
         )
 
+    def create_tracking_branch(
+        self, remote_branch: str, local_name: str
+    ) -> bool:
+        """Создаёт локальную tracking branch и переключается на неё (FR-BRANCH-08).
+
+        Сеть не используется: remote-tracking ref должен быть получен
+        существующим Fetch. Делит ключ с операциями с индексом и коммитом: смена
+        HEAD не должна происходить параллельно с ними. После успеха контроллер
+        переоткрывает репозиторий и заново загружает HEAD, историю, граф,
+        ветки/refs, upstream и Ahead/Behind.
+
+        :return: ``True``, если задача поставлена; ``False`` — репозиторий не
+            открыт или другая операция уже выполняется.
+        """
+        repository = self._repository
+        if repository is None:
+            return False
+        return self._submit_branch_operation(
+            "track",
+            local_name,
+            partial(
+                self._branch_service.create_tracking_branch,
+                repository,
+                remote_branch,
+                local_name,
+            ),
+        )
+
     def set_upstream(self, branch_name: str, upstream: str) -> bool:
         """Назначает upstream выбранной локальной ветке в фоновой задаче.
 

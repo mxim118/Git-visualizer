@@ -5,6 +5,7 @@ import pytest
 from git_visualizer.infrastructure.git.git_repository import (
     build_ahead_behind_arguments,
     build_create_branch_arguments,
+    build_create_tracking_branch_arguments,
     build_set_upstream_arguments,
     build_switch_branch_arguments,
     build_unset_upstream_arguments,
@@ -56,6 +57,55 @@ def test_switch_branch_never_forces_or_discards_changes() -> None:
 
     assert "--force" not in arguments
     assert "--discard-changes" not in arguments
+
+
+# --- create tracking branch (FR-BRANCH-08, ТЗ 25.3) ---
+
+
+def test_create_tracking_branch_uses_switch_track_create() -> None:
+    assert build_create_tracking_branch_arguments(
+        local_branch="feature/x",
+        remote_branch_ref="refs/remotes/origin/feature/x",
+    ) == [
+        "switch",
+        "--track",
+        "-c",
+        "feature/x",
+        "refs/remotes/origin/feature/x",
+    ]
+
+
+def test_create_tracking_branch_uses_full_ref_not_ambiguous_short_name() -> None:
+    arguments = build_create_tracking_branch_arguments(
+        local_branch="local",
+        remote_branch_ref="refs/remotes/origin/main",
+    )
+
+    assert arguments[-1] == "refs/remotes/origin/main"
+    assert not arguments[-1].startswith("origin/")
+
+
+def test_create_tracking_branch_never_forces_fetches_or_changes_remote() -> None:
+    arguments = build_create_tracking_branch_arguments(
+        local_branch="local",
+        remote_branch_ref="refs/remotes/origin/main",
+    )
+
+    assert "--force" not in arguments
+    assert "--discard-changes" not in arguments
+    assert "fetch" not in arguments
+    assert "remote" not in arguments
+
+
+def test_create_tracking_branch_rejects_empty_parts() -> None:
+    with pytest.raises(ValueError):
+        build_create_tracking_branch_arguments(
+            local_branch="", remote_branch_ref="refs/remotes/origin/main"
+        )
+    with pytest.raises(ValueError):
+        build_create_tracking_branch_arguments(
+            local_branch="local", remote_branch_ref="  "
+        )
 
 
 # --- upstream и Ahead/Behind (FR-BRANCH-09–11, ТЗ 25.3) ---

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from git_visualizer.application.errors import (
     BareRepositoryNotSupportedError,
+    BranchAlreadyExistsError,
     BranchNotFoundError,
     IdentityValueInvalidError,
     InitAlreadyRepositoryError,
@@ -19,6 +20,7 @@ from git_visualizer.application.errors import (
     NotAGitRepositoryError,
     PathDoesNotExistError,
     PathIsNotDirectoryError,
+    RemoteTrackingBranchNotFoundError,
     RepositoryInitError,
     RepositoryOpenError,
     UnsafeRepositoryError,
@@ -253,11 +255,13 @@ def branch_user_message(
     branch_name: str | None = None,
     start_point: str | None = None,
     upstream: str | None = None,
+    remote_branch: str | None = None,
 ) -> str:
     """Понятное сообщение для отказа при операции с веткой.
 
-    ``operation`` — ``"create"``, ``"switch"``, ``"set-upstream"`` или
-    ``"unset-upstream"``. Для грязной рабочей директории
+    ``operation`` — ``"create"``, ``"switch"``, ``"track"``, ``"set-upstream"``
+    или ``"unset-upstream"``. ``remote_branch`` — remote-tracking ветка, из
+    которой создаётся tracking branch. Для грязной рабочей директории
     (``DIRTY_WORKTREE``) в основной текст добавляется начало вывода Git: там Git
     перечисляет файлы, из-за которых переключение было бы небезопасным. Полные
     stdout/stderr и команда остаются в ``technical_details``.
@@ -268,6 +272,12 @@ def branch_user_message(
             operation=operation,
             branch_name=branch_name,
             upstream=upstream,
+        )
+    if operation == "track":
+        return _tracking_branch_user_message(
+            error,
+            local_name=branch_name,
+            remote_branch=remote_branch,
         )
 
     quoted = f"«{branch_name}»" if branch_name else "ветки"
@@ -346,6 +356,100 @@ def branch_user_message(
                 f"Git не смог {action} (код {error.returncode}). Проверьте список "
                 "веток и состояние рабочей директории; технические подробности — "
                 "в разделе «Подробнее»."
+            )
+    return user_message(error)
+
+
+def _tracking_branch_user_message(
+    error: BaseException,
+    *,
+    local_name: str | None,
+    remote_branch: str | None,
+) -> str:
+    """Русский текст отказа при создании локальной tracking branch (FR-BRANCH-08).
+
+    Сообщение называет новую локальную ветку и remote-tracking ветку. Для
+    dirty working tree объясняется, что изменения не тронуты и приложение не
+    делает stash/reset/discard автоматически.
+    """
+    quoted_local = f"«{local_name}»" if local_name else "новой локальной ветки"
+    quoted_remote = (
+        f"«{remote_branch}»" if remote_branch else "выбранная удалённая ветка"
+    )
+    failed_title = "Tracking branch не создана"
+
+    if isinstance(error, RemoteTrackingBranchNotFoundError):
+        return (
+            f"{failed_title}: удалённая ветка «{error.remote_branch}» не найдена "
+            "в локальных remote-tracking refs. Выполните Fetch и повторите."
+        )
+    if isinstance(error, BranchAlreadyExistsError):
+        return (
+            f"{failed_title}: локальная ветка «{error.branch_name}» уже "
+            "существует. Выберите другое имя или переключитесь на неё в списке "
+            "веток."
+        )
+    if isinstance(error, ValueError):
+        return (
+            f"{failed_title}: имя {quoted_local} недопустимо. Оно не должно быть "
+            "пустым или состоять из пробелов, начинаться с «-» или содержать "
+            f"«@{{». {_BRANCH_NAME_RULES_TEXT}"
+        )
+    if isinstance(error, GitCommandError):
+        if error.kind is GitErrorKind.INVALID_BRANCH_NAME:
+            return (
+                f"{failed_title}: Git отклонил имя {quoted_local}. "
+                f"{_BRANCH_NAME_RULES_TEXT}"
+            )
+        if error.kind is GitErrorKind.BRANCH_ALREADY_EXISTS:
+            return (
+                f"{failed_title}: локальная ветка {quoted_local} уже существует. "
+                "Выберите другое имя или переключитесь на неё в списке веток."
+            )
+        if error.kind is GitErrorKind.REF_NOT_FOUND:
+            return (
+                f"{failed_title}: удалённая ветка {quoted_remote} не найдена. "
+                "Возможно, remote-tracking ref удалён; выполните Fetch и "
+                "повторите."
+            )
+        if error.kind is GitErrorKind.DIRTY_WORKTREE:
+            lines = [
+                f"{failed_title}: Git не может переключиться на {quoted_local} "
+                f"от {quoted_remote}, потому что незакоммиченные изменения в "
+                "рабочей директории были бы перезаписаны. Изменения не тронуты; "
+                "приложение не делает stash, reset или discard автоматически."
+            ]
+            excerpt = _output_excerpt(error)
+            if excerpt:
+                lines.append(f"Сообщение Git:\n\n{excerpt}")
+            lines.append(
+                "Закоммитьте изменения или уберите их вручную и повторите операцию."
+            )
+            return "\n\n".join(lines)
+        if error.kind is GitErrorKind.OPERATION_IN_PROGRESS:
+            return (
+                f"{failed_title}: в репозитории есть незавершённая операция "
+                "(merge, rebase или cherry-pick). Завершите или прервите её, "
+                "затем повторите."
+            )
+        if error.kind is GitErrorKind.UNMERGED_FILES:
+            return (
+                f"{failed_title}: в индексе есть неразрешённые конфликты. "
+                "Разрешите их (например, через git add) и повторите операцию."
+            )
+        if error.kind is GitErrorKind.UNKNOWN:
+            excerpt = _output_excerpt(error)
+            if excerpt:
+                return (
+                    f"Git не смог создать tracking branch (код "
+                    f"{error.returncode}). Сообщение Git:\n\n"
+                    f"{excerpt}\n\n"
+                    "Полная команда и вывод — в разделе «Подробнее»."
+                )
+            return (
+                f"Git не смог создать tracking branch (код {error.returncode}). "
+                "Проверьте список веток и состояние рабочей директории; "
+                "технические подробности — в разделе «Подробнее»."
             )
     return user_message(error)
 
