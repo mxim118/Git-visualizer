@@ -437,6 +437,96 @@ def build_unset_upstream_arguments(branch_name: str) -> list[str]:
     return ["branch", "--unset-upstream", branch]
 
 
+def build_rename_branch_arguments(
+    *, old_name: str, new_name: str
+) -> list[str]:
+    """Аргументы переименования локальной ветки (FR-BRANCH-12, ТЗ 25.3).
+
+    ``git branch --move <old> <new>`` переименовывает ref и обновляет
+    ``branch.<имя>.*`` по правилам Git. Команда работает и для текущей, и для
+    не текущей ветки; HEAD, рабочая директория и индекс не затрагиваются, кроме
+    имени текущей ветки. ``-M``/``--force`` не используются: занятое имя Git
+    отклоняет, а существующая ветка не перезаписывается. Имя проверяется
+    заранее через ``check-ref-format --branch`` на уровне Application.
+    """
+    old = old_name.strip()
+    new = new_name.strip()
+    if not old:
+        raise ValueError("Old branch name must not be empty")
+    if not new:
+        raise ValueError("New branch name must not be empty")
+    return ["branch", "--move", old, new]
+
+
+def build_delete_branch_arguments(branch_name: str) -> list[str]:
+    """Аргументы безопасного удаления локальной ветки (FR-BRANCH-13, ТЗ 25.3).
+
+    ``git branch --delete <branch>`` удаляет ветку, только если Git считает её
+    слитой. ``-D``/``--force`` не передаются никогда: неслитая или занятая ветка
+    остаётся на месте, а пользователь видит отказ Git. Текущую ветку приложение
+    блокирует до запуска команды.
+    """
+    branch = branch_name.strip()
+    if not branch:
+        raise ValueError("Branch name must not be empty")
+    return ["branch", "--delete", branch]
+
+
+def build_push_delete_branch_arguments(
+    remote_name: str, branch_name: str
+) -> list[str]:
+    """Аргументы удаления ветки на remote (FR-BRANCH-14, ТЗ 25.3).
+
+    ``git push --delete <remote> <branch>`` — единственная сетевая команда
+    удаления. ``--force`` не используется. Remote и имя ветки передаются
+    отдельными argv; после успеха Git обычно сам удаляет remote-tracking ref.
+    """
+    remote = remote_name.strip()
+    branch = branch_name.strip()
+    if not remote:
+        raise ValueError("Remote name must not be empty")
+    if not branch:
+        raise ValueError("Branch name must not be empty")
+    return ["push", "--delete", remote, branch]
+
+
+def build_remote_tracking_ref_name(remote_name: str, branch_name: str) -> str:
+    """Полное имя remote-tracking ref для пары remote/branch."""
+    remote = remote_name.strip()
+    branch = branch_name.strip()
+    if not remote:
+        raise ValueError("Remote name must not be empty")
+    if not branch:
+        raise ValueError("Branch name must not be empty")
+    return f"refs/remotes/{remote}/{branch}"
+
+
+def build_remote_tracking_ref_exists_arguments(ref_name: str) -> list[str]:
+    """Аргументы проверки существования remote-tracking ref.
+
+    ``git show-ref --verify --quiet <ref>`` завершается кодом 1, если ref нет;
+    это штатный ответ, а не ошибка (проверяется вызовом с ``check=False``).
+    """
+    ref = ref_name.strip()
+    if not ref:
+        raise ValueError("Ref name must not be empty")
+    return ["show-ref", "--verify", "--quiet", ref]
+
+
+def build_delete_remote_tracking_ref_arguments(ref_name: str) -> list[str]:
+    """Аргументы удаления локального remote-tracking ref.
+
+    ``git update-ref -d <ref>`` удаляет только локальную ссылку; серверная ветка
+    не затрагивается. Вызывается лишь после успешного ``git push --delete`` и
+    только если ref всё ещё существует. ``git branch --delete --remotes`` не
+    используется: у него собственные проверки и другое поведение.
+    """
+    ref = ref_name.strip()
+    if not ref:
+        raise ValueError("Ref name must not be empty")
+    return ["update-ref", "-d", ref]
+
+
 def build_ahead_behind_arguments(
     *, upstream_ref: str, local_branch_ref: str
 ) -> list[str]:
@@ -764,6 +854,33 @@ class GitRepository:
         """
         self._run(build_switch_branch_arguments(name))
 
+    def rename_branch(self, old_name: str, new_name: str) -> None:
+        """Переименовывает локальную ветку (FR-BRANCH-12).
+
+        ``git branch --move <old> <new>`` работает для текущей и не текущей
+        ветки. Upstream и HEAD сохраняются по правилам Git. Занятое имя не
+        перезаписывается: Git отказывает, refs остаются прежними.
+
+        :raises ValueError: пустое старое или новое имя.
+        :raises GitError: Git отказал (ветка не найдена, имя занято, ветка занята
+            другим worktree и т. п.).
+        """
+        self._run(
+            build_rename_branch_arguments(old_name=old_name, new_name=new_name)
+        )
+
+    def delete_branch(self, branch_name: str) -> None:
+        """Удаляет слитую локальную ветку (FR-BRANCH-13).
+
+        Используется только ``git branch --delete``. Принудительное удаление
+        (``-D``) не передаётся: неслитая, текущая или занятая ветка остаётся на
+        месте, а Git сообщает причину.
+
+        :raises ValueError: пустое имя ветки.
+        :raises GitError: Git отказал (ветка не слита/занята/не найдена).
+        """
+        self._run(build_delete_branch_arguments(branch_name))
+
     def create_tracking_branch(
         self, local_name: str, remote_branch_ref: str
     ) -> None:
@@ -1018,6 +1135,61 @@ class GitRepository:
             timeout=timeout,
         )
         return _combined_output(result)
+
+    def push_delete_branch(
+        self, remote_name: str, branch_name: str, *, timeout: float
+    ) -> str:
+        """Удаляет ветку на remote командой ``git push --delete`` (FR-BRANCH-14).
+
+        Это единственный сетевой вызов удаления. ``--force`` не передаётся.
+        Серверная ветка удаляется только при успешном ответе; при отказе Git
+        выбрасывает типизированную ошибку, а локальные refs не меняются.
+
+        :return: вывод Git (stdout и stderr) для показа результата.
+        :raises ValueError: пустое имя remote или ветки.
+        :raises GitError: Git завершился с ошибкой (нет ветки, отказ сервера,
+            сеть, авторизация).
+        """
+        result = self._run(
+            build_push_delete_branch_arguments(remote_name, branch_name),
+            timeout=timeout,
+        )
+        return _combined_output(result)
+
+    def has_remote_tracking_ref(
+        self, remote_name: str, branch_name: str
+    ) -> bool:
+        """Существует ли локальный ``refs/remotes/<remote>/<branch>``.
+
+        Используется после успешного ``git push --delete``: обычно Git уже удалил
+        tracking ref, и отдельная очистка не нужна.
+        """
+        ref = build_remote_tracking_ref_name(remote_name, branch_name)
+        result = self._run(
+            build_remote_tracking_ref_exists_arguments(ref), check=False
+        )
+        if result.returncode == 0:
+            return True
+        if result.returncode == 1:
+            return False
+        raise GitCommandError(
+            result.returncode,
+            command=result.command,
+            stdout=result.stdout,
+            stderr=result.stderr,
+        )
+
+    def delete_remote_tracking_ref(
+        self, remote_name: str, branch_name: str
+    ) -> None:
+        """Удаляет только локальный remote-tracking ref (``git update-ref -d``).
+
+        Вызывается лишь после успешного удаления ветки на сервере и только если
+        ref всё ещё существует. Одноимённая локальная ветка, upstream других
+        веток и рабочая директория не затрагиваются.
+        """
+        ref = build_remote_tracking_ref_name(remote_name, branch_name)
+        self._run(build_delete_remote_tracking_ref_arguments(ref))
 
     def get_commit_files(
         self, *, commit_hash: str, parent_hash: str | None

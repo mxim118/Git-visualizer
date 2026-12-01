@@ -5,6 +5,7 @@ from pathlib import Path
 from git_visualizer.application.errors import (
     BareRepositoryNotSupportedError,
     BranchAlreadyExistsError,
+    BranchInUseError,
     BranchNotFoundError,
     IdentityValueInvalidError,
     InitAlreadyRepositoryError,
@@ -511,6 +512,116 @@ def test_branch_validation_value_error_is_russian() -> None:
     assert "Переключение отменено" in branch_user_message(
         ValueError("Branch name must not be empty"), operation="switch"
     )
+
+
+# --- тексты переименования и удаления веток (FR-BRANCH-12–14) ---
+
+
+def test_rename_branch_occupied_name_is_reported_without_overwrite() -> None:
+    error = BranchAlreadyExistsError("taken")
+
+    message = branch_user_message(
+        error,
+        operation="rename",
+        branch_name="old",
+        new_name="taken",
+    )
+
+    assert "Ветка не переименована" in message
+    assert "«taken» уже существует" in message
+    assert "не перезаписывается" in message
+
+
+def test_rename_branch_git_invalid_name_explains_rules() -> None:
+    error = GitCommandError(
+        128,
+        command=("git", "check-ref-format", "--branch", "bad name"),
+        stderr="fatal: 'bad name' is not a valid branch name\n",
+    )
+
+    message = branch_user_message(
+        error,
+        operation="rename",
+        branch_name="old",
+        new_name="bad name",
+    )
+
+    assert "Git отклонил имя «bad name»" in message
+    assert "пробелы" in message
+
+
+def test_rename_branch_in_use_message_names_worktree() -> None:
+    error = GitCommandError(
+        1,
+        command=("git", "branch", "--move", "feature", "renamed"),
+        stderr=(
+            "error: cannot delete branch 'feature' used by worktree at "
+            "'C:/projects/repo/wt'\n"
+        ),
+    )
+
+    message = branch_user_message(
+        error,
+        operation="rename",
+        branch_name="feature",
+        new_name="renamed",
+    )
+
+    assert error.kind is GitErrorKind.BRANCH_IN_USE
+    assert "другим рабочим деревом" in message
+    assert "git worktree" in message
+
+
+def test_delete_branch_not_merged_message_forbids_force_delete() -> None:
+    error = GitCommandError(
+        1,
+        command=("git", "branch", "--delete", "feature"),
+        stderr=(
+            "error: the branch 'feature' is not fully merged\n"
+            "hint: If you are sure you want to delete it, run "
+            "'git branch -D feature'\n"
+        ),
+    )
+
+    message = branch_user_message(
+        error, operation="delete", branch_name="feature"
+    )
+
+    assert error.kind is GitErrorKind.BRANCH_NOT_MERGED
+    assert "не вошедшие в текущую ветку" in message
+    assert "Принудительное удаление (-D) не выполняется" in message
+    assert "git branch -D feature'" not in message  # подсказку Git не повторяем
+
+
+def test_delete_current_branch_message_blocks_operation() -> None:
+    message = branch_user_message(
+        BranchInUseError("main", reason="current"),
+        operation="delete",
+        branch_name="main",
+    )
+
+    assert "текущая ветка" in message
+    assert "удалить нельзя" in message
+    assert "Переключитесь" in message
+
+
+def test_delete_branch_in_use_message_names_worktree() -> None:
+    error = GitCommandError(
+        1,
+        command=("git", "branch", "--delete", "feature"),
+        stderr=(
+            "error: cannot delete branch 'feature' used by worktree at "
+            "'C:/projects/repo/wt'\n"
+        ),
+    )
+
+    message = branch_user_message(
+        error, operation="delete", branch_name="feature"
+    )
+
+    assert error.kind is GitErrorKind.BRANCH_IN_USE
+    assert "рабочим деревом" in message
+    assert "текущую или используемую" in message
 
 
 # --- тексты ошибок upstream (FR-BRANCH-09/10) ---

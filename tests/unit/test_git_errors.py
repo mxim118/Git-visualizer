@@ -201,6 +201,21 @@ CONFIG_WRITE_FAILED_EN_STDERR = (
 INIT_PERMISSION_STDERR = (
     "fatal: cannot mkdir C:\\projects\\new-repo: Permission denied\n"
 )
+# Реальные сообщения Git 2.56.1.windows.1 (LC_ALL=C) при безопасном удалении веток.
+BRANCH_NOT_MERGED_STDERR = (
+    "error: the branch 'feature' is not fully merged\n"
+    "hint: If you are sure you want to delete it, run 'git branch -D feature'\n"
+    'hint: Disable this message with "git config set advice.forceDeleteBranch false"\n'
+)
+BRANCH_IN_USE_STDERR = (
+    "error: cannot delete branch 'main' used by worktree at "
+    "'C:/projects/repo'\n"
+)
+# Стандартное сообщение Git при удалении отсутствующей ветки на remote.
+REMOTE_DELETE_MISSING_STDERR = (
+    "error: unable to delete 'nope': remote ref does not exist\n"
+    "error: failed to push some refs to 'C:/projects/remote.git'\n"
+)
 
 
 @pytest.mark.parametrize(
@@ -241,6 +256,9 @@ INIT_PERMISSION_STDERR = (
         (CONFIG_WRITE_FAILED_STDERR, GitErrorKind.CONFIG_WRITE_FAILED),
         (CONFIG_WRITE_FAILED_EN_STDERR, GitErrorKind.CONFIG_WRITE_FAILED),
         (INIT_PERMISSION_STDERR, GitErrorKind.PERMISSION_DENIED),
+        (BRANCH_NOT_MERGED_STDERR, GitErrorKind.BRANCH_NOT_MERGED),
+        (BRANCH_IN_USE_STDERR, GitErrorKind.BRANCH_IN_USE),
+        (REMOTE_DELETE_MISSING_STDERR, GitErrorKind.REMOTE_BRANCH_NOT_FOUND),
         ("FATAL: NOT A GIT REPOSITORY", GitErrorKind.NOT_A_REPOSITORY),  # регистр не важен
         ("fatal: pathspec 'x' did not match any files\n", GitErrorKind.UNKNOWN),
         ("", GitErrorKind.UNKNOWN),
@@ -286,3 +304,36 @@ def test_command_error_kind_is_derived_from_stderr() -> None:
         is GitErrorKind.CONFIG_WRITE_FAILED
     )
     assert GitCommandError(1).kind is GitErrorKind.UNKNOWN
+
+
+def test_remote_delete_rejection_is_distinguished_from_regular_push() -> None:
+    delete_command = ("git", "push", "--delete", "origin", "feature")
+    push_command = ("git", "push")
+    stderr = (
+        "remote: deletion is prohibited\n"
+        "To /tmp/remote.git\n"
+        " ! [remote rejected] feature (pre-receive hook declined)\n"
+        "error: failed to push some refs to '/tmp/remote.git'\n"
+    )
+
+    assert (
+        GitCommandError(1, command=delete_command, stderr=stderr).kind
+        is GitErrorKind.REMOTE_DELETE_REJECTED
+    )
+    # Обычный push с тем же stderr остаётся отказом прав: контекст команды
+    # не должен менять классификацию существующих операций.
+    assert (
+        GitCommandError(1, command=push_command, stderr=stderr).kind
+        is GitErrorKind.PERMISSION_DENIED
+    )
+
+
+def test_remote_delete_missing_branch_wins_over_generic_push_failure() -> None:
+    error = GitCommandError(
+        1,
+        command=("git", "push", "--delete", "origin", "missing"),
+        stderr=REMOTE_DELETE_MISSING_STDERR,
+    )
+
+    # «failed to push some refs» не должно маскировать отсутствие remote ref.
+    assert error.kind is GitErrorKind.REMOTE_BRANCH_NOT_FOUND

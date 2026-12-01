@@ -113,7 +113,7 @@ def log_git_call(
     level = logging.INFO
     failure_stderr = ""
     if returncode != 0:
-        kind = classify_command_error(stderr).value
+        kind = classify_command_error(stderr, command=args).value
         level = logging.WARNING
         failure_stderr = stderr
 

@@ -68,6 +68,10 @@ class GitRepositoryPort(Protocol):
 
     def switch_branch(self, name: str) -> None: ...
 
+    def rename_branch(self, old_name: str, new_name: str) -> None: ...
+
+    def delete_branch(self, branch_name: str) -> None: ...
+
     def create_tracking_branch(
         self, local_name: str, remote_branch_ref: str
     ) -> None: ...
@@ -107,6 +111,18 @@ class GitRepositoryPort(Protocol):
     def push_set_upstream(
         self, remote_name: str, branch_name: str, *, timeout: float
     ) -> str: ...
+
+    def push_delete_branch(
+        self, remote_name: str, branch_name: str, *, timeout: float
+    ) -> str: ...
+
+    def has_remote_tracking_ref(
+        self, remote_name: str, branch_name: str
+    ) -> bool: ...
+
+    def delete_remote_tracking_ref(
+        self, remote_name: str, branch_name: str
+    ) -> None: ...
 
     def get_history(self, *, limit: int, skip: int = 0) -> tuple[Commit, ...]: ...
 

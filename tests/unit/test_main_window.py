@@ -218,6 +218,10 @@ class FakeBranchService:
         self.tracking_created: list[tuple[str, str]] = []
         self.upstreams_set: list[tuple[str, str]] = []
         self.upstreams_unset: list[str] = []
+        self.renamed: list[tuple[str, str]] = []
+        self.deleted: list[str] = []
+        self.rename_error: BaseException | None = None
+        self.delete_error: BaseException | None = None
 
     def get_branches(self, repository: Repository) -> tuple[Branch, ...]:
         return self.branches
@@ -239,6 +243,18 @@ class FakeBranchService:
         self, repository: Repository, remote_branch: str, local_name: str
     ) -> None:
         self.tracking_created.append((remote_branch, local_name))
+
+    def rename_branch(
+        self, repository: Repository, old_name: str, new_name: str
+    ) -> None:
+        self.renamed.append((old_name, new_name))
+        if self.rename_error is not None:
+            raise self.rename_error
+
+    def delete_branch(self, repository: Repository, branch_name: str) -> None:
+        self.deleted.append(branch_name)
+        if self.delete_error is not None:
+            raise self.delete_error
 
 
 class FakeDiffService:
@@ -460,6 +476,7 @@ class FakeRemoteService:
         self.pull_requests = 0
         self.push_requests = 0
         self.initial_push_requests: list[str] = []
+        self.delete_requests: list[tuple[str, str]] = []
 
     def _wait(self) -> None:
         if self._started is not None:
@@ -507,6 +524,19 @@ class FakeRemoteService:
             remote=remote_name,
             branch=repository.current_branch,
             upstream=f"{remote_name}/{repository.current_branch}",
+        )
+
+    def delete_remote_branch(
+        self, repository: Repository, remote_name: str, branch_name: str
+    ):
+        self.delete_requests.append((remote_name, branch_name))
+        self._wait()
+        if self.error is not None:
+            raise self.error
+        return RemoteOperationResult(
+            operation="delete-branch",
+            remote=remote_name,
+            branch=branch_name,
         )
 
 
@@ -3722,6 +3752,314 @@ def test_tracking_branch_dirty_refusal_is_reported_without_stash(
         assert "изменения в рабочей директории были бы перезаписаны" in message
         assert "stash" in message and "reset" in message and "discard" in message
         assert panel.create_button.isEnabled()
+    finally:
+        window.close()
+
+
+# --- переименование и удаление веток (FR-BRANCH-12–14) ---
+
+
+def open_workspace_for_branch_actions(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[MainWindow, FakeBranchService, FakeRemoteService]:
+    commit = make_commit("only")
+    branches = (
+        Branch(
+            name="main",
+            is_remote=False,
+            is_current=True,
+            commit_hash=commit.hash,
+        ),
+        Branch(
+            name="dev",
+            is_remote=False,
+            is_current=False,
+            commit_hash=commit.hash,
+            upstream="origin/main",
+        ),
+        Branch(
+            name="origin/main",
+            is_remote=True,
+            is_current=False,
+            commit_hash=commit.hash,
+        ),
+    )
+    remotes = (Remote(name="origin", fetch_url="https://example.com/repo.git"),)
+    branch_service = FakeBranchService(branches)
+    remote_service = FakeRemoteService()
+    controller, _ = build_controller(
+        repository=make_repository(tmp_path, head_commit=commit.hash),
+        commits=(commit,),
+        branches=branches,
+        remotes=remotes,
+        branch_service=branch_service,
+        remote_service=remote_service,
+    )
+    patch_folder_dialog(monkeypatch, tmp_path)
+    window = MainWindow(controller, memory_settings())
+    window.start_screen.open_button.click()
+    wait_until(qt_app, lambda: window.workspace_page.workspace_data is not None)
+    return window, branch_service, remote_service
+
+
+def test_rename_branch_uses_dialog_and_emits_old_and_new_names(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, branch_service, _ = open_workspace_for_branch_actions(
+        qt_app, tmp_path, monkeypatch
+    )
+    try:
+        panel = window.workspace_page.branches_panel
+        opened: list[Branch] = []
+
+        class FakeRenameDialog:
+            branch_name = "feature/renamed"
+
+            def exec(self) -> QDialog.DialogCode:
+                return QDialog.DialogCode.Accepted
+
+        def make_dialog(branch: Branch) -> FakeRenameDialog:
+            opened.append(branch)
+            return FakeRenameDialog()
+
+        panel._create_rename_dialog = make_dialog  # type: ignore[method-assign]
+        assert panel.select_branch("dev")
+
+        panel.rename_button.click()
+
+        wait_until(
+            qt_app,
+            lambda: branch_service.renamed
+            == [("dev", "feature/renamed")],
+        )
+        wait_until(
+            qt_app,
+            lambda: window.statusBar().currentMessage()
+            == "Ветка «dev» переименована в «feature/renamed».",
+        )
+        assert [branch.name for branch in opened] == ["dev"]
+    finally:
+        window.close()
+
+
+def test_rename_branch_failure_reports_git_reason(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, branch_service, _ = open_workspace_for_branch_actions(
+        qt_app, tmp_path, monkeypatch
+    )
+    try:
+        panel = window.workspace_page.branches_panel
+
+        class FakeRenameDialog:
+            branch_name = "taken"
+
+            def exec(self) -> QDialog.DialogCode:
+                return QDialog.DialogCode.Accepted
+
+        panel._create_rename_dialog = (  # type: ignore[method-assign]
+            lambda branch: FakeRenameDialog()
+        )
+        branch_service.rename_error = GitCommandError(
+            128, stderr="fatal: a branch named 'taken' already exists\n"
+        )
+        shown: list[tuple[str, BaseException, str]] = []
+        monkeypatch.setattr(
+            window,
+            "_show_error",
+            lambda title, error, **kwargs: shown.append(
+                (title, error, kwargs.get("message", ""))
+            ),
+        )
+        assert panel.select_branch("dev")
+
+        panel.rename_button.click()
+
+        wait_until(qt_app, lambda: bool(shown))
+        title, error, message = shown[0]
+        assert title == "Не удалось переименовать ветку"
+        assert isinstance(error, GitCommandError)
+        assert "«taken» уже существует" in message
+        assert branch_service.renamed == [("dev", "taken")]
+    finally:
+        window.close()
+
+
+def test_delete_local_branch_requires_confirmation_with_exact_name(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, branch_service, _ = open_workspace_for_branch_actions(
+        qt_app, tmp_path, monkeypatch
+    )
+    try:
+        panel = window.workspace_page.branches_panel
+        confirmations: list[Branch] = []
+        monkeypatch.setattr(
+            window,
+            "_confirm_delete_local_branch",
+            lambda branch: confirmations.append(branch) or False,
+        )
+        assert panel.select_branch("dev")
+
+        panel.delete_button.click()
+
+        assert [branch.name for branch in confirmations] == ["dev"]
+        assert branch_service.deleted == []
+        assert window.statusBar().currentMessage() == "Удаление ветки отменено."
+        assert panel.select_branch("main")
+        assert not panel.delete_button.isEnabled()
+    finally:
+        window.close()
+
+
+def test_delete_local_branch_runs_after_confirmation(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, branch_service, _ = open_workspace_for_branch_actions(
+        qt_app, tmp_path, monkeypatch
+    )
+    try:
+        panel = window.workspace_page.branches_panel
+        monkeypatch.setattr(
+            window, "_confirm_delete_local_branch", lambda branch: True
+        )
+        assert panel.select_branch("dev")
+
+        panel.delete_button.click()
+
+        wait_until(qt_app, lambda: branch_service.deleted == ["dev"])
+        wait_until(
+            qt_app,
+            lambda: window.statusBar().currentMessage()
+            == "Ветка «dev» удалена.",
+        )
+    finally:
+        window.close()
+
+
+def test_delete_remote_branch_confirmation_names_target_and_upstreams(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, _, remote_service = open_workspace_for_branch_actions(
+        qt_app, tmp_path, monkeypatch
+    )
+    try:
+        panel = window.workspace_page.branches_panel
+        confirmations: list[tuple[str, str, tuple[str, ...]]] = []
+        monkeypatch.setattr(
+            window,
+            "_confirm_delete_remote_branch",
+            lambda remote, branch, tracked_by: confirmations.append(
+                (remote, branch, tuple(tracked_by))
+            )
+            or False,
+        )
+        assert panel.select_branch("origin/main", remote=True)
+
+        panel.delete_button.click()
+
+        assert confirmations == [("origin", "main", ("dev",))]
+        assert remote_service.delete_requests == []
+        assert window.statusBar().currentMessage() == (
+            "Удаление удалённой ветки отменено."
+        )
+    finally:
+        window.close()
+
+
+def test_delete_remote_branch_runs_after_confirmation_and_updates_status(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, _, remote_service = open_workspace_for_branch_actions(
+        qt_app, tmp_path, monkeypatch
+    )
+    try:
+        panel = window.workspace_page.branches_panel
+        monkeypatch.setattr(
+            window, "_confirm_delete_remote_branch", lambda *args: True
+        )
+        assert panel.select_branch("origin/main", remote=True)
+
+        panel.delete_button.click()
+
+        wait_until(
+            qt_app,
+            lambda: remote_service.delete_requests == [("origin", "main")],
+        )
+        wait_until(
+            qt_app,
+            lambda: window.statusBar().currentMessage()
+            == "Ветка «origin/main» удалена на remote.",
+        )
+    finally:
+        window.close()
+
+
+def test_delete_remote_branch_requires_configured_remote(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Панель не разрешает удаление без настроенного remote; прямой сигнал из
+    # MainWindow тоже отклоняется с понятным сообщением.
+    window, _, remote_service = open_workspace_for_branch_actions(
+        qt_app, tmp_path, monkeypatch
+    )
+    try:
+        notices: list[tuple[str, str]] = []
+        monkeypatch.setattr(
+            window,
+            "_show_notice",
+            lambda title, message: notices.append((title, message)),
+        )
+
+        window._on_branch_delete_remote_requested("fork", "main")
+
+        assert remote_service.delete_requests == []
+        assert notices
+        assert "fork" in notices[0][1]
+    finally:
+        window.close()
+
+
+def test_delete_confirmation_text_names_exact_object_and_upstreams(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, _, _ = open_workspace_for_branch_actions(
+        qt_app, tmp_path, monkeypatch
+    )
+    try:
+        boxes: list[QMessageBox] = []
+        monkeypatch.setattr(
+            QMessageBox,
+            "exec",
+            lambda box: boxes.append(box) or QMessageBox.StandardButton.No,
+        )
+        branch = Branch(
+            name="dev",
+            is_remote=False,
+            is_current=False,
+            commit_hash="a" * 40,
+        )
+
+        assert window._confirm_delete_local_branch(branch) is False
+        local_box = boxes[-1]
+        assert "«dev»" in local_box.text()
+        assert "git branch --delete dev" in local_box.informativeText()
+        assert "необратимо" in local_box.informativeText()
+
+        assert (
+            window._confirm_delete_remote_branch("origin", "main", ("dev",))
+            is False
+        )
+        remote_box = boxes[-1]
+        assert "origin/main" in remote_box.text()
+        assert "origin" in remote_box.text()
+        info = remote_box.informativeText()
+        assert "git push --delete origin main" in info
+        assert "dev" in info
+        assert "upstream" in info
+        assert "не будет снят" in info
+        # По умолчанию ни одно подтверждение не выбрано как «Да».
+        assert remote_box.defaultButton().text() in ("No", "Нет", "&No", "&Нет")
     finally:
         window.close()
 

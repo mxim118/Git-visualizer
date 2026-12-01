@@ -259,6 +259,58 @@ class BranchAlreadyExistsError(ValueError):
         self.branch_name = branch_name
 
 
+class BranchInUseError(ValueError):
+    """Локальную ветку нельзя удалить: она текущая или занята worktree.
+
+    Текущую ветку приложение блокирует до запуска Git. Ветку, занятую другим
+    worktree, отклоняет сам Git (``GitErrorKind.BRANCH_IN_USE``); этот тип
+    используется только для проверки Application, чтобы UI мог показать причину
+    без запуска команды.
+    """
+
+    def __init__(self, branch_name: str, *, reason: str) -> None:
+        super().__init__(f"Local branch is in use: {branch_name!r} ({reason})")
+        self.branch_name = branch_name
+        self.reason = reason
+
+
+class RemoteBranchCleanupError(Exception):
+    """Ветка на remote удалена, но локальный remote-tracking ref остался.
+
+    ``git push --delete`` обычно сам удаляет remote-tracking ref. Если этого не
+    произошло и ``git update-ref -d`` завершился ошибкой, серверная ветка уже
+    удалена: повторять сетевую операцию нельзя. Presentation показывает
+    частичный успех и предлагает обновить refs.
+    """
+
+    def __init__(self, *, remote_name: str, branch_name: str) -> None:
+        super().__init__(
+            "Remote branch was deleted, but the local tracking ref could not "
+            f"be removed: {remote_name}/{branch_name}"
+        )
+        self.remote_name = remote_name
+        self.branch_name = branch_name
+
+    def technical_details(self) -> str:
+        lines = [
+            str(self),
+            f"Remote: {self.remote_name}",
+            f"Branch: {self.branch_name}",
+            "Server branch was deleted; no repeated remote delete is performed.",
+        ]
+        cause = self.__cause__
+        if cause is not None:
+            details = getattr(cause, "technical_details", None)
+            if callable(details):
+                try:
+                    lines.append(str(details()))
+                except Exception:  # noqa: BLE001 - форматирование не должно скрывать сбой
+                    pass
+            else:
+                lines.append(f"{type(cause).__name__}: {cause}")
+        return "\n".join(lines)
+
+
 class IdentityValueInvalidError(ValueError):
     """Недопустимое имя или email Git Identity: запись не выполнялась."""
 

@@ -563,6 +563,50 @@ class RepositoryController(QObject):
             partial(self._branch_service.switch_branch, repository, name),
         )
 
+    def rename_branch(self, old_name: str, new_name: str) -> bool:
+        """Переименовывает локальную ветку в фоновой задаче (FR-BRANCH-12).
+
+        Делит ключ с операциями с индексом и коммитом: смена имени текущей ветки
+        меняет HEAD, а параллельный Git не должен видеть промежуточное состояние
+        refs. После успеха контроллер переоткрывает репозиторий и заново
+        загружает историю, граф, ветки/refs, upstream и Ahead/Behind.
+
+        :return: ``True``, если задача поставлена; ``False`` — репозиторий не
+            открыт или другая операция уже выполняется.
+        """
+        repository = self._repository
+        if repository is None:
+            return False
+        return self._submit_branch_operation(
+            "rename",
+            old_name,
+            partial(
+                self._branch_service.rename_branch,
+                repository,
+                old_name,
+                new_name,
+            ),
+        )
+
+    def delete_branch(self, branch_name: str) -> bool:
+        """Безопасно удаляет локальную ветку в фоновой задаче (FR-BRANCH-13).
+
+        Подтверждение запрашивает Presentation. Делит ключ с остальными
+        операциями с refs/index: удаление ветки не должно происходить
+        параллельно с коммитом или переключением.
+
+        :return: ``True``, если задача поставлена; ``False`` — репозиторий не
+            открыт или другая операция уже выполняется.
+        """
+        repository = self._repository
+        if repository is None:
+            return False
+        return self._submit_branch_operation(
+            "delete",
+            branch_name,
+            partial(self._branch_service.delete_branch, repository, branch_name),
+        )
+
     def create_tracking_branch(
         self, remote_branch: str, local_name: str
     ) -> bool:
@@ -700,6 +744,35 @@ class RepositoryController(QObject):
                 branch=repository.current_branch,
             ),
             partial(self._remote_service.push_initial, repository, remote_name),
+        )
+
+    def delete_remote_branch(self, remote_name: str, branch_name: str) -> bool:
+        """Удаляет ветку на remote в фоновой задаче (FR-BRANCH-14).
+
+        Сетевая операция идёт через существующий ``RemoteService`` с его
+        таймаутом 120 с и общим ключом ``TaskRunner``. Подтверждение с точным
+        remote/branch запрашивает Presentation до вызова метода. После успеха
+        контроллер перечитывает историю, граф, ветки/refs и remote; при отказе
+        сервера локальные refs не меняются, но состояние всё равно перечитывается.
+
+        :return: ``True``, если задача поставлена; ``False`` — репозиторий не
+            открыт или другая операция уже выполняется.
+        """
+        repository = self._repository
+        if repository is None:
+            return False
+        return self._submit_remote_operation(
+            RemoteOperationContext(
+                operation="delete-branch",
+                remote=remote_name,
+                branch=branch_name,
+            ),
+            partial(
+                self._remote_service.delete_remote_branch,
+                repository,
+                remote_name,
+                branch_name,
+            ),
         )
 
     def add_remote(self, name: str, url: str) -> bool:
@@ -1292,8 +1365,12 @@ class RepositoryController(QObject):
         if session != self._session:
             return
         # Git отказывает до изменения refs и не трогает рабочую директорию:
-        # состояние не перезагружаем и не «исправляем», только сообщаем причину.
+        # состояние не «исправляем», только сообщаем причину. Для безопасного
+        # удаления FR-BRANCH-13 требует обновить список веток и после отказа
+        # (ветку могли изменить снаружи), поэтому refs перечитываются.
         self.branch_operation_failed.emit(operation, name, failure)
+        if operation == "delete":
+            self._reload_after_head_change("reload-after-branch-failure")
 
     def _handle_remote_operation_succeeded(
         self, session: int, result: RemoteOperationResult

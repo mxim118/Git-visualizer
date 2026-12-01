@@ -90,6 +90,9 @@ class WorkspacePage(QWidget):
     branch_track_requested = Signal(str, str)  # remote-tracking ветка, локальное имя
     branch_set_upstream_requested = Signal(str, str)  # локальная ветка, upstream
     branch_unset_upstream_requested = Signal(str)  # локальная ветка
+    branch_rename_requested = Signal(str, str)  # старое имя, новое имя
+    branch_delete_requested = Signal(str)  # имя локальной ветки
+    branch_delete_remote_requested = Signal(str, str)  # remote, короткое имя ветки
     older_history_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -216,6 +219,15 @@ class WorkspacePage(QWidget):
         )
         self.branches_panel.unset_upstream_requested.connect(
             self.branch_unset_upstream_requested
+        )
+        self.branches_panel.rename_branch_requested.connect(
+            self.branch_rename_requested
+        )
+        self.branches_panel.delete_branch_requested.connect(
+            self.branch_delete_requested
+        )
+        self.branches_panel.delete_remote_branch_requested.connect(
+            self.branch_delete_remote_requested
         )
         self.history_notice.load_more_requested.connect(
             self.older_history_requested.emit

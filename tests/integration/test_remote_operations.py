@@ -492,3 +492,94 @@ def test_push_works_when_remote_tracking_ref_is_gone(
     assert result.operation == "push"
     assert result.upstream == "origin/main"
     assert rev(git, remote, "refs/heads/main") == local_head
+
+
+# --- удаление ветки на remote (FR-BRANCH-14) ---
+
+
+def publish_feature_branch(
+    tmp_path: Path, git: Git, make_repo: MakeRepo
+) -> tuple[Path, Path, Path]:
+    """Seed с bare-remote, опубликованной веткой feature и локальным клоном."""
+    seed, remote = make_seed_with_bare_remote(tmp_path, git, make_repo)
+    git(seed, "switch", "-q", "-c", "feature")
+    commit_file(git, seed, "feature\n", "feature commit", name="feature.txt")
+    git(seed, "push", "-q", "origin", "feature")
+    git(seed, "switch", "-q", "main")
+    local = clone_local(tmp_path, git, remote)
+    return seed, remote, local
+
+
+def test_delete_remote_branch_removes_server_ref_and_tracking_ref(
+    tmp_path: Path, git: Git, make_repo: MakeRepo
+) -> None:
+    _seed, remote, local = publish_feature_branch(tmp_path, git, make_repo)
+    # Одноимённая локальная ветка и upstream другой локальной ветки не должны
+    # пострадать от удаления remote-ветки.
+    git(local, "branch", "feature")
+    git(local, "branch", "dev")
+    git(local, "branch", "--set-upstream-to=origin/feature", "dev")
+    local_feature_before = rev(git, local, "refs/heads/feature")
+    assert make_factory()(local).has_remote_tracking_ref("origin", "feature")
+
+    result = remote_service().delete_remote_branch(
+        open_repository(local), "origin", "feature"
+    )
+
+    assert result.operation == "delete-branch"
+    assert result.remote == "origin"
+    assert result.branch == "feature"
+    assert "[deleted]" in result.output
+    assert "refs/heads/feature" not in git(
+        remote, "for-each-ref", "--format=%(refname)"
+    )
+    # После успешного push Git обычно сам удаляет remote-tracking ref.
+    assert not make_factory()(local).has_remote_tracking_ref("origin", "feature")
+    # Локальная ветка с тем же именем и upstream другой ветки не тронуты.
+    assert rev(git, local, "refs/heads/feature") == local_feature_before
+    assert git(
+        local, "for-each-ref", "--format=%(upstream:short)", "refs/heads/dev"
+    ).strip() == "origin/feature"
+    assert git(local, "status", "--porcelain") == ""
+
+
+def test_delete_missing_remote_branch_keeps_tracking_refs(
+    tmp_path: Path, git: Git, make_repo: MakeRepo
+) -> None:
+    _seed, remote, local = publish_feature_branch(tmp_path, git, make_repo)
+    tracking_before = rev(git, local, "refs/remotes/origin/feature")
+    before = snapshot(git, local)
+
+    with pytest.raises(GitCommandError) as info:
+        remote_service().delete_remote_branch(
+            open_repository(local), "origin", "missing"
+        )
+
+    assert info.value.kind is GitErrorKind.REMOTE_BRANCH_NOT_FOUND
+    assert snapshot(git, local) == before
+    assert rev(git, local, "refs/remotes/origin/feature") == tracking_before
+    assert rev(git, remote, "refs/heads/feature") == tracking_before
+
+
+def test_rejected_remote_delete_keeps_local_and_server_refs(
+    tmp_path: Path, git: Git, make_repo: MakeRepo
+) -> None:
+    # Non-bare «remote» с checked-out feature: сервер отказывает в удалении
+    # текущей ветки, не доходя до изменения ref.
+    remote_repo = make_repo("nonbare-remote", commits=1)
+    configure_author(git, remote_repo)
+    git(remote_repo, "switch", "-q", "-c", "feature")
+    local = clone_local(tmp_path, git, remote_repo)
+    tracking_before = rev(git, local, "refs/remotes/origin/feature")
+    server_before = rev(git, remote_repo, "refs/heads/feature")
+    before = snapshot(git, local)
+
+    with pytest.raises(GitCommandError) as info:
+        remote_service().delete_remote_branch(
+            open_repository(local), "origin", "feature"
+        )
+
+    assert info.value.kind is GitErrorKind.REMOTE_DELETE_REJECTED
+    assert snapshot(git, local) == before
+    assert rev(git, local, "refs/remotes/origin/feature") == tracking_before
+    assert rev(git, remote_repo, "refs/heads/feature") == server_before

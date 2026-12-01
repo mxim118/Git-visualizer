@@ -36,6 +36,7 @@ from git_visualizer.application.errors import (
     IdentityWriteError,
     InitConfirmationRequiredError,
     NotAGitRepositoryError,
+    RemoteBranchCleanupError,
 )
 from git_visualizer.application.services.changes_service import ChangesService
 from git_visualizer.application.services.identity_service import (
@@ -123,6 +124,8 @@ _BRANCH_PROGRESS: dict[str, str] = {
     "track": "Создание tracking branch…",
     "set-upstream": "Назначение upstream…",
     "unset-upstream": "Снятие upstream…",
+    "rename": "Переименование ветки…",
+    "delete": "Удаление ветки…",
 }
 _BRANCH_ERROR_TITLES: dict[str, str] = {
     "create": "Не удалось создать ветку",
@@ -130,6 +133,8 @@ _BRANCH_ERROR_TITLES: dict[str, str] = {
     "track": "Не удалось создать tracking branch",
     "set-upstream": "Не удалось назначить upstream",
     "unset-upstream": "Не удалось снять upstream",
+    "rename": "Не удалось переименовать ветку",
+    "delete": "Не удалось удалить ветку",
 }
 
 # Имена фоновых задач (``TaskRunner.submit(name=...)``) → понятное описание операции.
@@ -150,6 +155,8 @@ _CLOSE_TASK_LABELS: dict[str, str] = {
     "branch-track": "создание tracking branch",
     "branch-set-upstream": "назначение upstream",
     "branch-unset-upstream": "снятие upstream",
+    "branch-rename": "переименование ветки",
+    "branch-delete": "удаление ветки",
     "stage-file": "добавление файла в индекс",
     "unstage-file": "удаление файла из индекса",
     "stage-all": "добавление всех изменений в индекс",
@@ -159,6 +166,7 @@ _CLOSE_TASK_LABELS: dict[str, str] = {
     "remote-pull": "Pull",
     "remote-push": "Push",
     "remote-push-initial": "первый Push",
+    "remote-delete-branch": "удаление удалённой ветки",
     "remote-config-add": "добавление remote",
     "remote-config-edit": "изменение remote",
     "remote-config-remove": "удаление remote",
@@ -253,6 +261,9 @@ class MainWindow(QMainWindow):
         # Remote-tracking ветка, из которой создаётся tracking branch: нужна для
         # отчёта об успехе и текста ошибки, пока операция выполняется в фоне.
         self._branch_tracking_remote: str | None = None
+        # Новое имя переименовываемой ветки: old name приходит сигналом, а
+        # сообщение об успехе/ошибке должно назвать оба имени.
+        self._branch_rename_new_name: str | None = None
         # Сообщение, которое нужно показать после перезагрузки после смены HEAD.
         self._pending_workspace_status: str | None = None
         # Контекст и результат последней сетевой операции.
@@ -498,6 +509,15 @@ class MainWindow(QMainWindow):
         )
         self.workspace_page.branch_unset_upstream_requested.connect(
             self._on_branch_unset_upstream_requested
+        )
+        self.workspace_page.branch_rename_requested.connect(
+            self._on_branch_rename_requested
+        )
+        self.workspace_page.branch_delete_requested.connect(
+            self._on_branch_delete_requested
+        )
+        self.workspace_page.branch_delete_remote_requested.connect(
+            self._on_branch_delete_remote_requested
         )
         self.workspace_page.older_history_requested.connect(
             self._on_load_older_history
@@ -1781,6 +1801,189 @@ class MainWindow(QMainWindow):
                 "Другая операция с индексом или смена HEAD уже выполняется…"
             )
 
+    def _on_branch_rename_requested(
+        self, old_name: str, new_name: str
+    ) -> None:
+        """Переименовывает локальную ветку (FR-BRANCH-12).
+
+        Подтверждение не требуется (ТЗ 24.1, п. 5): окно переименования уже
+        показало старое и новое имена до выполнения. Работает и для текущей, и
+        для не текущей ветки; HEAD и upstream сохраняет Git.
+        """
+        data = self.workspace_page.workspace_data
+        if data is None or self._controller.repository is None:
+            return
+        branch = next(
+            (
+                candidate
+                for candidate in data.branches
+                if candidate.name == old_name and not candidate.is_remote
+            ),
+            None,
+        )
+        if branch is None:
+            self.statusBar().showMessage(
+                "Ветка не найдена: обновите список веток и повторите."
+            )
+            return
+        new_name = new_name.strip()
+        if not new_name or new_name == old_name:
+            self.statusBar().showMessage(
+                "Новое имя должно отличаться от текущего имени ветки."
+            )
+            return
+
+        self._reset_branch_operation()
+        self._branch_rename_new_name = new_name
+        if not self._controller.rename_branch(old_name, new_name):
+            self._reset_branch_operation()
+            self.statusBar().showMessage(
+                "Другая операция с индексом или смена HEAD уже выполняется…"
+            )
+
+    def _on_branch_delete_requested(self, name: str) -> None:
+        """Удаляет локальную ветку после подтверждения (FR-BRANCH-13).
+
+        Текущая ветка блокируется и в панели, и здесь. Удаление выполняет только
+        ``git branch --delete``: если Git считает ветку неслитой или занятой, он
+        отказывает, а приложение показывает причину и не предлагает ``-D``.
+        """
+        data = self.workspace_page.workspace_data
+        if data is None or self._controller.repository is None:
+            return
+        branch = next(
+            (
+                candidate
+                for candidate in data.branches
+                if candidate.name == name and not candidate.is_remote
+            ),
+            None,
+        )
+        if branch is None:
+            self.statusBar().showMessage(
+                "Ветка не найдена: обновите список веток и повторите."
+            )
+            return
+        if branch.is_current:
+            self._show_notice(
+                "Удаление ветки невозможно",
+                f"Ветка «{name}» текущая. Переключитесь на другую ветку и "
+                "повторите; текущую ветку удалить нельзя.",
+            )
+            return
+        if not self._confirm_delete_local_branch(branch):
+            self.statusBar().showMessage("Удаление ветки отменено.")
+            return
+
+        self._reset_branch_operation()
+        if not self._controller.delete_branch(name):
+            self._reset_branch_operation()
+            self.statusBar().showMessage(
+                "Другая операция с индексом или смена HEAD уже выполняется…"
+            )
+
+    def _on_branch_delete_remote_requested(
+        self, remote_name: str, branch_name: str
+    ) -> None:
+        """Удаляет ветку на remote после подтверждения (FR-BRANCH-14).
+
+        Подтверждение показывает точный объект ``remote/branch`` и предупреждает,
+        если удаляемую ветку отслеживают локальные ветки. Их upstream не
+        снимается автоматически, а одноимённая локальная ветка не удаляется.
+        Сетевая операция выполняется существующим ``RemoteService``.
+        """
+        data = self.workspace_page.workspace_data
+        if data is None or self._controller.repository is None:
+            return
+        if not any(remote.name == remote_name for remote in data.remotes):
+            self._show_notice(
+                "Удаление удалённой ветки невозможно",
+                f"Remote «{remote_name}» не настроен в этом репозитории. "
+                "Обновите список remote и повторите.",
+            )
+            return
+        tracked_by = self._local_branches_tracking(
+            data.branches, remote_name, branch_name
+        )
+        if not self._confirm_delete_remote_branch(
+            remote_name, branch_name, tracked_by
+        ):
+            self.statusBar().showMessage("Удаление удалённой ветки отменено.")
+            return
+
+        if not self._controller.delete_remote_branch(remote_name, branch_name):
+            self._announce_remote_busy()
+
+    @staticmethod
+    def _local_branches_tracking(
+        branches: Sequence[Branch], remote_name: str, branch_name: str
+    ) -> tuple[str, ...]:
+        """Локальные ветки, чей upstream указывает на удаляемую remote-ветку.
+
+        Учитывается короткое имя ``<remote>/<branch>`` в том же формате, что
+        ``Branch.upstream`` (решение 18). Используется только для предупреждения;
+        upstream этих веток приложением не снимается.
+        """
+        upstream = f"{remote_name}/{branch_name}"
+        return tuple(
+            branch.name
+            for branch in branches
+            if not branch.is_remote and branch.upstream == upstream
+        )
+
+    def _confirm_delete_local_branch(self, branch: Branch) -> bool:
+        """Подтверждает удаление локальной ветки с её точным именем."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Удаление локальной ветки")
+        box.setText(f"Удалить локальную ветку «{branch.name}»?")
+        box.setInformativeText(
+            f"git branch --delete {branch.name}\n\n"
+            "Git удалит ветку только в том случае, если она уже слита. "
+            "Принудительное удаление (-D) не выполняется. Действие необратимо: "
+            "если ветка содержит неслитые коммиты, Git откажет и ничего не "
+            "изменит."
+        )
+        box.setStandardButtons(
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        return box.exec() == QMessageBox.StandardButton.Yes
+
+    def _confirm_delete_remote_branch(
+        self,
+        remote_name: str,
+        branch_name: str,
+        tracked_by: Sequence[str],
+    ) -> bool:
+        """Подтверждает удаление ветки на remote и предупреждает про upstream."""
+        target = f"{remote_name}/{branch_name}"
+        lines = [
+            f"Удалить ветку «{target}» на удалённом репозитории?",
+            "",
+            f"git push --delete {remote_name} {branch_name}",
+            "",
+            "Это сетевая и необратимая операция: ветка будет удалена на сервере. "
+            "Одноимённая локальная ветка и её коммиты не удаляются.",
+        ]
+        if tracked_by:
+            lines += [
+                "",
+                "Внимание: эту удалённую ветку отслеживают локальные ветки: "
+                f"{', '.join(tracked_by)}. Их upstream не будет снят "
+                "автоматически, и он станет недоступным (upstream «gone»).",
+            ]
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Удаление ветки на remote")
+        box.setText(f"Удалить ветку «{target}» на remote «{remote_name}»?")
+        box.setInformativeText("\n".join(lines))
+        box.setStandardButtons(
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        return box.exec() == QMessageBox.StandardButton.Yes
+
     def _confirm_branch_head_change(
         self, operation: str, name: str, commit: Commit | None
     ) -> bool:
@@ -1824,9 +2027,9 @@ class MainWindow(QMainWindow):
         # Операции с индексом делят с ветками ключ в контроллере, но и в UI они
         # недоступны, пока Git меняет HEAD/рабочую директорию.
         self.workspace_page.changes_panel.set_busy(True)
-        if operation in ("create", "switch", "track"):
-            # Смена HEAD делает открытый diff устаревшим; изменение upstream
-            # файлов и индекса не касается.
+        if operation in ("create", "switch", "track", "rename"):
+            # Смена HEAD (в том числе имени текущей ветки) делает открытый diff
+            # устаревшим; изменение upstream файлов и индекса не касается.
             self._hide_diff_overlay()
             self._pending_worktree_diff_refresh = None
             self._changes_operation = None
@@ -1856,6 +2059,13 @@ class MainWindow(QMainWindow):
             self._pending_workspace_status = (
                 f"Upstream снят с ветки «{name}»."
             )
+        elif operation == "rename":
+            new_name = self._branch_rename_new_name or "новое имя"
+            self._pending_workspace_status = (
+                f"Ветка «{name}» переименована в «{new_name}»."
+            )
+        elif operation == "delete":
+            self._pending_workspace_status = f"Ветка «{name}» удалена."
         self._reset_branch_operation()
 
     def _on_branch_operation_failed(
@@ -1864,6 +2074,7 @@ class MainWindow(QMainWindow):
         start_point = self._branch_start_point
         upstream = self._branch_upstream
         tracking_remote = self._branch_tracking_remote
+        new_name = self._branch_rename_new_name
         self._reset_branch_operation()
         self._pending_workspace_status = None
         self.workspace_page.set_busy(False)
@@ -1880,6 +2091,7 @@ class MainWindow(QMainWindow):
                 start_point=start_point,
                 upstream=upstream,
                 remote_branch=tracking_remote,
+                new_name=new_name,
             ),
         )
 
@@ -1887,6 +2099,7 @@ class MainWindow(QMainWindow):
         self._branch_start_point = None
         self._branch_upstream = None
         self._branch_tracking_remote = None
+        self._branch_rename_new_name = None
 
     # --- сетевые операции: Fetch, Pull, Push ---
 
@@ -2043,21 +2256,37 @@ class MainWindow(QMainWindow):
         self._pending_remote_result = None
         self.workspace_page.set_busy(False)
         self.workspace_page.changes_panel.set_busy(False)
-        title = remote_error_title(context.operation)
+        partial_success = isinstance(failure.exception, RemoteBranchCleanupError)
+        if partial_success:
+            title = "Ветка удалена на сервере, локальная ссылка не очищена"
+        else:
+            title = remote_error_title(context.operation)
         branch = self._current_branch()
+        branch_name = (
+            context.branch
+            if context.operation == "delete-branch"
+            else (branch.name if branch is not None else None)
+        )
+        upstream = (
+            None
+            if context.operation == "delete-branch"
+            else (branch.upstream if branch is not None else None)
+        )
         message = remote_user_message(
             failure.exception,
             operation=context.operation,
             remote_name=context.remote,
             remote_url=self._remote_url(
-                context.remote, push=context.operation == "push"
+                context.remote, push=context.operation in ("push", "delete-branch")
             ),
-            branch_name=branch.name if branch is not None else None,
-            upstream=branch.upstream if branch is not None else None,
+            branch_name=branch_name,
+            upstream=upstream,
         )
-        self.statusBar().showMessage(f"{title}.")
+        self.statusBar().showMessage(
+            "Операция выполнена частично." if partial_success else f"{title}."
+        )
         self.workspace_page.top_bar.show_remote_result(
-            f"{title}.", details=message, error=True
+            f"{title}.", details=message, error=not partial_success
         )
         self._show_error(title, failure.exception, message=message)
 

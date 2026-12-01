@@ -24,11 +24,13 @@ from git_visualizer.application.errors import (
     InvalidRemoteNameError,
     InvalidRemoteUrlError,
     NoCurrentBranchError,
+    RemoteBranchCleanupError,
     UnknownRemoteError,
     UpstreamNotConfiguredError,
 )
 from git_visualizer.application.ports import GitRepositoryFactory, GitRepositoryPort
 from git_visualizer.domain.models import Remote, Repository
+from git_visualizer.infrastructure.git.git_errors import GitError
 
 # Управляющие символы недопустимы в имени remote и в URL: Git либо отвергнет их,
 # либо получит аргумент, который невозможно безопасно передать процессу.
@@ -46,7 +48,7 @@ DEFAULT_REMOTE_TIMEOUT_SECONDS = 120.0
 class RemoteOperationContext:
     """Что за операция запущена — для индикации выполнения и текста ошибки."""
 
-    operation: str  # "fetch" | "pull" | "push"
+    operation: str  # "fetch" | "pull" | "push" | "delete-branch"
     remote: str | None = None
     branch: str | None = None
 
@@ -55,9 +57,11 @@ class RemoteOperationContext:
 class RemoteOperationResult:
     """Результат успешной сетевой операции.
 
-    ``operation`` — ``"fetch"``/``"pull"``/``"push"``; ``remote`` — выбранный remote
-    (None, если операция шла по настроенному upstream); ``branch`` — текущая ветка;
-    ``upstream`` — её upstream после операции; ``output`` — вывод Git для показа.
+    ``operation`` — ``"fetch"``/``"pull"``/``"push"``/``"delete-branch"``;
+    ``remote`` — выбранный remote (None, если операция шла по настроенному
+    upstream); ``branch`` — текущая ветка или удалённая ветка для
+    ``delete-branch``; ``upstream`` — её upstream после операции; ``output`` —
+    вывод Git для показа.
     """
 
     operation: str
@@ -337,6 +341,56 @@ class RemoteService:
             remote=name,
             branch=branch,
             upstream=upstream,
+            output=output,
+        )
+
+    def delete_remote_branch(
+        self, repository: Repository, remote_name: str, branch_name: str
+    ) -> RemoteOperationResult:
+        """Удаляет ветку на выбранном remote (FR-BRANCH-14).
+
+        Сетевая операция выполняется единственной командой
+        ``git push --delete <remote> <branch>`` с сетевым timeout (120 с). После
+        успешного ответа сервера Git обычно уже удалил локальный remote-tracking
+        ref; если он всё же остался, удаляется только он
+        (``git update-ref -d refs/remotes/<remote>/<branch>``). ``git branch
+        --delete --remotes`` не используется, одноимённая локальная ветка и
+        upstream других веток не затрагиваются.
+
+        При отказе сервера или сети исключение пробрасывается без изменений:
+        локальные refs и upstream не очищаются, повторная команда не выполняется.
+
+        :raises InvalidRemoteNameError: имя remote пустое или недопустимо.
+        :raises UnknownRemoteError: remote не настроен в репозитории.
+        :raises ValueError: пустое имя ветки.
+        :raises GitError: Git отказал (ветка не найдена, нет прав, сеть,
+            авторизация, отказ сервера).
+        :raises RemoteBranchCleanupError: серверная ветка удалена, но локальный
+            tracking ref удалить не удалось (частичный успех).
+        """
+        name = self.validate_remote_name(remote_name)
+        branch = branch_name.strip()
+        if not branch:
+            raise ValueError("Branch name must not be empty")
+
+        git = self._git_repository_factory(repository.path)
+        self._ensure_configured(git, name)
+        output = git.push_delete_branch(name, branch, timeout=self._timeout)
+
+        try:
+            if git.has_remote_tracking_ref(name, branch):
+                git.delete_remote_tracking_ref(name, branch)
+        except GitError as error:
+            # Серверная ветка уже удалена: повторная сетевая операция запрещена,
+            # Presentation покажет частичный успех и перечитает refs.
+            raise RemoteBranchCleanupError(
+                remote_name=name, branch_name=branch
+            ) from error
+
+        return RemoteOperationResult(
+            operation="delete-branch",
+            remote=name,
+            branch=branch,
             output=output,
         )
 

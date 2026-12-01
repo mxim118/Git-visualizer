@@ -234,15 +234,17 @@ def test_disabled_create_button_does_not_open_dialog(qt_app) -> None:
         panel.close()
 
 
-def test_delete_and_rename_are_disabled_placeholders(qt_app) -> None:
+def test_delete_and_rename_buttons_are_disabled_without_selection(qt_app) -> None:
     panel = make_panel()
     try:
         assert not panel.delete_button.isEnabled()
         assert not panel.rename_button.isEnabled()
         assert panel.delete_button.text() == "Удалить"
         assert panel.rename_button.text() == "Переименовать"
-        assert "не реализована" in panel.delete_button.toolTip()
-        assert "не реализована" in panel.rename_button.toolTip()
+        assert "Выберите локальную или remote-tracking" in (
+            panel.delete_button.toolTip()
+        )
+        assert "Выберите локальную ветку" in panel.rename_button.toolTip()
     finally:
         panel.close()
 
@@ -255,12 +257,16 @@ def test_busy_panel_blocks_actions_but_keeps_the_list(qt_app) -> None:
 
         assert not panel.create_button.isEnabled()
         assert not panel.switch_button.isEnabled()
+        assert not panel.rename_button.isEnabled()
+        assert not panel.delete_button.isEnabled()
         assert panel.tree.topLevelItem(0).childCount() == 2
 
         panel.set_busy(False)
 
         assert panel.switch_button.isEnabled()
         assert panel.create_button.isEnabled()
+        assert panel.rename_button.isEnabled()
+        assert panel.delete_button.isEnabled()
     finally:
         panel.close()
 
@@ -278,6 +284,192 @@ def test_clear_resets_list_and_actions(qt_app) -> None:
         assert not panel.upstream_button.isEnabled()
         assert not panel.delete_button.isEnabled()
         assert not panel.rename_button.isEnabled()
+    finally:
+        panel.close()
+
+
+# --- переименование и удаление веток (FR-BRANCH-12–14) ---
+
+
+def test_rename_is_available_for_current_and_non_current_local_branch(qt_app) -> None:
+    panel = make_panel()
+    try:
+        assert panel.select_branch("main")
+        assert panel.rename_button.isEnabled()
+        assert "main" in panel.rename_button.toolTip()
+
+        assert panel.select_branch("dev")
+        assert panel.rename_button.isEnabled()
+        assert "dev" in panel.rename_button.toolTip()
+
+        assert panel.select_branch("origin/main", remote=True)
+        assert not panel.rename_button.isEnabled()
+        assert "только локальные" in panel.rename_button.toolTip()
+    finally:
+        panel.close()
+
+
+def test_delete_is_disabled_for_current_branch_with_reason(qt_app) -> None:
+    panel = make_panel()
+    try:
+        assert panel.select_branch("main")
+        assert not panel.delete_button.isEnabled()
+        assert "Текущую ветку удалить нельзя" in panel.delete_button.toolTip()
+
+        assert panel.select_branch("dev")
+        assert panel.delete_button.isEnabled()
+        assert "слита" in panel.delete_button.toolTip()
+        assert "-D" in panel.delete_button.toolTip()
+    finally:
+        panel.close()
+
+
+def test_delete_remote_branch_is_available_only_for_configured_remote(qt_app) -> None:
+    panel = make_panel()
+    try:
+        assert panel.select_branch("origin/main", remote=True)
+        assert panel.delete_button.isEnabled()
+        assert "origin" in panel.delete_button.toolTip()
+        assert "main" in panel.delete_button.toolTip()
+    finally:
+        panel.close()
+
+    without_remote = BranchesPanel()
+    without_remote.set_branches(
+        (
+            Branch(
+                name="origin/main",
+                is_remote=True,
+                is_current=False,
+                commit_hash=HASH,
+            ),
+        ),
+        (),
+    )
+    try:
+        assert without_remote.select_branch("origin/main", remote=True)
+        assert not without_remote.delete_button.isEnabled()
+        assert "Remote этой ветки не настроен" in (
+            without_remote.delete_button.toolTip()
+        )
+    finally:
+        without_remote.close()
+
+
+def test_remote_branch_target_uses_longest_remote_prefix(qt_app) -> None:
+    panel = BranchesPanel()
+    branch = Branch(
+        name="a/b/feature/x",
+        is_remote=True,
+        is_current=False,
+        commit_hash=HASH,
+    )
+    panel.set_branches(
+        (branch,),
+        (
+            Remote(name="a", fetch_url="https://example.com/a.git"),
+            Remote(name="a/b", fetch_url="https://example.com/ab.git"),
+        ),
+    )
+    try:
+        assert panel.remote_branch_target(branch) == ("a/b", "feature/x")
+    finally:
+        panel.close()
+
+
+def install_rename_dialog(
+    panel: BranchesPanel,
+    *,
+    new_name: str = "feature/renamed",
+    result: QDialog.DialogCode = QDialog.DialogCode.Accepted,
+) -> list[Branch]:
+    opened: list[Branch] = []
+
+    class FakeDialog:
+        branch_name = new_name
+
+        def exec(self) -> QDialog.DialogCode:
+            return result
+
+    def make_dialog(branch: Branch) -> FakeDialog:
+        opened.append(branch)
+        return FakeDialog()
+
+    panel._create_rename_dialog = make_dialog  # type: ignore[method-assign]
+    return opened
+
+
+def test_rename_button_opens_dialog_and_emits_old_and_new_names(qt_app) -> None:
+    panel = make_panel()
+    requested: list[tuple[str, str]] = []
+    panel.rename_branch_requested.connect(
+        lambda old, new: requested.append((old, new))
+    )
+    opened = install_rename_dialog(panel)
+    try:
+        assert panel.select_branch("dev")
+        panel.rename_button.click()
+
+        assert [branch.name for branch in opened] == ["dev"]
+        assert requested == [("dev", "feature/renamed")]
+    finally:
+        panel.close()
+
+
+def test_cancelled_rename_dialog_emits_nothing(qt_app) -> None:
+    panel = make_panel()
+    requested: list[tuple[str, str]] = []
+    panel.rename_branch_requested.connect(
+        lambda old, new: requested.append((old, new))
+    )
+    install_rename_dialog(panel, result=QDialog.DialogCode.Rejected)
+    try:
+        assert panel.select_branch("dev")
+        panel.rename_button.click()
+
+        assert requested == []
+    finally:
+        panel.close()
+
+
+def test_delete_button_emits_local_branch_name(qt_app) -> None:
+    panel = make_panel()
+    requested: list[str] = []
+    panel.delete_branch_requested.connect(requested.append)
+    try:
+        assert panel.select_branch("dev")
+        panel.delete_button.click()
+
+        assert requested == ["dev"]
+    finally:
+        panel.close()
+
+
+def test_delete_button_emits_remote_and_short_branch_name(qt_app) -> None:
+    panel = make_panel()
+    requested: list[tuple[str, str]] = []
+    panel.delete_remote_branch_requested.connect(
+        lambda remote, branch: requested.append((remote, branch))
+    )
+    try:
+        assert panel.select_branch("origin/main", remote=True)
+        panel.delete_button.click()
+
+        assert requested == [("origin", "main")]
+    finally:
+        panel.close()
+
+
+def test_current_branch_delete_click_emits_nothing(qt_app) -> None:
+    panel = make_panel()
+    requested: list[str] = []
+    panel.delete_branch_requested.connect(requested.append)
+    try:
+        assert panel.select_branch("main")
+        assert not panel.delete_button.isEnabled()
+        panel.delete_button.click()
+
+        assert requested == []
     finally:
         panel.close()
 

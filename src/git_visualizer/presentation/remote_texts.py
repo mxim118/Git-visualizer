@@ -13,6 +13,7 @@ from git_visualizer.application.errors import (
     InvalidRemoteNameError,
     InvalidRemoteUrlError,
     NoCurrentBranchError,
+    RemoteBranchCleanupError,
     RemoteOperationValidationError,
     UnknownRemoteError,
     UpstreamNotConfiguredError,
@@ -35,12 +36,14 @@ _OPERATION_TITLES = {
     "fetch": "Fetch",
     "pull": "Pull",
     "push": "Push",
+    "delete-branch": "Удаление удалённой ветки",
 }
 
 _ERROR_TITLES = {
     "fetch": "Не удалось выполнить Fetch",
     "pull": "Не удалось выполнить Pull",
     "push": "Не удалось выполнить Push",
+    "delete-branch": "Не удалось удалить удалённую ветку",
 }
 
 _CONFIG_PROGRESS = {
@@ -113,6 +116,23 @@ _VALIDATION_TEXT = (
     "Операция не запущена: проверьте имя remote и состояние репозитория, затем "
     "повторите. Технические подробности доступны в разделе «Подробнее»."
 )
+_REMOTE_BRANCH_NOT_FOUND_TEXT = (
+    "Удалённая ветка «{branch}» не найдена на remote {remote}. Возможно, её уже "
+    "удалили; выполните Fetch и обновите список веток. Локальные ветки и их "
+    "upstream не изменялись."
+)
+_REMOTE_DELETE_REJECTED_TEXT = (
+    "Сервер отклонил удаление удалённой ветки «{branch}» на remote {remote} "
+    "(например, защищённая ветка или правило сервера). Локальные ветки, их "
+    "upstream и remote-tracking refs не изменялись; force push и обход защиты "
+    "не выполняются."
+)
+_REMOTE_CLEANUP_TEXT = (
+    "Ветка «{remote}/{branch}» удалена на сервере, но очистить локальную "
+    "remote-tracking ссылку не удалось. Обновите список веток (Fetch/Refresh); "
+    "повторное удаление на сервере не выполняется, чтобы не повторять "
+    "разрушительную сетевую операцию."
+)
 
 
 def remote_progress_text(context: RemoteOperationContext) -> str:
@@ -123,6 +143,10 @@ def remote_progress_text(context: RemoteOperationContext) -> str:
     if context.operation == "pull":
         branch = f" ветки «{context.branch}»" if context.branch else ""
         return f"Pull{branch} (--ff-only): выполняется…"
+    if context.operation == "delete-branch":
+        branch = f"«{context.branch}»" if context.branch else "ветки"
+        remote = f" на remote «{context.remote}»" if context.remote else ""
+        return f"Удаление удалённой ветки {branch}{remote}…"
     branch = f" «{context.branch}»" if context.branch else ""
     remote = f" в «{context.remote}»" if context.remote else ""
     return f"Push{branch}{remote}: отправка…"
@@ -133,6 +157,14 @@ def remote_result_text(result: RemoteOperationResult) -> str:
     output = result.output.lower()
     if result.operation == "fetch":
         return f"Fetch «{result.remote}»: выполнено."
+
+    if result.operation == "delete-branch":
+        target = (
+            f"{result.remote}/{result.branch}"
+            if result.remote and result.branch
+            else result.branch or "ветка"
+        )
+        return f"Ветка «{target}» удалена на remote."
 
     if result.operation == "pull":
         base = f"Pull «{result.branch}»"
@@ -297,6 +329,10 @@ def remote_user_message(
         )
     if isinstance(error, RemoteOperationValidationError):
         return _VALIDATION_TEXT
+    if isinstance(error, RemoteBranchCleanupError):
+        return _REMOTE_CLEANUP_TEXT.format(
+            remote=error.remote_name, branch=error.branch_name
+        )
 
     if isinstance(error, GitTimeoutError):
         return (
@@ -311,6 +347,14 @@ def remote_user_message(
     if isinstance(error, GitCommandError):
         if error.kind is GitErrorKind.REMOTE_NOT_FOUND:
             return _REMOTE_NOT_FOUND_TEXT.format(remote=remote_label)
+        if error.kind is GitErrorKind.REMOTE_BRANCH_NOT_FOUND:
+            return _REMOTE_BRANCH_NOT_FOUND_TEXT.format(
+                branch=branch_name or "удалённая ветка", remote=remote_label
+            )
+        if error.kind is GitErrorKind.REMOTE_DELETE_REJECTED:
+            return _REMOTE_DELETE_REJECTED_TEXT.format(
+                branch=branch_name or "удалённая ветка", remote=remote_label
+            )
         if error.kind is GitErrorKind.AUTHENTICATION_FAILED:
             return _AUTH_TEXT.format(remote=remote_label)
         if error.kind is GitErrorKind.PERMISSION_DENIED:

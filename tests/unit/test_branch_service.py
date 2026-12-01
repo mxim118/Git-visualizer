@@ -6,6 +6,7 @@ import pytest
 
 from git_visualizer.application.errors import (
     BranchAlreadyExistsError,
+    BranchInUseError,
     BranchNotFoundError,
     RemoteTrackingBranchNotFoundError,
     UpstreamBranchNotFoundError,
@@ -49,6 +50,8 @@ class FakeGit:
         validation_error: Exception | None = None,
         create_error: Exception | None = None,
         switch_error: Exception | None = None,
+        rename_error: Exception | None = None,
+        delete_error: Exception | None = None,
         ahead_behind: dict[tuple[str, str], tuple[int, int]] | None = None,
         ahead_behind_error: Exception | None = None,
         set_upstream_error: Exception | None = None,
@@ -60,6 +63,8 @@ class FakeGit:
         self.validation_error = validation_error
         self.create_error = create_error
         self.switch_error = switch_error
+        self.rename_error = rename_error
+        self.delete_error = delete_error
         self.ahead_behind = ahead_behind or {}
         self.ahead_behind_error = ahead_behind_error
         self.set_upstream_error = set_upstream_error
@@ -68,6 +73,8 @@ class FakeGit:
         self.validated: list[str] = []
         self.created: list[tuple[str, str | None]] = []
         self.switched: list[str] = []
+        self.renamed: list[tuple[str, str]] = []
+        self.deleted: list[str] = []
         self.ahead_behind_calls: list[tuple[str, str]] = []
         self.upstreams_set: list[tuple[str, str]] = []
         self.upstreams_unset: list[str] = []
@@ -92,6 +99,16 @@ class FakeGit:
         self.switched.append(name)
         if self.switch_error is not None:
             raise self.switch_error
+
+    def rename_branch(self, old_name: str, new_name: str) -> None:
+        self.renamed.append((old_name, new_name))
+        if self.rename_error is not None:
+            raise self.rename_error
+
+    def delete_branch(self, branch_name: str) -> None:
+        self.deleted.append(branch_name)
+        if self.delete_error is not None:
+            raise self.delete_error
 
     def create_tracking_branch(
         self, local_name: str, remote_branch_ref: str
@@ -468,6 +485,180 @@ def test_create_and_switch_errors_are_propagated_unchanged(tmp_path: Path) -> No
 
     assert created.value is create_error
     assert switched.value is switch_error
+
+
+# --- rename_branch / delete_branch (FR-BRANCH-12–13) ---
+
+
+def test_rename_branch_validates_new_name_and_uses_port(tmp_path: Path) -> None:
+    fake = FakeGit(
+        (
+            local("main", H1, current=True),
+            local("old", H2, upstream="origin/old"),
+        )
+    )
+
+    service_for(fake).rename_branch(
+        make_repository(tmp_path), " old ", " feature/renamed "
+    )
+
+    assert fake.validated == ["feature/renamed"]
+    assert fake.renamed == [("old", "feature/renamed")]
+    # Переименование не переключает HEAD и не создаёт/удаляет другие ветки.
+    assert fake.switched == []
+    assert fake.created == []
+    assert fake.deleted == []
+
+
+def test_rename_branch_works_for_current_and_non_current_branch(
+    tmp_path: Path,
+) -> None:
+    fake = FakeGit(
+        (local("main", H1, current=True), local("dev", H2))
+    )
+    service = service_for(fake)
+
+    service.rename_branch(make_repository(tmp_path), "main", "main-renamed")
+    service.rename_branch(make_repository(tmp_path), "dev", "dev-renamed")
+
+    assert fake.renamed == [
+        ("main", "main-renamed"),
+        ("dev", "dev-renamed"),
+    ]
+
+
+def test_rename_branch_rejects_missing_branch_before_git(tmp_path: Path) -> None:
+    fake = FakeGit((local("main", H1),))
+
+    with pytest.raises(BranchNotFoundError) as info:
+        service_for(fake).rename_branch(
+            make_repository(tmp_path), "gone", "new"
+        )
+
+    assert info.value.branch_name == "gone"
+    assert fake.renamed == []
+    assert fake.validated == []
+
+
+def test_rename_branch_rejects_occupied_name_before_git(tmp_path: Path) -> None:
+    fake = FakeGit((local("main", H1), local("taken", H2)))
+
+    with pytest.raises(BranchAlreadyExistsError) as info:
+        service_for(fake).rename_branch(
+            make_repository(tmp_path), "main", "taken"
+        )
+
+    assert info.value.branch_name == "taken"
+    assert fake.renamed == []
+    # Имя уже известно как занятое: Git не запускается.
+    assert fake.validated == []
+
+
+@pytest.mark.parametrize("new_name", ["", "   ", "-bad", "@{-1}"])
+def test_rename_branch_rejects_invalid_name_before_git(
+    tmp_path: Path, new_name: str
+) -> None:
+    fake = FakeGit((local("main", H1),))
+
+    with pytest.raises(ValueError):
+        service_for(fake).rename_branch(
+            make_repository(tmp_path), "main", new_name
+        )
+
+    assert fake.renamed == []
+
+
+def test_rename_branch_rejects_same_name(tmp_path: Path) -> None:
+    fake = FakeGit((local("main", H1),))
+
+    with pytest.raises(ValueError):
+        service_for(fake).rename_branch(
+            make_repository(tmp_path), "main", "main"
+        )
+
+    assert fake.renamed == []
+
+
+def test_rename_branch_stops_when_git_rejects_name(tmp_path: Path) -> None:
+    error = GitCommandError(
+        128, stderr="fatal: 'bad name' is not a valid branch name\n"
+    )
+    fake = FakeGit((local("main", H1),), validation_error=error)
+
+    with pytest.raises(GitCommandError) as info:
+        service_for(fake).rename_branch(
+            make_repository(tmp_path), "main", "bad name"
+        )
+
+    assert info.value is error
+    assert fake.renamed == []
+
+
+def test_rename_branch_git_error_is_propagated_unchanged(tmp_path: Path) -> None:
+    error = GitCommandError(
+        128, stderr="fatal: a branch named 'taken' already exists\n"
+    )
+    # Ветки с новым именем ещё нет в снимке: имя заняли снаружи между проверкой
+    # и командой. Ошибка Git должна проброситься без изменений.
+    fake = FakeGit((local("main", H1),), rename_error=error)
+
+    with pytest.raises(GitCommandError) as info:
+        service_for(fake).rename_branch(
+            make_repository(tmp_path), "main", "taken"
+        )
+
+    assert info.value is error
+
+
+def test_delete_branch_uses_safe_delete_for_non_current_branch(
+    tmp_path: Path,
+) -> None:
+    fake = FakeGit(
+        (local("main", H1, current=True), local("feature", H2))
+    )
+
+    service_for(fake).delete_branch(make_repository(tmp_path), " feature ")
+
+    assert fake.deleted == ["feature"]
+    # Принудительное удаление и fallback не вызываются.
+    assert fake.renamed == []
+    assert fake.switched == []
+
+
+def test_delete_branch_blocks_current_branch_without_git(tmp_path: Path) -> None:
+    fake = FakeGit((local("main", H1, current=True),))
+
+    with pytest.raises(BranchInUseError) as info:
+        service_for(fake).delete_branch(make_repository(tmp_path), "main")
+
+    assert info.value.branch_name == "main"
+    assert fake.deleted == []
+
+
+def test_delete_branch_rejects_missing_branch_without_git(tmp_path: Path) -> None:
+    fake = FakeGit((local("main", H1, current=True),))
+
+    with pytest.raises(BranchNotFoundError) as info:
+        service_for(fake).delete_branch(make_repository(tmp_path), "gone")
+
+    assert info.value.branch_name == "gone"
+    assert fake.deleted == []
+
+
+def test_delete_branch_git_refusal_is_propagated_unchanged(tmp_path: Path) -> None:
+    error = GitCommandError(
+        1, stderr="error: the branch 'feature' is not fully merged\n"
+    )
+    fake = FakeGit(
+        (local("main", H1, current=True), local("feature", H2)),
+        delete_error=error,
+    )
+
+    with pytest.raises(GitCommandError) as info:
+        service_for(fake).delete_branch(make_repository(tmp_path), "feature")
+
+    assert info.value is error
+    assert fake.deleted == ["feature"]
 
 
 # --- create_tracking_branch (FR-BRANCH-08) ---

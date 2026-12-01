@@ -4,6 +4,7 @@ from git_visualizer.application.errors import (
     InvalidRemoteNameError,
     InvalidRemoteUrlError,
     NoCurrentBranchError,
+    RemoteBranchCleanupError,
     UnknownRemoteError,
     UpstreamNotConfiguredError,
 )
@@ -274,6 +275,89 @@ def test_error_titles_are_russian() -> None:
     assert remote_error_title("fetch") == "Не удалось выполнить Fetch"
     assert remote_error_title("pull") == "Не удалось выполнить Pull"
     assert remote_error_title("push") == "Не удалось выполнить Push"
+
+
+# --- удаление ветки на remote (FR-BRANCH-14) ---
+
+
+def test_remote_delete_progress_and_result_name_remote_and_branch() -> None:
+    context = RemoteOperationContext(
+        operation="delete-branch", remote="origin", branch="feature/x"
+    )
+
+    progress = remote_progress_text(context)
+    result = remote_result_text(
+        RemoteOperationResult(
+            operation="delete-branch", remote="origin", branch="feature/x"
+        )
+    )
+
+    assert "Удаление удалённой ветки" in progress
+    assert "origin" in progress and "feature/x" in progress
+    assert result == "Ветка «origin/feature/x» удалена на remote."
+    assert remote_error_title("delete-branch") == (
+        "Не удалось удалить удалённую ветку"
+    )
+
+
+def test_remote_delete_missing_branch_message_names_target() -> None:
+    error = GitCommandError(
+        1,
+        command=("git", "push", "--delete", "origin", "feature"),
+        stderr=(
+            "error: unable to delete 'feature': remote ref does not exist\n"
+            "error: failed to push some refs to 'origin'\n"
+        ),
+    )
+
+    message = remote_user_message(
+        error,
+        operation="delete-branch",
+        remote_name="origin",
+        branch_name="feature",
+    )
+
+    assert "Удалённая ветка «feature» не найдена" in message
+    assert "origin" in message
+    assert "upstream не изменялись" in message
+
+
+def test_remote_delete_rejected_by_server_message_keeps_local_refs() -> None:
+    error = GitCommandError(
+        1,
+        command=("git", "push", "--delete", "origin", "feature"),
+        stderr=(
+            "remote: deletion is prohibited\n"
+            "To origin\n"
+            " ! [remote rejected] feature (pre-receive hook declined)\n"
+            "error: failed to push some refs to 'origin'\n"
+        ),
+    )
+
+    message = remote_user_message(
+        error,
+        operation="delete-branch",
+        remote_name="origin",
+        branch_name="feature",
+    )
+
+    assert "Сервер отклонил удаление" in message
+    assert "feature" in message and "origin" in message
+    assert "не изменялись" in message
+    assert "force push" in message
+
+
+def test_remote_branch_cleanup_error_is_reported_as_partial_success() -> None:
+    message = remote_user_message(
+        RemoteBranchCleanupError(remote_name="origin", branch_name="feature"),
+        operation="delete-branch",
+        remote_name="origin",
+        branch_name="feature",
+    )
+
+    assert "удалена на сервере" in message
+    assert "очистить локальную" in message
+    assert "повторное удаление" in message
 
 
 # --- настройка remote ---

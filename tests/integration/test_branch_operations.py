@@ -10,6 +10,10 @@ import pytest
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QFileDialog
 
+from git_visualizer.application.errors import (
+    BranchAlreadyExistsError,
+    BranchInUseError,
+)
 from git_visualizer.application.services.branch_service import BranchService
 from git_visualizer.application.services.changes_service import ChangesService
 from git_visualizer.application.services.commit_service import CommitService
@@ -193,6 +197,173 @@ def test_invalid_branch_name_is_rejected_and_nothing_changes(
         assert info.value.kind is GitErrorKind.INVALID_BRANCH_NAME
     assert snapshot(git, path) == before
     assert git(path, "status", "--porcelain") == ""
+
+
+# --- переименование локальной ветки (FR-BRANCH-12) ---
+
+
+def upstream_of(git: Git, repo: Path, branch: str) -> str:
+    return git(
+        repo,
+        "for-each-ref",
+        "--format=%(upstream:short)",
+        f"refs/heads/{branch}",
+    ).strip()
+
+
+def test_rename_current_branch_keeps_head_and_upstream(
+    make_repo: MakeRepo, git: Git
+) -> None:
+    path = make_repo("rename-current", commits=2)
+    configure_author(git, path)
+    git(path, "branch", "dev", "HEAD~1")
+    # Upstream — другая локальная ветка: Git запрещает ветке отслеживать саму себя.
+    git(path, "branch", "--set-upstream-to=dev", "main")
+    head_before = rev(git, path, "HEAD")
+
+    branch_service().rename_branch(open_repository(path), "main", "renamed")
+
+    assert git(path, "branch", "--show-current").strip() == "renamed"
+    assert rev(git, path, "HEAD") == head_before
+    refs = git(path, "for-each-ref", "--format=%(refname)").splitlines()
+    assert "refs/heads/main" not in refs
+    assert rev(git, path, "refs/heads/renamed") == head_before
+    assert upstream_of(git, path, "renamed") == "dev"
+    assert git(path, "config", "branch.renamed.remote").strip() == "."
+    assert git(path, "status", "--porcelain") == ""
+
+
+def test_rename_non_current_branch_keeps_head_and_upstream(
+    make_repo: MakeRepo, git: Git
+) -> None:
+    path = make_repo("rename-non-current", commits=2)
+    configure_author(git, path)
+    git(path, "branch", "feature", "HEAD~1")
+    git(path, "branch", "--set-upstream-to=main", "feature")
+    head_before = rev(git, path, "HEAD")
+    feature_before = rev(git, path, "feature")
+
+    branch_service().rename_branch(open_repository(path), "feature", "feature/renamed")
+
+    assert git(path, "branch", "--show-current").strip() == "main"
+    assert rev(git, path, "HEAD") == head_before
+    refs = git(path, "for-each-ref", "--format=%(refname)").splitlines()
+    assert "refs/heads/feature" not in refs
+    assert rev(git, path, "refs/heads/feature/renamed") == feature_before
+    assert upstream_of(git, path, "feature/renamed") == "main"
+    assert git(path, "status", "--porcelain") == ""
+
+
+def test_rename_branch_to_occupied_name_changes_nothing(
+    make_repo: MakeRepo, git: Git
+) -> None:
+    path = make_repo("rename-occupied", commits=1)
+    git(path, "branch", "dev")
+    git(path, "branch", "taken")
+    before = snapshot(git, path)
+    dev_before = rev(git, path, "dev")
+
+    with pytest.raises(BranchAlreadyExistsError) as info:
+        branch_service().rename_branch(open_repository(path), "dev", "taken")
+
+    assert info.value.branch_name == "taken"
+    assert snapshot(git, path) == before
+    assert rev(git, path, "dev") == dev_before
+
+
+@pytest.mark.parametrize("new_name", ["bad name", "bad..name", "trailing."])
+def test_rename_branch_to_invalid_name_changes_nothing(
+    make_repo: MakeRepo, git: Git, new_name: str
+) -> None:
+    path = make_repo("rename-invalid", commits=1)
+    before = snapshot(git, path)
+
+    with pytest.raises(GitCommandError) as info:
+        branch_service().rename_branch(open_repository(path), "main", new_name)
+
+    assert info.value.kind is GitErrorKind.INVALID_BRANCH_NAME
+    assert snapshot(git, path) == before
+
+
+# --- безопасное удаление локальной ветки (FR-BRANCH-13) ---
+
+
+def test_delete_merged_branch_succeeds_and_keeps_other_refs(
+    make_repo: MakeRepo, git: Git
+) -> None:
+    path = make_repo("delete-merged", commits=2)
+    configure_author(git, path)
+    git(path, "switch", "-q", "-c", "feature")
+    (path / "feature.txt").write_text("feature\n", encoding="utf-8")
+    git(path, "add", "--", "feature.txt")
+    git(path, "commit", "-q", "-m", "feature")
+    git(path, "switch", "-q", "main")
+    git(path, "merge", "-q", "--no-ff", "-m", "merge feature", "feature")
+    head_before = rev(git, path, "HEAD")
+    main_before = rev(git, path, "main")
+
+    branch_service().delete_branch(open_repository(path), "feature")
+
+    assert "refs/heads/feature" not in git(
+        path, "for-each-ref", "--format=%(refname)"
+    )
+    assert git(path, "branch", "--show-current").strip() == "main"
+    assert rev(git, path, "HEAD") == head_before
+    assert rev(git, path, "refs/heads/main") == main_before
+    assert git(path, "status", "--porcelain") == ""
+
+
+def test_delete_unmerged_branch_is_refused_without_force(
+    make_repo: MakeRepo, git: Git
+) -> None:
+    path = make_repo("delete-unmerged", commits=1)
+    configure_author(git, path)
+    git(path, "switch", "-q", "-c", "feature")
+    (path / "feature.txt").write_text("feature\n", encoding="utf-8")
+    git(path, "add", "--", "feature.txt")
+    git(path, "commit", "-q", "-m", "feature")
+    feature_before = rev(git, path, "feature")
+    git(path, "switch", "-q", "main")
+    before = snapshot(git, path)
+
+    with pytest.raises(GitCommandError) as info:
+        branch_service().delete_branch(open_repository(path), "feature")
+
+    assert info.value.kind is GitErrorKind.BRANCH_NOT_MERGED
+    assert snapshot(git, path) == before
+    assert rev(git, path, "refs/heads/feature") == feature_before
+    assert git(path, "status", "--porcelain") == ""
+
+
+def test_delete_current_branch_is_blocked_before_git(
+    make_repo: MakeRepo, git: Git
+) -> None:
+    path = make_repo("delete-current", commits=1)
+    before = snapshot(git, path)
+
+    with pytest.raises(BranchInUseError) as info:
+        branch_service().delete_branch(open_repository(path), "main")
+
+    assert info.value.branch_name == "main"
+    assert snapshot(git, path) == before
+
+
+def test_delete_branch_checked_out_in_another_worktree_is_refused(
+    make_repo: MakeRepo, git: Git
+) -> None:
+    path = make_repo("delete-worktree", commits=1)
+    git(path, "branch", "feature")
+    worktree = path.parent / "delete-worktree-wt"
+    git(path, "worktree", "add", "-q", str(worktree), "feature")
+    before = snapshot(git, path)
+    feature_before = rev(git, path, "feature")
+
+    with pytest.raises(GitCommandError) as info:
+        branch_service().delete_branch(open_repository(path), "feature")
+
+    assert info.value.kind is GitErrorKind.BRANCH_IN_USE
+    assert snapshot(git, path) == before
+    assert rev(git, path, "refs/heads/feature") == feature_before
 
 
 # --- безопасность рабочей директории ---

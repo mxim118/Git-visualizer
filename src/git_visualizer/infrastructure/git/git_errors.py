@@ -23,6 +23,8 @@ class GitErrorKind(Enum):
     MISSING_AUTHOR = "missing_author"  # не настроены user.name / user.email
     UNMERGED_FILES = "unmerged_files"  # коммит при неразрешённых конфликтах
     BRANCH_ALREADY_EXISTS = "branch_already_exists"  # имя ветки уже занято
+    BRANCH_NOT_MERGED = "branch_not_merged"  # git branch --delete: ветка не слита
+    BRANCH_IN_USE = "branch_in_use"  # ветка текущая или занята другим worktree
     INVALID_BRANCH_NAME = "invalid_branch_name"  # git check-ref-format отклонил имя
     REF_NOT_FOUND = "ref_not_found"  # ветка или коммит не найдены
     DIRTY_WORKTREE = "dirty_worktree"  # переключение перезаписало бы изменения
@@ -35,6 +37,8 @@ class GitErrorKind(Enum):
     CONFIG_WRITE_FAILED = "config_write_failed"  # не удалось записать git config
     REMOTE_NOT_CONFIGURED = "remote_not_configured"  # remote не настроен в репозитории
     REMOTE_NOT_FOUND = "remote_not_found"  # remote недоступен / не является репозиторием
+    REMOTE_BRANCH_NOT_FOUND = "remote_branch_not_found"  # удалённая ветка не найдена
+    REMOTE_DELETE_REJECTED = "remote_delete_rejected"  # сервер отклонил удаление ветки
     AUTHENTICATION_FAILED = "authentication_failed"  # Git не смог авторизоваться
     PERMISSION_DENIED = "permission_denied"  # remote отклонил операцию: нет прав
     NON_FAST_FORWARD = "non_fast_forward"  # fast-forward невозможен, ветки разошлись
@@ -74,6 +78,12 @@ _STDERR_RULES: tuple[tuple[GitErrorKind, str], ...] = (
     (GitErrorKind.PERMISSION_DENIED, "protected branch"),
     (GitErrorKind.PERMISSION_DENIED, "not allowed to push"),
     (GitErrorKind.PERMISSION_DENIED, "remote rejected"),
+    # Удаление remote-ветки: Git сначала сообщает, что ref на сервере отсутствует,
+    # и только потом общий «failed to push some refs» (он ниже и не должен победить).
+    (
+        GitErrorKind.REMOTE_BRANCH_NOT_FOUND,
+        "remote ref does not exist",
+    ),
     (GitErrorKind.NON_FAST_FORWARD, "non-fast-forward"),
     (GitErrorKind.NON_FAST_FORWARD, "not possible to fast-forward"),
     (
@@ -104,6 +114,10 @@ _STDERR_RULES: tuple[tuple[GitErrorKind, str], ...] = (
     (GitErrorKind.MISSING_AUTHOR, "please tell me who you are"),
     (GitErrorKind.INVALID_BRANCH_NAME, "is not a valid branch name"),
     (GitErrorKind.BRANCH_ALREADY_EXISTS, "a branch named"),
+    # git branch --delete: неслитая ветка и ветка, занятая другим worktree.
+    (GitErrorKind.BRANCH_NOT_MERGED, "is not fully merged"),
+    (GitErrorKind.BRANCH_IN_USE, "cannot delete branch"),
+    (GitErrorKind.BRANCH_IN_USE, "checked out at"),
     # Команды управления remote (git remote add/rename/set-url/remove).
     (GitErrorKind.REMOTE_ALREADY_EXISTS, "error: remote "),
     (GitErrorKind.INVALID_REMOTE_NAME, "is not a valid remote name"),
@@ -139,13 +153,47 @@ _STDERR_RULES: tuple[tuple[GitErrorKind, str], ...] = (
 )
 
 
-def classify_command_error(stderr: str) -> GitErrorKind:
-    """Определяет вид ошибки по stderr; неопознанная ошибка — ``UNKNOWN``."""
+def classify_command_error(
+    stderr: str, *, command: Sequence[str] = ()
+) -> GitErrorKind:
+    """Определяет вид ошибки по stderr; неопознанная ошибка — ``UNKNOWN``.
+
+    ``command`` нужен только для случаев, когда одинаковый stderr означает разные
+    ситуации в зависимости от выполняемой команды. Сейчас это ``git push
+    --delete``: отказ сервера удалить ветку отличается от отказа обычного push
+    (оба печатают ``remote rejected``), а FR-BRANCH-14 требует отдельного
+    состояния ``REMOTE_DELETE_REJECTED``.
+    """
     lowered = stderr.lower()
+    if _is_remote_delete_push(command) and any(
+        fragment in lowered for fragment in _REMOTE_DELETE_REJECTION_FRAGMENTS
+    ):
+        return GitErrorKind.REMOTE_DELETE_REJECTED
     for kind, fragment in _STDERR_RULES:
         if fragment in lowered:
             return kind
     return GitErrorKind.UNKNOWN
+
+
+# Сообщения сервера, который отклонил удаление ref (pre-receive hook, защита
+# ветки, запрет удаления). Проверяются только для ``git push --delete``.
+_REMOTE_DELETE_REJECTION_FRAGMENTS: tuple[str, ...] = (
+    "remote rejected",
+    "pre-receive hook declined",
+    "deletion prohibited",
+    "prohibited",
+    "refusing to delete",
+    "not allowed to delete",
+    "cannot delete",
+)
+
+
+def _is_remote_delete_push(command: Sequence[str]) -> bool:
+    """Является ли команда ``git push --delete`` (или ``-d``)."""
+    arguments = list(command)
+    return "push" in arguments and any(
+        argument in ("--delete", "-d") for argument in arguments
+    )
 
 
 class GitError(Exception):
@@ -229,7 +277,7 @@ class GitCommandError(GitError):
         self.returncode = returncode
         self.stdout = stdout
         self.stderr = stderr
-        self.kind = classify_command_error(stderr)
+        self.kind = classify_command_error(stderr, command=command)
 
     def technical_details(self) -> str:
         return _append_streams(super().technical_details(), self.stdout, self.stderr)

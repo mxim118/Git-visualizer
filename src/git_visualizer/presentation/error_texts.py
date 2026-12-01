@@ -10,6 +10,7 @@ from __future__ import annotations
 from git_visualizer.application.errors import (
     BareRepositoryNotSupportedError,
     BranchAlreadyExistsError,
+    BranchInUseError,
     BranchNotFoundError,
     IdentityValueInvalidError,
     InitAlreadyRepositoryError,
@@ -256,12 +257,14 @@ def branch_user_message(
     start_point: str | None = None,
     upstream: str | None = None,
     remote_branch: str | None = None,
+    new_name: str | None = None,
 ) -> str:
     """Понятное сообщение для отказа при операции с веткой.
 
-    ``operation`` — ``"create"``, ``"switch"``, ``"track"``, ``"set-upstream"``
-    или ``"unset-upstream"``. ``remote_branch`` — remote-tracking ветка, из
-    которой создаётся tracking branch. Для грязной рабочей директории
+    ``operation`` — ``"create"``, ``"switch"``, ``"track"``, ``"set-upstream"``,
+    ``"unset-upstream"``, ``"rename"`` или ``"delete"``. ``remote_branch`` —
+    remote-tracking ветка, из которой создаётся tracking branch. ``new_name`` —
+    новое имя при переименовании. Для грязной рабочей директории
     (``DIRTY_WORKTREE``) в основной текст добавляется начало вывода Git: там Git
     перечисляет файлы, из-за которых переключение было бы небезопасным. Полные
     stdout/stderr и команда остаются в ``technical_details``.
@@ -279,6 +282,12 @@ def branch_user_message(
             local_name=branch_name,
             remote_branch=remote_branch,
         )
+    if operation == "rename":
+        return _rename_branch_user_message(
+            error, old_name=branch_name, new_name=new_name
+        )
+    if operation == "delete":
+        return _delete_branch_user_message(error, branch_name=branch_name)
 
     quoted = f"«{branch_name}»" if branch_name else "ветки"
     is_create = operation == "create"
@@ -450,6 +459,144 @@ def _tracking_branch_user_message(
                 f"Git не смог создать tracking branch (код {error.returncode}). "
                 "Проверьте список веток и состояние рабочей директории; "
                 "технические подробности — в разделе «Подробнее»."
+            )
+    return user_message(error)
+
+
+def _rename_branch_user_message(
+    error: BaseException,
+    *,
+    old_name: str | None,
+    new_name: str | None,
+) -> str:
+    """Русский текст отказа при переименовании локальной ветки (FR-BRANCH-12)."""
+    quoted_old = f"«{old_name}»" if old_name else "выбранная ветка"
+    quoted_new = f"«{new_name}»" if new_name else "новое имя"
+    failed_title = "Ветка не переименована"
+
+    if isinstance(error, BranchNotFoundError):
+        return (
+            f"{failed_title}: ветка «{error.branch_name}» не найдена. Возможно, "
+            "её удалили; обновите список веток и повторите."
+        )
+    if isinstance(error, BranchAlreadyExistsError):
+        return (
+            f"{failed_title}: ветка «{error.branch_name}» уже существует. "
+            "Выберите другое имя; существующая ветка не перезаписывается."
+        )
+    if isinstance(error, ValueError):
+        return (
+            f"{failed_title}: новое имя {quoted_new} недопустимо или совпадает со "
+            f"старым. {_BRANCH_NAME_RULES_TEXT}"
+        )
+    if isinstance(error, GitCommandError):
+        if error.kind is GitErrorKind.INVALID_BRANCH_NAME:
+            return (
+                f"{failed_title}: Git отклонил имя {quoted_new}. "
+                f"{_BRANCH_NAME_RULES_TEXT}"
+            )
+        if error.kind is GitErrorKind.BRANCH_ALREADY_EXISTS:
+            return (
+                f"{failed_title}: ветка {quoted_new} уже существует. Выберите "
+                "другое имя; существующая ветка не перезаписывается."
+            )
+        if error.kind is GitErrorKind.REF_NOT_FOUND:
+            return (
+                f"{failed_title}: ветка {quoted_old} не найдена. Возможно, её "
+                "удалили; обновите список веток и повторите."
+            )
+        if error.kind is GitErrorKind.BRANCH_IN_USE:
+            return (
+                f"{failed_title}: ветка {quoted_old} используется другим рабочим "
+                "деревом (git worktree). Удалите или переименуйте её из того "
+                "worktree и повторите."
+            )
+        if error.kind is GitErrorKind.OPERATION_IN_PROGRESS:
+            return (
+                f"{failed_title}: в репозитории есть незавершённая операция "
+                "(merge, rebase или cherry-pick). Завершите или прервите её, "
+                "затем повторите."
+            )
+        if error.kind is GitErrorKind.UNKNOWN:
+            excerpt = _output_excerpt(error)
+            if excerpt:
+                return (
+                    f"Git не смог переименовать ветку (код {error.returncode}). "
+                    f"Сообщение Git:\n\n{excerpt}\n\n"
+                    "Полная команда и вывод — в разделе «Подробнее»."
+                )
+            return (
+                f"Git не смог переименовать ветку (код {error.returncode}). "
+                "Проверьте имена и состояние репозитория; технические подробности "
+                "— в разделе «Подробнее»."
+            )
+    return user_message(error)
+
+
+def _delete_branch_user_message(
+    error: BaseException, *, branch_name: str | None
+) -> str:
+    """Русский текст отказа при безопасном удалении локальной ветки (FR-BRANCH-13).
+
+    Принудительное удаление не предлагается ни в одном сообщении: ``-D`` не
+    входит в релиз.
+    """
+    quoted = f"«{branch_name}»" if branch_name else "выбранной ветки"
+    failed_title = "Ветка не удалена"
+
+    if isinstance(error, BranchNotFoundError):
+        return (
+            f"{failed_title}: ветка «{error.branch_name}» не найдена. Возможно, "
+            "её уже удалили; обновите список веток."
+        )
+    if isinstance(error, BranchInUseError):
+        return (
+            f"{failed_title}: {quoted} — текущая ветка. Переключитесь на другую "
+            "ветку и повторите; текущую ветку удалить нельзя."
+        )
+    if isinstance(error, ValueError):
+        return (
+            f"{failed_title}: имя {quoted} недопустимо. Обновите список веток и "
+            "выберите ветку заново."
+        )
+    if isinstance(error, GitCommandError):
+        if error.kind is GitErrorKind.BRANCH_NOT_MERGED:
+            return (
+                f"{failed_title}: ветка {quoted} содержит коммиты, не вошедшие в "
+                "текущую ветку. Git отклонил безопасное удаление. Принудительное "
+                "удаление (-D) не выполняется: сначала влейте ветку или удалите "
+                "её вручную в Git."
+            )
+        if error.kind is GitErrorKind.BRANCH_IN_USE:
+            return (
+                f"{failed_title}: ветка {quoted} используется текущим или другим "
+                "рабочим деревом (git worktree). Нельзя удалить текущую или "
+                "используемую ветку."
+            )
+        if error.kind is GitErrorKind.REF_NOT_FOUND:
+            return (
+                f"{failed_title}: ветка {quoted} не найдена. Обновите список "
+                "веток и повторите."
+            )
+        if error.kind is GitErrorKind.OPERATION_IN_PROGRESS:
+            return (
+                f"{failed_title}: в репозитории есть незавершённая операция "
+                "(merge, rebase или cherry-pick). Завершите или прервите её, "
+                "затем повторите."
+            )
+        if error.kind is GitErrorKind.UNKNOWN:
+            excerpt = _output_excerpt(error)
+            if excerpt:
+                return (
+                    f"Git не смог удалить ветку (код {error.returncode}). "
+                    f"Сообщение Git:\n\n{excerpt}\n\n"
+                    "Принудительное удаление (-D) не выполняется. Полная команда "
+                    "и вывод — в разделе «Подробнее»."
+                )
+            return (
+                f"Git не смог удалить ветку (код {error.returncode}). Проверьте "
+                "её состояние; принудительное удаление (-D) не выполняется. "
+                "Технические подробности — в разделе «Подробнее»."
             )
     return user_message(error)
 

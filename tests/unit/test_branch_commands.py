@@ -6,6 +6,12 @@ from git_visualizer.infrastructure.git.git_repository import (
     build_ahead_behind_arguments,
     build_create_branch_arguments,
     build_create_tracking_branch_arguments,
+    build_delete_branch_arguments,
+    build_delete_remote_tracking_ref_arguments,
+    build_push_delete_branch_arguments,
+    build_remote_tracking_ref_exists_arguments,
+    build_remote_tracking_ref_name,
+    build_rename_branch_arguments,
     build_set_upstream_arguments,
     build_switch_branch_arguments,
     build_unset_upstream_arguments,
@@ -185,3 +191,101 @@ def test_ahead_behind_rejects_empty_refs() -> None:
         build_ahead_behind_arguments(
             upstream_ref="refs/remotes/origin/main", local_branch_ref=""
         )
+
+
+# --- переименование и удаление локальной ветки (FR-BRANCH-12–13) ---
+
+
+def test_rename_branch_uses_branch_move() -> None:
+    assert build_rename_branch_arguments(
+        old_name="feature/old", new_name="feature/new"
+    ) == ["branch", "--move", "feature/old", "feature/new"]
+
+
+def test_rename_branch_never_forces_or_switches() -> None:
+    arguments = build_rename_branch_arguments(
+        old_name="main", new_name="main-renamed"
+    )
+
+    assert "switch" not in arguments
+    assert "--force" not in arguments
+    assert "-M" not in arguments
+
+
+def test_rename_branch_rejects_empty_names() -> None:
+    with pytest.raises(ValueError):
+        build_rename_branch_arguments(old_name="", new_name="new")
+    with pytest.raises(ValueError):
+        build_rename_branch_arguments(old_name="old", new_name="  ")
+
+
+def test_delete_local_branch_uses_safe_delete_only() -> None:
+    arguments = build_delete_branch_arguments("feature/x")
+
+    assert arguments == ["branch", "--delete", "feature/x"]
+    assert "-D" not in arguments
+    assert "--force" not in arguments
+
+
+def test_delete_local_branch_rejects_empty_name() -> None:
+    with pytest.raises(ValueError):
+        build_delete_branch_arguments("  ")
+
+
+# --- удаление ветки на remote и очистка tracking ref (FR-BRANCH-14) ---
+
+
+def test_delete_remote_branch_uses_push_delete() -> None:
+    assert build_push_delete_branch_arguments("origin", "feature/x") == [
+        "push",
+        "--delete",
+        "origin",
+        "feature/x",
+    ]
+
+
+def test_delete_remote_branch_never_forces() -> None:
+    arguments = build_push_delete_branch_arguments("origin", "main")
+
+    assert "--force" not in arguments
+    assert "-f" not in arguments
+
+
+def test_delete_remote_branch_rejects_empty_parts() -> None:
+    with pytest.raises(ValueError):
+        build_push_delete_branch_arguments("", "main")
+    with pytest.raises(ValueError):
+        build_push_delete_branch_arguments("origin", "  ")
+
+
+def test_remote_tracking_ref_name_uses_full_ref() -> None:
+    assert (
+        build_remote_tracking_ref_name("origin", "feature/x")
+        == "refs/remotes/origin/feature/x"
+    )
+
+
+def test_remote_tracking_ref_exists_uses_show_ref_without_optional_locks() -> None:
+    assert build_remote_tracking_ref_exists_arguments(
+        "refs/remotes/origin/main"
+    ) == ["show-ref", "--verify", "--quiet", "refs/remotes/origin/main"]
+
+
+def test_delete_remote_tracking_ref_uses_update_ref_delete() -> None:
+    assert build_delete_remote_tracking_ref_arguments(
+        "refs/remotes/origin/feature/x"
+    ) == ["update-ref", "-d", "refs/remotes/origin/feature/x"]
+
+
+def test_remote_tracking_ref_helpers_never_use_branch_remotes() -> None:
+    exists = build_remote_tracking_ref_exists_arguments(
+        "refs/remotes/origin/main"
+    )
+    delete = build_delete_remote_tracking_ref_arguments(
+        "refs/remotes/origin/main"
+    )
+
+    assert "--remotes" not in exists
+    assert "--remotes" not in delete
+    assert "branch" not in exists
+    assert "branch" not in delete

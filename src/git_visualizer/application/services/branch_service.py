@@ -24,6 +24,7 @@ from collections.abc import Iterable, Mapping, Sequence
 
 from git_visualizer.application.errors import (
     BranchAlreadyExistsError,
+    BranchInUseError,
     BranchNotFoundError,
     RemoteTrackingBranchNotFoundError,
     UpstreamBranchNotFoundError,
@@ -142,6 +143,62 @@ class BranchService:
         name = self.validate_branch_name(name)
         git = self._git_repository_factory(repository.path)
         git.switch_branch(name)
+
+    def rename_branch(
+        self, repository: Repository, old_name: str, new_name: str
+    ) -> None:
+        """Переименовывает локальную ветку (FR-BRANCH-12).
+
+        Работает и для текущей, и для не текущей ветки: HEAD остаётся на ней,
+        upstream сохраняется по правилам ``git branch --move``. Новое имя
+        проверяется через ``git check-ref-format --branch`` до изменения refs.
+        Существующая ветка с новым именем не перезаписывается: Application
+        сообщает об этом до запуска Git, а Git остаётся последней проверкой.
+
+        :raises ValueError: пустое или заведомо недопустимое имя.
+        :raises BranchNotFoundError: переименовываемой ветки нет.
+        :raises BranchAlreadyExistsError: ветка с новым именем уже существует.
+        :raises GitError: Git отказал (имя занято/недопустимо, ветка занята другим
+            worktree) — пробрасывается без изменений.
+        """
+        old_name = self.validate_branch_name(old_name)
+        new_name = self.validate_branch_name(new_name)
+        if old_name == new_name:
+            raise ValueError("New branch name must differ from the old one")
+
+        git = self._git_repository_factory(repository.path)
+        branches = git.get_branches()
+        if _find_local_branch(branches, old_name) is None:
+            raise BranchNotFoundError(old_name)
+        if _find_local_branch(branches, new_name) is not None:
+            raise BranchAlreadyExistsError(new_name)
+
+        git.validate_branch_name(new_name)
+        git.rename_branch(old_name, new_name)
+
+    def delete_branch(self, repository: Repository, branch_name: str) -> None:
+        """Безопасно удаляет локальную ветку (FR-BRANCH-13).
+
+        Используется только ``git branch --delete``: неслитая или занятая ветка
+        остаётся на месте, а Git сообщает причину. Принудительное удаление
+        (``-D``) и любой fallback не выполняются. Текущую ветку приложение
+        блокирует до запуска Git: её удаление из GUI невозможно.
+
+        :raises ValueError: пустое или заведомо недопустимое имя.
+        :raises BranchNotFoundError: ветки нет (её могли удалить снаружи).
+        :raises BranchInUseError: ветка текущая.
+        :raises GitError: Git отказал (ветка не слита, занята другим worktree,
+            не найдена) — refs остаются без изменений.
+        """
+        branch_name = self.validate_branch_name(branch_name)
+        git = self._git_repository_factory(repository.path)
+        branch = _find_local_branch(git.get_branches(), branch_name)
+        if branch is None:
+            raise BranchNotFoundError(branch_name)
+        if branch.is_current:
+            raise BranchInUseError(branch_name, reason="current")
+
+        git.delete_branch(branch_name)
 
     def create_tracking_branch(
         self, repository: Repository, remote_branch: str, local_name: str
