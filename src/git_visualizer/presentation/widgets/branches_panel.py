@@ -1,28 +1,25 @@
 """Левая панель: локальные и remote-tracking ветки, создание, переключение и upstream.
 
-Виджет не запускает Git. Список веток, признак текущей, настроенный upstream и
-Ahead/Behind приходят из ``BranchService``; нажатия кнопок только испускают
-сигналы: создание, переключение, назначение и снятие upstream выполняет
-MainWindow через Application Services. Имя новой ветки и начальный коммит
-собирает отдельное окно ``CreateBranchDialog``, выбор upstream — отдельное окно
-``UpstreamDialog``; панель лишь открывает их.
+Виджет не запускает Git. Список веток, признак текущей и настроенный upstream
+приходят из ``BranchService``; нажатия кнопок только испускают сигналы: создание,
+переключение, назначение и снятие upstream выполняет MainWindow через Application
+Services. Имя новой ветки и начальный коммит собирает отдельное окно
+``CreateBranchDialog``, выбор upstream — отдельное окно ``UpstreamDialog``; панель
+лишь открывает их.
 
 Remote-tracking ветки в MVP показываются без переключения: создание tracking
 branch не реализовано. Кнопки «Удалить» и «Переименовать» — заглушки без
 функциональности. Незакоммиченные изменения панель не трогает — безопасность
 переключения обеспечивает Git.
 
-Ahead/Behind показываются только для локальной ветки с настроенным upstream:
-``Ahead N / Behind M`` в строке ветки и в её подсказке — расхождение с
-remote-tracking ref на момент последнего Fetch. Те же данные для текущей ветки
-выводятся справа от её имени в верхней панели (``TopBar``). Отсутствующий
-upstream и исчезнувшая («gone») remote-tracking ветка — отдельные состояния;
-вместо 0/0 выводится пояснение.
+Ahead/Behind в списке не отображаются: они показываются только для текущей ветки
+в верхней панели (``TopBar``). В подсказке строки ветки остаётся только имя
+настроенного upstream.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
@@ -36,12 +33,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from git_visualizer.domain.models import (
-    Branch,
-    BranchTrackingStatus,
-    Commit,
-    Remote,
-)
+from git_visualizer.domain.models import Branch, Commit, Remote
 from git_visualizer.presentation.dialogs.create_branch_dialog import (
     CreateBranchDialog,
 )
@@ -64,12 +56,6 @@ class BranchesPanel(QWidget):
     окончательную проверку имени, существования refs и безопасность выполняет
     Application/Git. «Удалить» и «Переименовать» — заглушки: они всегда
     недоступны и ничего не делают.
-
-    ``tracking_statuses`` в ``set_branches`` — результат
-    ``BranchService.get_tracking_statuses``: имя локальной ветки → счётчики или
-    ``None`` (посчитать не удалось). Отсутствие ключа при настроенном upstream
-    означает, что remote-tracking ref исчез. ``None`` вместо словаря — данные
-    Ahead/Behind ещё не загружены; тогда панель не утверждает, что ref исчез.
     """
 
     create_branch_requested = Signal(str, object)  # имя, hash коммита или None
@@ -85,8 +71,6 @@ class BranchesPanel(QWidget):
         self._busy = False
         self._selected_commit: Commit | None = None
         self._branches: tuple[Branch, ...] = ()
-        self._tracking: dict[str, BranchTrackingStatus | None] = {}
-        self._tracking_loaded = False
 
         title = QLabel("Ветки и remote")
         title.setObjectName("branches_panel_title")
@@ -149,20 +133,12 @@ class BranchesPanel(QWidget):
         self,
         branches: Iterable[Branch],
         remotes: Iterable[Remote] = (),
-        tracking_statuses: Mapping[str, BranchTrackingStatus | None] | None = None,
     ) -> None:
-        """Заполняет панель; текущая ветка выделена, upstream — в подсказке.
-
-        ``tracking_statuses=None`` — данные Ahead/Behind ещё не загружены.
-        """
+        """Заполняет панель; текущая ветка выделена, upstream — в подсказке."""
         self.tree.clear()
         branches = tuple(branches)
         remotes = tuple(remotes)
         self._branches = branches
-        self._tracking = (
-            dict(tracking_statuses) if tracking_statuses is not None else {}
-        )
-        self._tracking_loaded = tracking_statuses is not None
         self._loaded = True
 
         self._add_group(
@@ -221,8 +197,6 @@ class BranchesPanel(QWidget):
         self._busy = False
         self._selected_commit = None
         self._branches = ()
-        self._tracking = {}
-        self._tracking_loaded = False
         self._update_actions()
 
     @property
@@ -260,10 +234,6 @@ class BranchesPanel(QWidget):
             suffixes.append("(текущая)")
         elif branch.commit_hash is None:
             suffixes.append("(коммитов нет)")
-        if not branch.is_remote and branch.upstream is not None:
-            tracking = self._tracking_item_suffix(branch)
-            if tracking:
-                suffixes.append(tracking)
         text = branch.name + "".join(f"  {suffix}" for suffix in suffixes)
         item = QTreeWidgetItem([text])
         item.setData(0, Qt.ItemDataRole.UserRole, branch)
@@ -275,30 +245,12 @@ class BranchesPanel(QWidget):
         tooltip = branch.ref_name
         if branch.upstream:
             tooltip += f"\nОтслеживает: {branch.upstream}"
-            detail = self._tracking_tooltip(branch)
-            if detail:
-                tooltip += f"\n{detail}"
-        elif not branch.is_remote and self._tracking_loaded:
-            tooltip += "\nUpstream не настроен."
         if branch.is_remote:
             tooltip += (
                 "\nRemote-tracking ветка: в MVP показана только для просмотра."
             )
         item.setToolTip(0, tooltip)
         return item
-
-    def _tracking_item_suffix(self, branch: Branch) -> str:
-        """Краткий Ahead/Behind или причина, почему их нет."""
-        if not self._tracking_loaded:
-            return ""
-        if branch.commit_hash is None:
-            return "(Ahead/Behind недоступны)"
-        if branch.name not in self._tracking:
-            return "(upstream недоступен)"
-        status = self._tracking[branch.name]
-        if status is None:
-            return "(Ahead/Behind недоступны)"
-        return f"Ahead {status.ahead_count} / Behind {status.behind_count}"
 
     @staticmethod
     def _remote_item(remote: Remote) -> QTreeWidgetItem:
@@ -377,21 +329,6 @@ class BranchesPanel(QWidget):
         return (
             f"Настроить upstream для «{branch.name}» или снять текущий. "
             "Операция не зависит от HEAD, сеть не используется."
-        )
-
-    def _tracking_tooltip(self, branch: Branch) -> str:
-        if not self._tracking_loaded:
-            return ""
-        if branch.commit_hash is None:
-            return "У ветки нет коммитов: Ahead/Behind недоступны."
-        if branch.name not in self._tracking:
-            return "Upstream недоступен: remote-tracking ветка не найдена."
-        status = self._tracking[branch.name]
-        if status is None:
-            return "Не удалось получить Ahead/Behind."
-        return (
-            f"Ahead {status.ahead_count} / Behind {status.behind_count} "
-            "(на момент последнего Fetch)."
         )
 
     def _create_branch_dialog(self) -> CreateBranchDialog:

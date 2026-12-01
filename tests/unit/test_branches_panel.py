@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog
 
-from git_visualizer.domain.models import Branch, BranchTrackingStatus, Commit, Remote
+from git_visualizer.domain.models import Branch, Commit, Remote
 from git_visualizer.presentation.widgets.branches_panel import BranchesPanel
 
 NOW = datetime(2024, 1, 1, 12, 0, tzinfo=timezone.utc)
@@ -282,12 +282,11 @@ def test_clear_resets_list_and_actions(qt_app) -> None:
         panel.close()
 
 
-# --- upstream и Ahead/Behind (FR-BRANCH-09–11) ---
+# --- upstream в подсказке ветки (Ahead/Behind — только в TopBar) ---
 
 
 def upstream_panel(
     *,
-    statuses: dict[str, BranchTrackingStatus | None] | None = None,
     branches: tuple[Branch, ...] | None = None,
 ) -> BranchesPanel:
     panel = BranchesPanel()
@@ -323,76 +322,38 @@ def upstream_panel(
             ),
         ),
         (Remote(name="origin", fetch_url="https://example.com/repo.git"),),
-        statuses if statuses is not None else {},
     )
     return panel
 
 
-def test_tracking_item_shows_ahead_behind_and_zero_zero(qt_app) -> None:
-    panel = upstream_panel(
-        statuses={
-            "main": BranchTrackingStatus(
-                local_branch="main",
-                upstream="origin/main",
-                ahead_count=2,
-                behind_count=3,
-            ),
-            "dev": BranchTrackingStatus(
-                local_branch="dev",
-                upstream="origin/main",
-                ahead_count=0,
-                behind_count=0,
-            ),
-        }
-    )
+def test_branch_item_has_no_ahead_behind_counts(qt_app) -> None:
+    panel = upstream_panel()
     try:
         main_item = find_branch_item(panel, "main")
         dev_item = find_branch_item(panel, "dev")
         assert main_item is not None and dev_item is not None
-        assert "Ahead 2 / Behind 3" in main_item.text(0)
-        assert "Ahead 0 / Behind 0" in dev_item.text(0)
-
-        # Подробности и имя upstream — в подсказке строки ветки.
-        assert "Отслеживает: origin/main" in main_item.toolTip(0)
-        assert "Ahead 2 / Behind 3" in main_item.toolTip(0)
-        assert "последнего Fetch" in main_item.toolTip(0)
+        assert main_item.text(0) == "main  (текущая)"
+        assert dev_item.text(0) == "dev"
+        # Ahead/Behind в списке не отображаются вовсе — только в TopBar.
+        for item in (main_item, dev_item):
+            assert "Ahead" not in item.text(0)
+            assert "Behind" not in item.text(0)
+            assert "Ahead" not in item.toolTip(0)
+            assert "Behind" not in item.toolTip(0)
     finally:
         panel.close()
 
 
-def test_missing_upstream_has_separate_state(qt_app) -> None:
+def test_branch_tooltip_keeps_only_the_upstream_name(qt_app) -> None:
     panel = upstream_panel()
     try:
-        item = find_branch_item(panel, "plain")
-        assert item is not None
-        assert "Ahead" not in item.text(0)
-        assert "0 /" not in item.text(0)
-        assert "Upstream не настроен" in item.toolTip(0)
-    finally:
-        panel.close()
+        main_item = find_branch_item(panel, "main")
+        plain_item = find_branch_item(panel, "plain")
+        assert main_item is not None and plain_item is not None
 
-
-def test_gone_upstream_has_separate_state_not_zero(qt_app) -> None:
-    # upstream настроен, но remote-tracking ref исчез: ключа в статусах нет.
-    panel = upstream_panel(statuses={})
-    try:
-        item = find_branch_item(panel, "main")
-        assert item is not None
-        assert "upstream недоступен" in item.text(0)
-        assert "Upstream недоступен" in item.toolTip(0)
-        assert "Fetch" not in item.text(0)
-    finally:
-        panel.close()
-
-
-def test_failed_ahead_behind_has_separate_state(qt_app) -> None:
-    panel = upstream_panel(statuses={"main": None})
-    try:
-        item = find_branch_item(panel, "main")
-        assert item is not None
-        assert "Ahead/Behind недоступны" in item.text(0)
-        assert "Не удалось получить Ahead/Behind" in item.toolTip(0)
-        assert "0 /" not in item.text(0)
+        assert "Отслеживает: origin/main" in main_item.toolTip(0)
+        assert "Upstream не настроен" not in main_item.toolTip(0)
+        assert "Upstream" not in plain_item.toolTip(0)
     finally:
         panel.close()
 
@@ -430,7 +391,6 @@ def test_upstream_button_is_available_for_current_non_current_and_detached(
                 ),
             ),
             (),
-            {},
         )
         assert panel.select_branch("main")
         assert panel.upstream_button.isEnabled()

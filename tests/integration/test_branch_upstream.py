@@ -460,15 +460,15 @@ def upstream_of(git: Git, repo: Path, branch: str) -> str:
     ).strip()
 
 
-def branch_item_text(panel, name: str) -> str:
+def branch_item(panel, name: str):
     for index in range(panel.tree.topLevelItemCount()):
         group = panel.tree.topLevelItem(index)
         for child_index in range(group.childCount()):
             item = group.child(child_index)
             branch = item.data(0, Qt.ItemDataRole.UserRole)
             if branch is not None and branch.name == name:
-                return item.text(0)
-    return ""
+                return item
+    return None
 
 
 def test_gui_sets_and_unsets_upstream_for_selected_non_current_branch(
@@ -516,7 +516,12 @@ def test_gui_sets_and_unsets_upstream_for_selected_non_current_branch(
 
         # Выбор после перезагрузки списка сбрасывается: выбираем ветку заново.
         assert panel.select_branch("dev")
-        assert "Ahead 0 / Behind 1" in branch_item_text(panel, "dev")
+        item = branch_item(panel, "dev")
+        assert item is not None
+        # Ahead/Behind в списке не отображаются — только в верхней панели.
+        assert "Ahead" not in item.text(0)
+        assert "Ahead" not in item.toolTip(0)
+        assert "Отслеживает: origin/main" in item.toolTip(0)
 
         choose_in_upstream_dialog(qt_app, window, upstream=None, unset=True)
         panel.upstream_button.click()

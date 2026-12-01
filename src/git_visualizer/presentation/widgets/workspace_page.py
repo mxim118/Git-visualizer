@@ -268,9 +268,7 @@ class WorkspacePage(QWidget):
         if self._selected_commit_hash is not None:
             # set_graph пересоздаёт узлы, поэтому выделение возвращается отдельно.
             self.graph_view.select_commit(self._selected_commit_hash)
-        self.branches_panel.set_branches(
-            data.branches, data.remotes, data.tracking_statuses
-        )
+        self.branches_panel.set_branches(data.branches, data.remotes)
         self.branches_panel.set_selected_commit(selected_commit)
 
         if selected_commit is None:
