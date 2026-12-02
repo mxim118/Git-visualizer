@@ -327,7 +327,7 @@ def test_gui_stays_responsive_while_fetch_is_slow(
         window.workspace_page.top_bar.fetch_button.click()
         wait_until(
             qt_app,
-            lambda: "Fetch «origin»: выполнено."
+            lambda: "Fetch выполнен"
             in window.workspace_page.top_bar.remote_status_label.text(),
             timeout=20.0,
         )

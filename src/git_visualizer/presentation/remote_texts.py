@@ -54,6 +54,26 @@ _ERROR_TITLES = {
     "delete-tag": "Не удалось удалить тег на remote",
 }
 
+_SHORT_PROGRESS = {
+    "fetch": "Fetch…",
+    "fetch-tags": "Fetch тегов…",
+    "pull": "Pull…",
+    "push": "Push…",
+    "delete-branch": "Удаление ветки…",
+    "push-tag": "Push тега…",
+    "delete-tag": "Удаление тега…",
+}
+
+_SHORT_ERRORS = {
+    "fetch": "Ошибка Fetch",
+    "fetch-tags": "Ошибка Fetch тегов",
+    "pull": "Ошибка Pull",
+    "push": "Ошибка Push",
+    "delete-branch": "Ошибка удаления ветки",
+    "push-tag": "Ошибка push тега",
+    "delete-tag": "Ошибка удаления тега",
+}
+
 _CONFIG_PROGRESS = {
     "add": "Добавление remote",
     "edit": "Изменение remote",
@@ -241,6 +261,49 @@ def remote_result_text(result: RemoteOperationResult) -> str:
     if result.remote and result.upstream:
         base += f" Upstream: {result.upstream}."
     return base
+
+
+def remote_progress_short_text(context: RemoteOperationContext) -> str:
+    """Очень короткий текст хода операции для верхней панели.
+
+    Полное сообщение с именами remote и ветки остаётся в tooltip и статусной
+    строке: длинная строка в верхней панели расширяет окно и вытесняет правую
+    панель и правые кнопки за край экрана.
+    """
+    return _SHORT_PROGRESS.get(context.operation, "Операция…")
+
+
+def remote_result_short_text(result: RemoteOperationResult) -> str:
+    """Короткий итог операции: одно-три слова без имён remote/ветки/тега."""
+    output = result.output.lower()
+    if result.operation == "delete-branch":
+        return "Ветка удалена"
+    if result.operation == "fetch":
+        return "Fetch выполнен"
+    if result.operation == "fetch-tags":
+        return "Fetch тегов выполнен"
+    if result.operation == "push-tag":
+        if "everything up-to-date" in output:
+            return "Тег уже отправлен"
+        return "Тег отправлен"
+    if result.operation == "delete-tag":
+        return "Тег удалён"
+    if result.operation == "pull":
+        if "already up to date" in output:
+            return "Pull: уже актуально"
+        if "fast-forward" in output:
+            return "Pull: fast-forward"
+        return "Pull выполнен"
+    if result.operation == "push":
+        if "everything up-to-date" in output:
+            return "Push: уже отправлено"
+        return "Push выполнен"
+    return "Операция выполнена"
+
+
+def remote_error_short_text(operation: str) -> str:
+    """Короткий заголовок ошибки для верхней панели; подробности — в tooltip."""
+    return _SHORT_ERRORS.get(operation, "Ошибка операции")
 
 
 def remote_configuration_progress_text(context: RemoteConfigurationContext) -> str:

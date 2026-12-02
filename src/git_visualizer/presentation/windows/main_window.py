@@ -86,8 +86,11 @@ from git_visualizer.presentation.remote_texts import (
     remote_configuration_progress_text,
     remote_configuration_result_text,
     remote_configuration_user_message,
+    remote_error_short_text,
     remote_error_title,
+    remote_progress_short_text,
     remote_progress_text,
+    remote_result_short_text,
     remote_result_text,
     remote_user_message,
 )
@@ -2360,7 +2363,10 @@ class MainWindow(QMainWindow):
                 "первый Push с параметром -u) и повторите."
             )
             self.workspace_page.top_bar.show_remote_result(
-                "Pull невозможен: upstream не настроен.", error=True, details=message
+                "Pull невозможен: upstream не настроен.",
+                short_text="Pull невозможен",
+                error=True,
+                details=message,
             )
             self._show_notice("Pull невозможен", message)
             return
@@ -2466,9 +2472,12 @@ class MainWindow(QMainWindow):
         self._pending_worktree_diff_refresh = None
         self._changes_operation = None
         text = remote_progress_text(context)
-        self.workspace_page.set_busy(True, text)
+        short_text = remote_progress_short_text(context)
+        self.workspace_page.set_busy(True, short_text)
         self.workspace_page.changes_panel.set_busy(True)
-        self.workspace_page.top_bar.show_remote_progress(text)
+        self.workspace_page.top_bar.show_remote_progress(
+            text, short_text=short_text
+        )
         self.statusBar().showMessage(text)
 
     def _on_remote_operation_succeeded(
@@ -2520,8 +2529,16 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(
             "Операция выполнена частично." if partial_success else f"{title}."
         )
+        short_text = (
+            "Ссылка не очищена"
+            if partial_success
+            else remote_error_short_text(context.operation)
+        )
         self.workspace_page.top_bar.show_remote_result(
-            f"{title}.", details=message, error=not partial_success
+            f"{title}.",
+            short_text=short_text,
+            details=message,
+            error=not partial_success,
         )
         self._show_error(title, failure.exception, message=message)
 
@@ -2533,7 +2550,11 @@ class MainWindow(QMainWindow):
         if result is None:
             return
         text = remote_result_text(result)
-        self.workspace_page.top_bar.show_remote_result(text, details=result.output)
+        self.workspace_page.top_bar.show_remote_result(
+            text,
+            short_text=remote_result_short_text(result),
+            details=result.output,
+        )
         self.statusBar().showMessage(text)
 
     def _remote_url(self, remote_name: str | None, *, push: bool) -> str | None:

@@ -26,8 +26,11 @@ from git_visualizer.presentation.remote_texts import (
     remote_configuration_progress_text,
     remote_configuration_result_text,
     remote_configuration_user_message,
+    remote_error_short_text,
     remote_error_title,
+    remote_progress_short_text,
     remote_progress_text,
+    remote_result_short_text,
     remote_result_text,
     remote_user_message,
 )
@@ -133,6 +136,81 @@ def test_initial_push_result_text_mentions_remote_and_upstream() -> None:
 
     assert "«fork»" in text
     assert "Upstream: fork/main" in text
+
+
+def test_short_progress_text_is_compact_and_hides_names() -> None:
+    expected = {
+        "fetch": "Fetch…",
+        "fetch-tags": "Fetch тегов…",
+        "pull": "Pull…",
+        "push": "Push…",
+        "delete-branch": "Удаление ветки…",
+        "push-tag": "Push тега…",
+        "delete-tag": "Удаление тега…",
+    }
+
+    for operation, short in expected.items():
+        context = RemoteOperationContext(
+            operation=operation,
+            remote="origin",
+            branch="feature",
+            tag="v1",
+        )
+        assert remote_progress_short_text(context) == short
+        assert "origin" not in short
+        assert "feature" not in short
+        assert "v1" not in short
+
+
+def test_short_result_texts_are_compact() -> None:
+    assert remote_result_short_text(
+        RemoteOperationResult(operation="fetch", remote="origin")
+    ) == "Fetch выполнен"
+    assert remote_result_short_text(
+        RemoteOperationResult(operation="fetch-tags", remote="origin")
+    ) == "Fetch тегов выполнен"
+    assert remote_result_short_text(
+        RemoteOperationResult(
+            operation="delete-branch", remote="origin", branch="feature"
+        )
+    ) == "Ветка удалена"
+    assert remote_result_short_text(
+        RemoteOperationResult(operation="push-tag", remote="origin", tag="v1")
+    ) == "Тег отправлен"
+    assert remote_result_short_text(
+        RemoteOperationResult(operation="delete-tag", remote="origin", tag="v1")
+    ) == "Тег удалён"
+    assert remote_result_short_text(
+        RemoteOperationResult(
+            operation="pull",
+            branch="main",
+            upstream="origin/main",
+            output="Already up to date.\n",
+        )
+    ) == "Pull: уже актуально"
+    assert remote_result_short_text(
+        RemoteOperationResult(
+            operation="pull",
+            branch="main",
+            upstream="origin/main",
+            output="Fast-forward\n",
+        )
+    ) == "Pull: fast-forward"
+    assert remote_result_short_text(
+        RemoteOperationResult(
+            operation="push",
+            branch="main",
+            upstream="origin/main",
+            output="Everything up-to-date\n",
+        )
+    ) == "Push: уже отправлено"
+
+
+def test_short_error_texts_are_compact() -> None:
+    assert remote_error_short_text("fetch") == "Ошибка Fetch"
+    assert remote_error_short_text("delete-branch") == "Ошибка удаления ветки"
+    assert remote_error_short_text("push-tag") == "Ошибка push тега"
+    assert remote_error_short_text("unknown") == "Ошибка операции"
 
 
 def test_unknown_remote_message() -> None:

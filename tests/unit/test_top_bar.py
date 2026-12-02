@@ -149,11 +149,59 @@ def test_remote_result_survives_busy_cycle(qt_app) -> None:
     bar.set_busy(False)
 
     assert not bar.remote_status_label.isHidden()
-    assert bar.remote_status_label.text() == "Push «main»: выполнено."
+    assert bar.remote_status_label.full_text() == "Push «main»: выполнено."
+    assert bar.remote_status_label.text().startswith("Push «main»")
     assert bar.remote_status_label.toolTip() == "To origin"
 
     bar.clear_remote_status()
     assert bar.remote_status_label.isHidden()
+
+
+def test_remote_status_short_text_keeps_full_text_in_tooltip(qt_app) -> None:
+    bar = TopBar()
+    bar.set_repository(repository())
+    bar.set_remotes((Remote(name="origin"),))
+
+    progress = "Удаление удалённой ветки «feature» на remote «origin»…"
+    bar.show_remote_progress(progress, short_text="Удаление ветки…")
+
+    assert bar.remote_status_label.text() == "Удаление ветки…"
+    assert bar.remote_status_label.toolTip() == progress
+
+    result = "Ветка «origin/feature» удалена на remote."
+    bar.show_remote_result(
+        result, short_text="Ветка удалена", details="To origin"
+    )
+
+    assert bar.remote_status_label.text() == "Ветка удалена"
+    tooltip = bar.remote_status_label.toolTip()
+    assert result in tooltip
+    assert "To origin" in tooltip
+
+
+def test_long_remote_status_does_not_widen_top_bar(qt_app) -> None:
+    bar = TopBar()
+    bar.set_repository(repository())
+    bar.set_remotes((Remote(name="origin"),))
+    bar.resize(900, 40)
+    bar.show()
+    bar.show_remote_progress("Удаление ветки…", short_text="Удаление ветки…")
+    bar.set_busy(True, "Операция…")
+    qt_app.processEvents()
+    baseline = bar.minimumSizeHint().width()
+
+    bar.show_remote_progress(
+        "Удаление удалённой ветки " * 40,
+        short_text="Удаление удалённой ветки " * 40,
+    )
+    bar.set_busy(True, "Очень длинное сообщение о выполнении операции " * 40)
+    qt_app.processEvents()
+
+    assert bar.minimumSizeHint().width() == baseline
+    assert bar.remote_status_label.minimumSizeHint().width() == 0
+    assert bar.status_label.minimumSizeHint().width() == 0
+    assert bar.remote_status_label.text().endswith("…")
+    assert bar.status_label.text().endswith("…")
 
 
 def test_buttons_emit_signals(qt_app) -> None:

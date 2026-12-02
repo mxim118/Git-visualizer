@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QWidget,
 )
 
@@ -21,6 +22,65 @@ _PLACEHOLDER = "—"
 _OPERATION_COLOR = "#2563eb"
 _RESULT_COLOR = "#15803d"
 _ERROR_COLOR = "#b91c1c"
+# Статусные метки не должны диктовать минимальную ширину окна: иначе длинный
+# текст операции сдвигает правую панель и правые кнопки за край экрана.
+_REMOTE_STATUS_MAX_WIDTH = 260
+_OPERATION_STATUS_MAX_WIDTH = 220
+
+
+class _ElidedStatusLabel(QLabel):
+    """Статусная метка с многоточием и полным текстом в tooltip.
+
+    Метка не участвует в минимальной ширине верхней панели. Полный текст
+    сохраняется в tooltip, поэтому длинные сообщения не теряются, но и не
+    расширяют окно.
+    """
+
+    def __init__(
+        self, parent: QWidget | None, *, max_width: int
+    ) -> None:
+        super().__init__(parent)
+        self._full_text = ""
+        self._max_width = max_width
+        # Preferred сохраняет видимую ширину текста, а переопределённый
+        # minimumSizeHint (0) не даёт метке расширять окно.
+        self.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred
+        )
+        self.setMinimumWidth(0)
+        self.setMaximumWidth(max_width)
+        self.setWordWrap(False)
+
+    def set_status_text(self, text: str) -> None:
+        """Запоминает полный текст и показывает его усечённую версию."""
+        self._full_text = text
+        self._update_elided_text()
+
+    def full_text(self) -> str:
+        """Полный текст, который не помещается в метку целиком."""
+        return self._full_text
+
+    def sizeHint(self) -> QSize:  # noqa: N802 (Qt API)
+        hint = super().sizeHint()
+        hint.setWidth(min(hint.width(), self._max_width))
+        return hint
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 (Qt API)
+        hint = super().minimumSizeHint()
+        # Нулевая минимальная ширина не даёт метке расширять окно.
+        hint.setWidth(0)
+        return hint
+
+    def _update_elided_text(self) -> None:
+        # Метка всегда показывает не больше max_width: более длинный текст
+        # обрезается многоточием, полный остаётся в tooltip.
+        elided = self.fontMetrics().elidedText(
+            self._full_text,
+            Qt.TextElideMode.ElideRight,
+            self._max_width,
+        )
+        if elided != super().text():
+            super().setText(elided)
 
 
 class TopBar(QFrame):
@@ -89,12 +149,16 @@ class TopBar(QFrame):
 
         # Итог последней сетевой операции остаётся видимым после перезагрузки данных;
         # «Загрузка…» показывается отдельной меткой, чтобы результат не терялся.
-        self.remote_status_label = QLabel(self)
+        self.remote_status_label = _ElidedStatusLabel(
+            self, max_width=_REMOTE_STATUS_MAX_WIDTH
+        )
         self.remote_status_label.setObjectName("remote_operation_status")
         self.remote_status_label.setStyleSheet(f"color: {_OPERATION_COLOR};")
         self.remote_status_label.hide()
 
-        self.status_label = QLabel()
+        self.status_label = _ElidedStatusLabel(
+            self, max_width=_OPERATION_STATUS_MAX_WIDTH
+        )
         self.status_label.setObjectName("operation_status_label")
         self.status_label.setStyleSheet("color: #2563eb;")
         self.status_label.hide()
@@ -285,30 +349,50 @@ class TopBar(QFrame):
         """Показывает индикатор выполнения и блокирует повторные действия."""
         self._busy = busy
         if busy:
-            self.status_label.setText(message or "Загрузка…")
+            text = message or "Загрузка…"
+            self.status_label.set_status_text(text)
+            self.status_label.setToolTip(text)
         self.status_label.setVisible(busy)
         self._update_action_states()
 
-    def show_remote_progress(self, text: str) -> None:
-        """Показывает ход сетевой операции, не скрывая итог предыдущей."""
-        self.remote_status_label.setText(text)
+    def show_remote_progress(
+        self, text: str, *, short_text: str | None = None
+    ) -> None:
+        """Показывает ход сетевой операции, не скрывая итог предыдущей.
+
+        ``short_text`` выводится в узкой верхней панели; полный ``text`` остаётся
+        в tooltip и не расширяет окно.
+        """
+        self.remote_status_label.set_status_text(short_text or text)
         self.remote_status_label.setStyleSheet(f"color: {_OPERATION_COLOR};")
         self.remote_status_label.setToolTip(text)
         self.remote_status_label.show()
 
     def show_remote_result(
-        self, text: str, *, details: str = "", error: bool = False
+        self,
+        text: str,
+        *,
+        short_text: str | None = None,
+        details: str = "",
+        error: bool = False,
     ) -> None:
-        """Показывает итог сетевой операции; полный вывод Git — в подсказке."""
-        self.remote_status_label.setText(text)
+        """Показывает итог сетевой операции; полный вывод Git — в подсказке.
+
+        ``short_text`` — одно-три ключевых слова для верхней панели. Если он
+        задан, ``text`` и ``details`` попадают в tooltip полностью.
+        """
+        tooltip = details
+        if short_text is not None:
+            tooltip = f"{text}\n\n{details}" if details else text
+        self.remote_status_label.set_status_text(short_text or text)
         self.remote_status_label.setStyleSheet(
             f"color: {_ERROR_COLOR if error else _RESULT_COLOR};"
         )
-        self.remote_status_label.setToolTip(details or text)
+        self.remote_status_label.setToolTip(tooltip or text)
         self.remote_status_label.show()
 
     def clear_remote_status(self) -> None:
-        self.remote_status_label.clear()
+        self.remote_status_label.set_status_text("")
         self.remote_status_label.setToolTip("")
         self.remote_status_label.hide()
 

@@ -422,7 +422,7 @@ def test_gui_fetch_pull_push_flow_updates_graph_branch_and_changes(
         )
         wait_until(
             qt_app,
-            lambda: "Fetch «origin»: выполнено."
+            lambda: "Fetch выполнен"
             in window.workspace_page.top_bar.remote_status_label.text(),
         )
 
@@ -437,7 +437,7 @@ def test_gui_fetch_pull_push_flow_updates_graph_branch_and_changes(
         assert (local / "file0.txt").read_text(encoding="utf-8") == "remote change\n"
         wait_until(
             qt_app,
-            lambda: "fast-forward выполнен"
+            lambda: "fast-forward"
             in window.workspace_page.top_bar.remote_status_label.text(),
         )
         wait_until(qt_app, lambda: not window.controller.is_loading)
@@ -467,7 +467,8 @@ def test_gui_fetch_pull_push_flow_updates_graph_branch_and_changes(
         )
         wait_until(
             qt_app,
-            lambda: "Push «main»" in window.workspace_page.top_bar.remote_status_label.text(),
+            lambda: "Push выполнен"
+            in window.workspace_page.top_bar.remote_status_label.text(),
         )
         data = window.workspace_page.workspace_data
         assert data is not None
@@ -585,3 +586,75 @@ def test_rejected_remote_delete_keeps_local_and_server_refs(
     assert snapshot(git, local) == before
     assert rev(git, local, "refs/remotes/origin/feature") == tracking_before
     assert rev(git, remote_repo, "refs/heads/feature") == server_before
+
+
+def test_gui_delete_remote_branch_does_not_widen_window(
+    qt_app,
+    tmp_path: Path,
+    git: Git,
+    make_repo: MakeRepo,
+    monkeypatch: pytest.MonkeyPatch,
+    app_settings,
+) -> None:
+    """Длинный статус удаления не должен расширять окно и уводить правую панель."""
+    _seed, _remote, local = publish_feature_branch(tmp_path, git, make_repo)
+    monkeypatch.setattr(
+        QFileDialog, "getExistingDirectory", lambda *args, **kwargs: str(local)
+    )
+    window = MainWindow(build_controller(), app_settings)
+    shown: list[tuple[str, BaseException]] = []
+    monkeypatch.setattr(
+        window,
+        "_show_error",
+        lambda title, error, **kwargs: shown.append((title, error)),
+    )
+    monkeypatch.setattr(window, "_confirm_delete_remote_branch", lambda *args: True)
+    try:
+        window.resize(1280, 800)
+        window.show()
+        window.start_screen.open_button.click()
+        wait_until(
+            qt_app,
+            lambda: window.workspace_page.workspace_data is not None
+            and any(
+                branch.name == "origin/feature"
+                for branch in window.workspace_page.workspace_data.branches
+            ),
+        )
+        before_width = window.width()
+        before_min_width = window.minimumSizeHint().width()
+
+        panel = window.workspace_page.branches_panel
+        assert panel.select_branch("origin/feature", remote=True)
+        panel.delete_button.click()
+
+        wait_until(
+            qt_app,
+            lambda: window.workspace_page.workspace_data is not None
+            and not any(
+                branch.name == "origin/feature"
+                for branch in window.workspace_page.workspace_data.branches
+            ),
+        )
+        wait_until(
+            qt_app,
+            lambda: window.workspace_page.top_bar.remote_status_label.full_text()
+            == "Ветка удалена",
+        )
+        qt_app.processEvents()
+
+        assert shown == []
+        # Показ статусных меток добавляет только межвиджетный отступ, но не
+        # ширину полного текста операции.
+        assert window.minimumSizeHint().width() <= before_min_width + 50
+        assert window.width() <= before_width + 50
+        details = window.workspace_page.details_panel
+        assert details.isVisible()
+        assert details.geometry().right() <= window.workspace_page.width()
+        assert (
+            "origin/feature"
+            in window.workspace_page.top_bar.remote_status_label.toolTip()
+        )
+        assert window.workspace_page.top_bar.remote_status_label.width() > 0
+    finally:
+        window.close()

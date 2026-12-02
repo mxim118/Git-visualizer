@@ -2482,15 +2482,17 @@ def test_fetch_shows_progress_and_result(
         assert remote_service.fetch_requests == ["origin"]
         assert not bar.fetch_button.isEnabled()
         assert not bar.pull_button.isEnabled()
-        assert "получение изменений" in bar.remote_status_label.text()
+        assert "получение изменений" in bar.remote_status_label.toolTip()
+        assert bar.remote_status_label.text() == "Fetch…"
         assert "Fetch" in window.statusBar().currentMessage()
 
         gate.set()
         wait_until(
             qt_app,
-            lambda: "выполнено" in bar.remote_status_label.text(),
+            lambda: "выполнен" in bar.remote_status_label.text(),
         )
-        assert bar.remote_status_label.text() == "Fetch «origin»: выполнено."
+        assert bar.remote_status_label.text() == "Fetch выполнен"
+        assert "Fetch «origin»: выполнено." in bar.remote_status_label.toolTip()
         assert bar.fetch_button.isEnabled()
         assert shown == []
     finally:
@@ -2512,7 +2514,10 @@ def test_pull_uses_upstream_and_reports_result(
             qt_app,
             lambda: "уже актуально" in window.workspace_page.top_bar.remote_status_label.text(),
         )
-        assert "Pull «main»" in window.workspace_page.top_bar.remote_status_label.text()
+        assert (
+            "Pull «main»"
+            in window.workspace_page.top_bar.remote_status_label.toolTip()
+        )
     finally:
         window.close()
 
@@ -2529,7 +2534,12 @@ def test_push_uses_upstream_and_reports_result(
         wait_until(qt_app, lambda: remote_service.push_requests == 1)
         wait_until(
             qt_app,
-            lambda: "Push «main»" in window.workspace_page.top_bar.remote_status_label.text(),
+            lambda: "Push выполнен"
+            in window.workspace_page.top_bar.remote_status_label.text(),
+        )
+        assert (
+            "Push «main»"
+            in window.workspace_page.top_bar.remote_status_label.toolTip()
         )
         assert remote_service.initial_push_requests == []
     finally:
@@ -2554,7 +2564,12 @@ def test_push_without_upstream_offers_explicit_initial_push(
         wait_until(qt_app, lambda: remote_service.initial_push_requests == ["origin"])
         wait_until(
             qt_app,
-            lambda: "Upstream: origin/main" in window.workspace_page.top_bar.remote_status_label.text(),
+            lambda: "Push выполнен"
+            in window.workspace_page.top_bar.remote_status_label.text(),
+        )
+        assert (
+            "Upstream: origin/main"
+            in window.workspace_page.top_bar.remote_status_label.toolTip()
         )
         assert confirmations == [("main", "origin")]
         assert remote_service.push_requests == 0
@@ -2597,7 +2612,14 @@ def test_pull_without_upstream_shows_notice_and_runs_nothing(
         assert notices[0][0] == "Pull невозможен"
         assert "upstream" in notices[0][1]
         assert remote_service.pull_requests == 0
-        assert "upstream" in window.workspace_page.top_bar.remote_status_label.text()
+        assert (
+            "upstream"
+            in window.workspace_page.top_bar.remote_status_label.toolTip()
+        )
+        assert (
+            window.workspace_page.top_bar.remote_status_label.text()
+            == "Pull невозможен"
+        )
     finally:
         window.close()
 
@@ -4210,8 +4232,12 @@ def test_fetch_tags_is_explicit_option_of_existing_fetch(
         )
         wait_until(
             qt_app,
-            lambda: "Fetch тегов «origin»: выполнено."
+            lambda: "Fetch тегов выполнен"
             in top_bar.remote_status_label.text(),
+        )
+        assert (
+            "Fetch тегов «origin»: выполнено."
+            in top_bar.remote_status_label.toolTip()
         )
     finally:
         window.close()
