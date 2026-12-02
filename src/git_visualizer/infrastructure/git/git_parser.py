@@ -3,17 +3,29 @@
 import re
 import secrets
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from git_visualizer.domain.enums import FileChangeType
+from git_visualizer.domain.enums import DiffLineType, FileChangeType
 from git_visualizer.domain.models import (
     Branch,
     ChangedFile,
     Commit,
+    DiffHunk,
+    DiffLine,
     FileChange,
     Remote,
     StashEntry,
     Tag,
+)
+from git_visualizer.domain.models.diff import (
+    UNSUPPORTED_AMBIGUOUS,
+    UNSUPPORTED_BINARY,
+    UNSUPPORTED_DELETED,
+    UNSUPPORTED_EMPTY,
+    UNSUPPORTED_RENAME_OR_COPY,
+    UNSUPPORTED_SUBMODULE,
+    UNSUPPORTED_TYPE_CHANGED,
 )
 from git_visualizer.infrastructure.git.git_errors import GitOutputParseError
 
@@ -821,3 +833,233 @@ def is_binary_diff(output: str) -> bool:
     строку ``Binary files a/... and b/... differ`` (при ``LC_ALL=C``) вместо hunks.
     """
     return _BINARY_DIFF_PATTERN.search(output) is not None
+
+
+# --- Структура unified diff для Partial Stage (FR-DIFF-08) ---
+
+_DIFF_HUNK_HEADER_PATTERN = re.compile(
+    r"^@@ -(?P<old_start>\d+)(?:,(?P<old_count>\d+))? "
+    r"\+(?P<new_start>\d+)(?:,(?P<new_count>\d+))? @@(?P<section>.*)$"
+)
+_NO_NEWLINE_MARKER = "\\ No newline at end of file"
+_COMBINED_DIFF_PREFIXES = ("diff --cc ", "diff --combined ")
+_RENAME_OR_COPY_PREFIXES = (
+    "similarity index ",
+    "dissimilarity index ",
+    "rename from ",
+    "rename to ",
+    "copy from ",
+    "copy to ",
+)
+
+
+@dataclass(frozen=True)
+class ParsedUnifiedDiff:
+    """Результат разбора одного файла unified diff.
+
+    ``header_lines`` и ``hunks`` заполняются только для однозначного текстового
+    diff. ``unsupported_reason`` — стабильный код из ``domain.models.diff``;
+    если он задан, частичный режим для этого вывода недоступен.
+    """
+
+    header_lines: tuple[str, ...] = ()
+    hunks: tuple[DiffHunk, ...] = ()
+    unsupported_reason: str | None = None
+
+
+def parse_unified_diff(output: str) -> ParsedUnifiedDiff:
+    """Разбирает unified diff одного файла на hunks и строки (ТЗ 27.1).
+
+    Ожидается вывод ``git diff --no-color --no-ext-diff --no-textconv
+    --no-renames --unified=3`` без обрезки. Разбор не восстанавливает patch из
+    показанного текста: ``raw_lines`` и ``header_lines`` сохраняют служебные строки
+    и CRLF дословно.
+
+    Неподдерживаемые и неоднозначные случаи не приводят к исключению: возвращается
+    ``ParsedUnifiedDiff(unsupported_reason=...)``, чтобы обычный просмотр diff
+    продолжал работать, а Partial Stage был выключен.
+    """
+    lines = _split_diff_output(output)
+    if not lines or not any(line.strip() for line in lines):
+        return ParsedUnifiedDiff(unsupported_reason=UNSUPPORTED_EMPTY)
+
+    if is_binary_diff(output):
+        return ParsedUnifiedDiff(unsupported_reason=UNSUPPORTED_BINARY)
+
+    if lines[0].startswith(_COMBINED_DIFF_PREFIXES):
+        return _ambiguous_diff()
+
+    diff_starts = [
+        index for index, line in enumerate(lines) if line.startswith("diff --git ")
+    ]
+    if len(diff_starts) != 1 or diff_starts[0] != 0:
+        return _ambiguous_diff()
+
+    first_hunk_index = _first_hunk_index(lines)
+    header_lines = tuple(lines[:first_hunk_index])
+    header_reason = _header_unsupported_reason(header_lines)
+    if header_reason is not None:
+        return ParsedUnifiedDiff(
+            header_lines=header_lines, unsupported_reason=header_reason
+        )
+
+    if first_hunk_index == len(lines):
+        # Текстового изменения нет: например, пустой новый файл или смена только
+        # режима (последняя уже отсечена выше).
+        return ParsedUnifiedDiff(
+            header_lines=header_lines, unsupported_reason=UNSUPPORTED_EMPTY
+        )
+
+    if not any(line.startswith("--- ") for line in header_lines) or not any(
+        line.startswith("+++ ") for line in header_lines
+    ):
+        return ParsedUnifiedDiff(
+            header_lines=header_lines, unsupported_reason=UNSUPPORTED_AMBIGUOUS
+        )
+
+    hunks: list[DiffHunk] = []
+    index = first_hunk_index
+    while index < len(lines):
+        line = lines[index]
+        if not line.startswith("@@"):
+            return _ambiguous_diff()
+        match = _DIFF_HUNK_HEADER_PATTERN.match(line)
+        if match is None:
+            return _ambiguous_diff()
+
+        index += 1
+        body_lines: list[str] = []
+        while index < len(lines) and not lines[index].startswith("@@"):
+            body_lines.append(lines[index])
+            index += 1
+
+        hunk = _parse_diff_hunk(match, line, body_lines)
+        if hunk is None:
+            return _ambiguous_diff()
+        hunks.append(hunk)
+
+    return ParsedUnifiedDiff(header_lines=header_lines, hunks=tuple(hunks))
+
+
+def _split_diff_output(output: str) -> tuple[str, ...]:
+    """Делит вывод на строки по LF, сохраняя ``\\r`` в содержимом CRLF-файла.
+
+    ``str.splitlines`` здесь не подходит: он съел бы ``\\r`` и patch builder не
+    смог бы восстановить окончания строк. Завершающий LF не создаёт пустую строку.
+    """
+    if not output:
+        return ()
+    lines = output.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    return tuple(lines)
+
+
+def _first_hunk_index(lines: Sequence[str]) -> int:
+    for index, line in enumerate(lines):
+        if line.startswith("@@"):
+            return index
+    return len(lines)
+
+
+def _header_unsupported_reason(header_lines: Sequence[str]) -> str | None:
+    """Определяет неподдерживаемые виды файла по заголовку файла."""
+    # Gitlink-режим 160000 указывает на submodule. Проверяется раньше delete:
+    # удаление submodule тоже приходит с ``deleted file mode 160000``.
+    if any(line.rstrip().endswith(" 160000") for line in header_lines):
+        return UNSUPPORTED_SUBMODULE
+
+    for line in header_lines:
+        if line.startswith(_RENAME_OR_COPY_PREFIXES):
+            return UNSUPPORTED_RENAME_OR_COPY
+        # ``new file mode``/``deleted file mode`` сюда не попадают: это отдельные
+        # строки заголовка, а не смена режима существующего файла.
+        if line.startswith(("old mode ", "new mode ")):
+            return UNSUPPORTED_TYPE_CHANGED
+        if line.startswith("deleted file mode ") or line == "+++ /dev/null":
+            return UNSUPPORTED_DELETED
+    return None
+
+
+def _parse_diff_hunk(
+    match: re.Match[str], header: str, body_lines: Sequence[str]
+) -> DiffHunk | None:
+    """Разбирает один hunk; ``None`` — структура неоднозначна."""
+    old_start = int(match.group("old_start"))
+    old_count = int(match.group("old_count") or "1")
+    new_start = int(match.group("new_start"))
+    new_count = int(match.group("new_count") or "1")
+
+    old_line = old_start
+    new_line = new_start
+    old_seen = 0
+    new_seen = 0
+    diff_lines: list[DiffLine] = []
+    raw_lines: list[str] = []
+
+    for line in body_lines:
+        if line.startswith("\\"):
+            if line.rstrip("\r") != _NO_NEWLINE_MARKER:
+                return None
+            raw_lines.append(line)
+            continue
+        if not line:
+            return None
+
+        prefix = line[0]
+        content = line[1:]
+        if prefix == " ":
+            diff_lines.append(
+                DiffLine(
+                    kind=DiffLineType.CONTEXT,
+                    content=content,
+                    old_line_number=old_line,
+                    new_line_number=new_line,
+                )
+            )
+            old_line += 1
+            new_line += 1
+            old_seen += 1
+            new_seen += 1
+        elif prefix == "+":
+            diff_lines.append(
+                DiffLine(
+                    kind=DiffLineType.ADDITION,
+                    content=content,
+                    old_line_number=None,
+                    new_line_number=new_line,
+                )
+            )
+            new_line += 1
+            new_seen += 1
+        elif prefix == "-":
+            diff_lines.append(
+                DiffLine(
+                    kind=DiffLineType.DELETION,
+                    content=content,
+                    old_line_number=old_line,
+                    new_line_number=None,
+                )
+            )
+            old_line += 1
+            old_seen += 1
+        else:
+            return None
+        raw_lines.append(line)
+
+    if old_seen != old_count or new_seen != new_count:
+        return None
+
+    return DiffHunk(
+        old_start=old_start,
+        old_count=old_count,
+        new_start=new_start,
+        new_count=new_count,
+        header=header,
+        lines=tuple(diff_lines),
+        raw_lines=tuple(raw_lines),
+    )
+
+
+def _ambiguous_diff() -> ParsedUnifiedDiff:
+    return ParsedUnifiedDiff(unsupported_reason=UNSUPPORTED_AMBIGUOUS)

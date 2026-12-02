@@ -26,7 +26,7 @@ Stage/Unstage не отменяют изменения рабочей дирек
 import re
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from git_visualizer.application.errors import (
     STASH_UNSUPPORTED_UNBORN,
@@ -44,7 +44,24 @@ from git_visualizer.application.services.diff_service import (
     DEFAULT_MAX_DIFF_CHARS,
     truncate_diff_text,
 )
-from git_visualizer.domain.models import ChangedFile, Diff, Repository, StashEntry
+from git_visualizer.domain.enums import FileChangeType
+from git_visualizer.domain.models import (
+    ChangedFile,
+    Diff,
+    Repository,
+    StashEntry,
+)
+from git_visualizer.domain.models.diff import (
+    UNSUPPORTED_BINARY,
+    UNSUPPORTED_DELETED,
+    UNSUPPORTED_RENAME_OR_COPY,
+    UNSUPPORTED_SUBMODULE,
+    UNSUPPORTED_TRUNCATED,
+    UNSUPPORTED_TYPE_CHANGED,
+    UNSUPPORTED_UNBORN,
+    UNSUPPORTED_UNMERGED,
+    UNSUPPORTED_UNTRACKED,
+)
 from git_visualizer.infrastructure.git.git_errors import GitCommandError
 
 # Паузы перед повтором ``git status`` после временного отказа чтения ``.git/config``.
@@ -62,6 +79,13 @@ _STASH_MESSAGE_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 _STASH_TRACKED_HEADER = "Отслеживаемые изменения (git stash show)"
 _STASH_UNTRACKED_HEADER = (
     "Неотслеживаемые файлы (untracked, третий родитель Stash)"
+)
+
+# Причины Infrastructure, которые описывают сам вывод Git и не подменяются
+# состоянием файла: patch из бинарного/обрезанного diff не строится, а submodule
+# остаётся submodule даже при удалении.
+_STRUCTURAL_UNSUPPORTED_REASONS = frozenset(
+    {UNSUPPORTED_BINARY, UNSUPPORTED_TRUNCATED, UNSUPPORTED_SUBMODULE}
 )
 
 
@@ -443,6 +467,57 @@ class ChangesService:
         if any(change.is_conflicted for change in changes):
             raise StashApplyConflictError(entry) from error
 
+    def get_partial_file_diff(
+        self,
+        repository: Repository,
+        changed_file: ChangedFile,
+        *,
+        staged: bool,
+    ) -> Diff:
+        """Текст и hunks из одного вывода Git для Partial Stage (FR-DIFF-08).
+
+        Политика поддержки проверяется здесь, а структура и отпечаток источника
+        строятся Infrastructure из полного вывода Git. Для untracked, unmerged,
+        delete, rename/copy, type-change и partial Unstage без HEAD возвращается
+        ``Diff.partial`` с конкретной причиной, а не исключение: UI показывает
+        diff и отключает выбор hunk.
+
+        Бинарный, обрезанный (``max_diff_chars``) и submodule diff уже помечены
+        Infrastructure; эти причины не подменяются состоянием файла. Неоднозначный
+        вывод (например, объединённый ``diff --cc`` у конфликта) уточняется
+        состоянием файла: для untracked/conflicted причина состояния конкретнее.
+
+        :raises ValueError: у файла нет изменений в запрошенной секции, либо
+            запрошен staged diff у untracked-файла.
+        :raises GitError: ошибка запуска или выполнения Git (пробрасывается без изменений).
+        """
+        _check_partial_section(changed_file, staged=staged)
+        git = self._git_repository_factory(repository.path)
+        diff = git.get_worktree_partial_diff(
+            path=changed_file.path,
+            staged=staged,
+            max_chars=self._max_diff_chars,
+        )
+
+        reason = _partial_unsupported_reason(
+            repository, changed_file, staged=staged
+        )
+        partial = diff.partial
+        if reason is None or partial is None:
+            return diff
+        if partial.unsupported_reason in _STRUCTURAL_UNSUPPORTED_REASONS:
+            return diff
+
+        return replace(
+            diff,
+            partial=replace(
+                partial,
+                hunks=(),
+                is_supported_for_partial=False,
+                unsupported_reason=reason,
+            ),
+        )
+
     def get_file_diff(
         self,
         repository: Repository,
@@ -550,3 +625,56 @@ def _check_section(changed_file: ChangedFile, *, staged: bool) -> None:
         raise ValueError(
             f"File has no unstaged changes: {changed_file.path!r}"
         )
+
+
+def _check_partial_section(changed_file: ChangedFile, *, staged: bool) -> None:
+    """Проверяет, что запрошенная секция существует и diff вообще возможен.
+
+    В отличие от ``_check_section`` untracked-файл в unstaged-секции не считается
+    ошибкой: ``get_partial_file_diff`` вернёт для него ``Diff`` с причиной
+    ``untracked``, чтобы UI показал пояснение и отключил частичный режим.
+    """
+    if staged:
+        if not changed_file.is_staged:
+            raise ValueError(
+                f"File has no staged changes: {changed_file.path!r}"
+            )
+        return
+    if not (
+        changed_file.is_untracked
+        or changed_file.is_unstaged
+        or changed_file.is_conflicted
+    ):
+        raise ValueError(
+            f"File has no unstaged changes: {changed_file.path!r}"
+        )
+
+
+def _partial_unsupported_reason(
+    repository: Repository, changed_file: ChangedFile, *, staged: bool
+) -> str | None:
+    """Причина недоступности Partial Stage по состоянию файла (FR-CHANGES-08).
+
+    Submodule, binary и неоднозначный diff определяются по выводу Git в
+    Infrastructure; здесь — состояния, которых в diff может не быть или которые
+    нельзя отличить от обычного текста.
+    """
+    if changed_file.is_untracked:
+        return UNSUPPORTED_UNTRACKED
+    if changed_file.is_conflicted:
+        return UNSUPPORTED_UNMERGED
+    if changed_file.old_path is not None:
+        return UNSUPPORTED_RENAME_OR_COPY
+
+    change = (
+        changed_file.staged_change if staged else changed_file.unstaged_change
+    )
+    if change is FileChangeType.DELETED:
+        return UNSUPPORTED_DELETED
+    if change in (FileChangeType.RENAMED, FileChangeType.COPIED):
+        return UNSUPPORTED_RENAME_OR_COPY
+    if change is FileChangeType.TYPE_CHANGED:
+        return UNSUPPORTED_TYPE_CHANGED
+    if staged and repository.is_unborn:
+        return UNSUPPORTED_UNBORN
+    return None

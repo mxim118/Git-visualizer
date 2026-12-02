@@ -45,3 +45,29 @@ class RefKind(Enum):
     REMOTE_BRANCH = "remote_branch"
     DETACHED_HEAD = "detached_head"
     TAG = "tag"
+
+
+class DiffLineType(Enum):
+    """Вид строки структурированного diff (FR-DIFF-08, решение 57).
+
+    Имя отличается от ``DiffLineKind`` из Presentation: тот enum описывает
+    подсветку всего текста unified diff и не является доменной моделью.
+    """
+
+    CONTEXT = "context"
+    ADDITION = "addition"
+    DELETION = "deletion"
+
+
+class DiffSource(Enum):
+    """Снимок, из которого получен diff для Partial Stage."""
+
+    STAGED = "staged"
+    UNSTAGED = "unstaged"
+
+
+class PatchDirection(Enum):
+    """Направление ограниченного patch относительно индекса (ТЗ 25.5)."""
+
+    STAGE = "stage"
+    UNSTAGE = "unstage"

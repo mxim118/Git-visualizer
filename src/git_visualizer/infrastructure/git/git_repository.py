@@ -20,18 +20,24 @@ import shutil
 from collections.abc import Sequence
 from pathlib import Path
 
-from git_visualizer.domain.enums import IdentityField, IdentityScope
+from git_visualizer.domain.enums import DiffSource, IdentityField, IdentityScope
 from git_visualizer.domain.models import (
     Branch,
     ChangedFile,
     Commit,
     Diff,
     FileChange,
+    FileDiff,
     GitIdentity,
     GitIdentityValue,
     Remote,
     StashEntry,
     Tag,
+)
+from git_visualizer.domain.models.diff import (
+    UNSUPPORTED_BINARY,
+    UNSUPPORTED_TRUNCATED,
+    compute_source_fingerprint,
 )
 from git_visualizer.infrastructure.git.git_errors import GitCommandError
 from git_visualizer.infrastructure.git.git_parser import (
@@ -52,6 +58,7 @@ from git_visualizer.infrastructure.git.git_parser import (
     parse_stashes,
     parse_status,
     parse_tags,
+    parse_unified_diff,
     parse_upstream,
 )
 from git_visualizer.infrastructure.git.git_runner import GitResult, GitRunner
@@ -242,6 +249,38 @@ def build_worktree_diff_arguments(*, paths: list[str], staged: bool) -> list[str
     if staged:
         arguments.append("--cached")
     arguments += ["--no-ext-diff", "--no-color", "--no-textconv", "--", *paths]
+    return arguments
+
+
+def build_partial_worktree_diff_arguments(*, path: str, staged: bool) -> list[str]:
+    """Аргументы diff для Partial Stage (FR-DIFF-08, ТЗ 25.5).
+
+    Команда совпадает с существующими diff-строителями по решениям 24–26 и
+    дополнена обязательными для частичного режима флагами:
+
+    * ``--literal-pathspecs`` — путь не разбирается как glob/pathspec magic;
+    * ``--no-renames`` — переименование не маскируется под один файл: такой diff
+      всё равно неподдерживаем, а явный отказ Git предсказуем;
+    * ``--unified=3`` — patch строится с контекстом, без ``--unidiff-zero``;
+    * ``core.quotePath=false`` и ``--no-textconv`` — Unicode-пути и содержимое
+      приходят в пригодном для patch виде.
+
+    Передаётся ровно один путь после ``--``: patch всегда относится к одному файлу.
+    """
+    if not path:
+        raise ValueError("A path is required for a partial worktree diff")
+    arguments = ["-c", "core.quotePath=false", "--literal-pathspecs", "diff"]
+    if staged:
+        arguments.append("--cached")
+    arguments += [
+        "--no-ext-diff",
+        "--no-color",
+        "--no-textconv",
+        "--no-renames",
+        "--unified=3",
+        "--",
+        path,
+    ]
     return arguments
 
 
@@ -1760,6 +1799,71 @@ class GitRepository:
         return Diff(
             path=path, text=text, old_path=old_path, is_truncated=truncated
         )
+
+    def get_worktree_partial_diff(
+        self, *, path: str, staged: bool, max_chars: int
+    ) -> Diff:
+        """Текст и структура hunks из одного вывода Git для Partial Stage.
+
+        Команда — ``build_partial_worktree_diff_arguments``. ``Diff.text``
+        обрезается общим лимитом для показа, но ``FileDiff.source_fingerprint``
+        всегда считается по полному выводу. Если полный diff длиннее ``max_chars``,
+        частичный режим выключается с причиной ``truncated``: patch из обрезанного
+        текста не строится (FR-DIFF-08).
+
+        Для бинарного файла ``Diff.is_binary=True``, ``text`` пуст и частичный режим
+        также выключен. Для остальных неподдерживаемых случаев парсер заполняет
+        ``FileDiff.unsupported_reason`` и оставляет ``hunks`` пустыми.
+
+        :raises ValueError: ``max_chars`` меньше 1 или путь пуст.
+        :raises GitError: команда Git завершилась с ошибкой.
+        """
+        if max_chars < 1:
+            raise ValueError(f"Diff limit must be positive, got {max_chars}")
+
+        source = DiffSource.STAGED if staged else DiffSource.UNSTAGED
+        result = self._run(
+            build_partial_worktree_diff_arguments(path=path, staged=staged)
+        )
+        raw = result.stdout
+        fingerprint = compute_source_fingerprint(
+            path=path, source=source, text=raw
+        )
+        text, truncated = _truncate_diff(raw, max_chars)
+
+        if is_binary_diff(raw):
+            partial = FileDiff(
+                path=path,
+                source=source,
+                hunks=(),
+                source_fingerprint=fingerprint,
+                is_supported_for_partial=False,
+                unsupported_reason=UNSUPPORTED_BINARY,
+            )
+            return Diff(path=path, text="", is_binary=True, partial=partial)
+
+        if truncated:
+            partial = FileDiff(
+                path=path,
+                source=source,
+                hunks=(),
+                source_fingerprint=fingerprint,
+                is_supported_for_partial=False,
+                unsupported_reason=UNSUPPORTED_TRUNCATED,
+            )
+            return Diff(path=path, text=text, is_truncated=True, partial=partial)
+
+        parsed = parse_unified_diff(raw)
+        partial = FileDiff(
+            path=path,
+            source=source,
+            hunks=parsed.hunks,
+            source_fingerprint=fingerprint,
+            is_supported_for_partial=parsed.unsupported_reason is None,
+            unsupported_reason=parsed.unsupported_reason,
+            header_lines=parsed.header_lines,
+        )
+        return Diff(path=path, text=text, partial=partial)
 
     def stage_files(self, paths: Sequence[str]) -> None:
         """Добавляет выбранные пути в индекс (``git add -- <пути>``).

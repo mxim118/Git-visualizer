@@ -3,7 +3,13 @@
 from git_visualizer.domain.models.branch import Branch
 from git_visualizer.domain.models.changed_file import ChangedFile, FileChange
 from git_visualizer.domain.models.commit import Commit
-from git_visualizer.domain.models.diff import Diff
+from git_visualizer.domain.models.diff import (
+    Diff,
+    DiffHunk,
+    DiffLine,
+    FileDiff,
+    PartialPatch,
+)
 from git_visualizer.domain.models.graph import GraphEdge, GraphLayout, GraphNode, Point
 from git_visualizer.domain.models.identity import GitIdentity, GitIdentityValue
 from git_visualizer.domain.models.ref_label import RefLabel
@@ -19,12 +25,16 @@ __all__ = [
     "ChangedFile",
     "Commit",
     "Diff",
+    "DiffHunk",
+    "DiffLine",
     "FileChange",
+    "FileDiff",
     "GraphEdge",
     "GraphLayout",
     "GraphNode",
     "GitIdentity",
     "GitIdentityValue",
+    "PartialPatch",
     "Point",
     "RefLabel",
     "Remote",

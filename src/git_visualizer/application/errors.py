@@ -545,3 +545,16 @@ class IdentityRefreshError(Exception):
         elif cause is not None:
             lines.append(f"{type(cause).__name__}: {cause}")
         return "\n".join(lines)
+
+
+class PartialPatchError(ValueError):
+    """Ограниченный patch нельзя построить из текущего diff или выбора hunks.
+
+    ``reason`` — код из ``domain.models.diff``, если причина в неподдерживаемом
+    diff (binary, rename, truncated и т. п.); при некорректном выборе hunk он
+    остаётся ``None``. Ошибка не запускает Git и не меняет индекс.
+    """
+
+    def __init__(self, message: str, *, reason: str | None = None) -> None:
+        super().__init__(message)
+        self.reason = reason

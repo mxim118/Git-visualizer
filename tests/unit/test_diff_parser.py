@@ -1,19 +1,32 @@
-"""Unit-тесты разбора списка файлов, бинарного diff и аргументов Git."""
+"""Unit-тесты разбора списка файлов, бинарного diff, структуры hunks и аргументов Git."""
 
 from pathlib import Path
 
 import pytest
 
-from git_visualizer.domain.enums import FileChangeType
+from git_visualizer.domain.enums import DiffLineType, DiffSource, FileChangeType
+from git_visualizer.domain.models.diff import (
+    UNSUPPORTED_AMBIGUOUS,
+    UNSUPPORTED_BINARY,
+    UNSUPPORTED_DELETED,
+    UNSUPPORTED_EMPTY,
+    UNSUPPORTED_RENAME_OR_COPY,
+    UNSUPPORTED_SUBMODULE,
+    UNSUPPORTED_TRUNCATED,
+    UNSUPPORTED_TYPE_CHANGED,
+    compute_source_fingerprint,
+)
 from git_visualizer.infrastructure.git.git_errors import GitOutputParseError
 from git_visualizer.infrastructure.git.git_parser import (
     is_binary_diff,
     parse_name_status,
+    parse_unified_diff,
 )
 from git_visualizer.infrastructure.git.git_repository import (
     GitRepository,
     build_commit_diff_arguments,
     build_commit_files_arguments,
+    build_partial_worktree_diff_arguments,
     _truncate_diff,
 )
 from git_visualizer.infrastructure.git.git_runner import GitResult
@@ -258,3 +271,396 @@ def test_repository_rejects_non_positive_diff_limit() -> None:
             old_path=None,
             max_chars=0,
         )
+
+
+MULTI_HUNK_DIFF = (
+    "diff --git a/файл.txt b/файл.txt\n"
+    "index 1111111..2222222 100644\n"
+    "--- a/файл.txt\n"
+    "+++ b/файл.txt\n"
+    "@@ -1,3 +1,3 @@ раздел\n"
+    " контекст\n"
+    "-старое\n"
+    "+новое\n"
+    " хвост\n"
+    "@@ -10,2 +10,3 @@\n"
+    " line10\n"
+    "+добавлено\n"
+    " line11\n"
+)
+
+
+def test_parse_multiple_hunks_with_line_numbers_and_unicode() -> None:
+    parsed = parse_unified_diff(MULTI_HUNK_DIFF)
+
+    assert parsed.unsupported_reason is None
+    assert parsed.header_lines == (
+        "diff --git a/файл.txt b/файл.txt",
+        "index 1111111..2222222 100644",
+        "--- a/файл.txt",
+        "+++ b/файл.txt",
+    )
+    assert len(parsed.hunks) == 2
+
+    first, second = parsed.hunks
+    assert (first.old_start, first.old_count) == (1, 3)
+    assert (first.new_start, first.new_count) == (1, 3)
+    assert first.header == "@@ -1,3 +1,3 @@ раздел"
+    assert [line.kind for line in first.lines] == [
+        DiffLineType.CONTEXT,
+        DiffLineType.DELETION,
+        DiffLineType.ADDITION,
+        DiffLineType.CONTEXT,
+    ]
+    assert [
+        (line.old_line_number, line.new_line_number) for line in first.lines
+    ] == [(1, 1), (2, None), (None, 2), (3, 3)]
+    assert [line.content for line in first.lines] == [
+        "контекст",
+        "старое",
+        "новое",
+        "хвост",
+    ]
+    assert first.raw_lines == (
+        " контекст",
+        "-старое",
+        "+новое",
+        " хвост",
+    )
+
+    assert (second.old_start, second.old_count) == (10, 2)
+    assert (second.new_start, second.new_count) == (10, 3)
+    assert [
+        (line.kind, line.old_line_number, line.new_line_number)
+        for line in second.lines
+    ] == [
+        (DiffLineType.CONTEXT, 10, 10),
+        (DiffLineType.ADDITION, None, 11),
+        (DiffLineType.CONTEXT, 11, 12),
+    ]
+
+
+def test_parse_omitted_counts_default_to_one() -> None:
+    parsed = parse_unified_diff(
+        "diff --git a/x b/x\n"
+        "--- a/x\n"
+        "+++ b/x\n"
+        "@@ -5 +5 @@\n"
+        "-a\n"
+        "+b\n"
+    )
+
+    assert parsed.unsupported_reason is None
+    hunk = parsed.hunks[0]
+    assert (hunk.old_start, hunk.old_count) == (5, 1)
+    assert (hunk.new_start, hunk.new_count) == (5, 1)
+
+
+def test_parse_keeps_crlf_in_content_and_raw_lines() -> None:
+    parsed = parse_unified_diff(
+        "diff --git a/file.txt b/file.txt\n"
+        "--- a/file.txt\n"
+        "+++ b/file.txt\n"
+        "@@ -1 +1 @@\n"
+        "-old\r\n"
+        "+new\r\n"
+    )
+
+    assert parsed.unsupported_reason is None
+    hunk = parsed.hunks[0]
+    assert [line.content for line in hunk.lines] == ["old\r", "new\r"]
+    assert hunk.raw_lines == ("-old\r", "+new\r")
+
+
+def test_parse_keeps_no_newline_marker_outside_visible_lines() -> None:
+    parsed = parse_unified_diff(
+        "diff --git a/file.txt b/file.txt\n"
+        "--- a/file.txt\n"
+        "+++ b/file.txt\n"
+        "@@ -1 +1 @@\n"
+        "-old\n"
+        "\\ No newline at end of file\n"
+        "+new\n"
+        "\\ No newline at end of file\n"
+    )
+
+    assert parsed.unsupported_reason is None
+    hunk = parsed.hunks[0]
+    assert [line.content for line in hunk.lines] == ["old", "new"]
+    assert hunk.raw_lines == (
+        "-old",
+        "\\ No newline at end of file",
+        "+new",
+        "\\ No newline at end of file",
+    )
+
+
+def test_parse_handles_new_file_with_zero_old_count() -> None:
+    parsed = parse_unified_diff(
+        "diff --git a/new file.txt b/new file.txt\n"
+        "new file mode 100644\n"
+        "index 0000000..1111111\n"
+        "--- /dev/null\n"
+        "+++ b/new file.txt\n"
+        "@@ -0,0 +1,2 @@\n"
+        "+один\n"
+        "+два\n"
+    )
+
+    assert parsed.unsupported_reason is None
+    hunk = parsed.hunks[0]
+    assert (hunk.old_start, hunk.old_count) == (0, 0)
+    assert (hunk.new_start, hunk.new_count) == (1, 2)
+    assert [
+        (line.old_line_number, line.new_line_number) for line in hunk.lines
+    ] == [(None, 1), (None, 2)]
+
+
+def test_parse_keeps_special_characters_in_file_header() -> None:
+    header = 'diff --git "a/папка [1] & $x.txt" "b/папка [1] & $x.txt"'
+    parsed = parse_unified_diff(
+        f'{header}\n'
+        "index 1111111..2222222 100644\n"
+        '--- "a/папка [1] & $x.txt"\n'
+        '+++ "b/папка [1] & $x.txt"\n'
+        "@@ -1 +1 @@\n"
+        "-a\n"
+        "+b\n"
+    )
+
+    assert parsed.unsupported_reason is None
+    assert parsed.header_lines[0] == header
+    assert parsed.header_lines[2] == '--- "a/папка [1] & $x.txt"'
+
+
+@pytest.mark.parametrize("output", ("", "\n", "  \n"))
+def test_empty_diff_is_unsupported(output: str) -> None:
+    assert parse_unified_diff(output).unsupported_reason == UNSUPPORTED_EMPTY
+
+
+def test_binary_diff_is_unsupported() -> None:
+    parsed = parse_unified_diff(
+        "diff --git a/image.png b/image.png\n"
+        "index 1111111..2222222 100644\n"
+        "Binary files a/image.png and b/image.png differ\n"
+    )
+
+    assert parsed.unsupported_reason == UNSUPPORTED_BINARY
+    assert parsed.hunks == ()
+
+
+@pytest.mark.parametrize(
+    ("output", "reason"),
+    [
+        (
+            "diff --git a/x b/x\n"
+            "deleted file mode 100644\n"
+            "index 1111111..0000000\n"
+            "--- a/x\n"
+            "+++ /dev/null\n"
+            "@@ -1 +0,0 @@\n"
+            "-x\n",
+            UNSUPPORTED_DELETED,
+        ),
+        (
+            "diff --git a/old b/new\n"
+            "similarity index 100%\n"
+            "rename from old\n"
+            "rename to new\n",
+            UNSUPPORTED_RENAME_OR_COPY,
+        ),
+        (
+            "diff --git a/copy b/copy2\n"
+            "similarity index 100%\n"
+            "copy from copy\n"
+            "copy to copy2\n",
+            UNSUPPORTED_RENAME_OR_COPY,
+        ),
+        (
+            "diff --git a/x b/x\n"
+            "old mode 100644\n"
+            "new mode 120000\n",
+            UNSUPPORTED_TYPE_CHANGED,
+        ),
+        (
+            "diff --git a/sub b/sub\n"
+            "index 1111111..2222222 160000\n"
+            "--- a/sub\n"
+            "+++ b/sub\n"
+            "@@ -1 +1 @@\n"
+            "-Subproject commit 1111111\n"
+            "+Subproject commit 2222222\n",
+            UNSUPPORTED_SUBMODULE,
+        ),
+        (
+            "diff --git a/sub b/sub\n"
+            "deleted file mode 160000\n"
+            "index 1111111..0000000\n"
+            "--- a/sub\n"
+            "+++ /dev/null\n"
+            "@@ -1 +0,0 @@\n"
+            "-Subproject commit 1111111\n",
+            UNSUPPORTED_SUBMODULE,
+        ),
+    ],
+)
+def test_unsupported_file_kinds_are_reported_by_header(
+    output: str, reason: str
+) -> None:
+    parsed = parse_unified_diff(output)
+
+    assert parsed.unsupported_reason == reason
+    assert parsed.hunks == ()
+
+
+@pytest.mark.parametrize(
+    "output",
+    (
+        "diff --cc file.txt\n"
+        "index 1111111,1111111..2222222\n"
+        "--- a/file.txt\n"
+        "+++ b/file.txt\n"
+        "@@@ -1,1 -1,1 +1,1 @@@\n"
+        "++both\n",
+        "diff --git a/one b/one\n--- a/one\n+++ b/one\n@@ -1 +1 @@\n-a\n+b\n"
+        "diff --git a/two b/two\n--- a/two\n+++ b/two\n@@ -1 +1 @@\n-c\n+d\n",
+        "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ bad @@\n-a\n+b\n",
+        "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n-a\n+b\n",
+        "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n!b\n",
+        "diff --git a/x b/x\n@@ -1 +1 @@\n-a\n+b\n",
+        "just some text\n",
+    ),
+)
+def test_ambiguous_diff_is_unsupported(output: str) -> None:
+    parsed = parse_unified_diff(output)
+
+    assert parsed.unsupported_reason == UNSUPPORTED_AMBIGUOUS
+    assert parsed.hunks == ()
+
+
+def test_partial_diff_arguments_match_required_flags() -> None:
+    arguments = build_partial_worktree_diff_arguments(
+        path="папка/файл [1] & $x.txt", staged=False
+    )
+
+    assert arguments == [
+        "-c",
+        "core.quotePath=false",
+        "--literal-pathspecs",
+        "diff",
+        "--no-ext-diff",
+        "--no-color",
+        "--no-textconv",
+        "--no-renames",
+        "--unified=3",
+        "--",
+        "папка/файл [1] & $x.txt",
+    ]
+
+
+def test_staged_partial_diff_arguments_add_cached_after_diff() -> None:
+    arguments = build_partial_worktree_diff_arguments(path="x.txt", staged=True)
+
+    assert arguments[:6] == [
+        "-c",
+        "core.quotePath=false",
+        "--literal-pathspecs",
+        "diff",
+        "--cached",
+        "--no-ext-diff",
+    ]
+    assert arguments[-2:] == ["--", "x.txt"]
+
+
+def test_partial_diff_arguments_require_a_path() -> None:
+    with pytest.raises(ValueError):
+        build_partial_worktree_diff_arguments(path="", staged=False)
+
+
+def test_repository_returns_text_and_structure_from_one_command() -> None:
+    repository, runner = fake_repository(MULTI_HUNK_DIFF)
+
+    diff = repository.get_worktree_partial_diff(
+        path="файл.txt", staged=False, max_chars=1000
+    )
+
+    assert runner.calls[0][0][:4] == [
+        "-c",
+        "core.quotePath=false",
+        "--literal-pathspecs",
+        "diff",
+    ]
+    assert diff.text == MULTI_HUNK_DIFF
+    assert diff.is_binary is False
+    assert diff.is_truncated is False
+    assert diff.partial is not None
+    assert diff.partial.path == "файл.txt"
+    assert diff.partial.source is DiffSource.UNSTAGED
+    assert diff.partial.is_supported_for_partial is True
+    assert len(diff.partial.hunks) == 2
+    assert diff.partial.source_fingerprint == compute_source_fingerprint(
+        path="файл.txt", source=DiffSource.UNSTAGED, text=MULTI_HUNK_DIFF
+    )
+
+
+def test_repository_marks_staged_partial_source() -> None:
+    repository, runner = fake_repository(MULTI_HUNK_DIFF)
+
+    diff = repository.get_worktree_partial_diff(
+        path="файл.txt", staged=True, max_chars=1000
+    )
+
+    assert runner.calls[0][0][4] == "--cached"
+    assert diff.partial is not None
+    assert diff.partial.source is DiffSource.STAGED
+
+
+def test_repository_disables_partial_mode_for_truncated_diff() -> None:
+    repository, _ = fake_repository(MULTI_HUNK_DIFF)
+
+    diff = repository.get_worktree_partial_diff(
+        path="файл.txt", staged=False, max_chars=40
+    )
+
+    assert diff.is_truncated is True
+    assert diff.text == MULTI_HUNK_DIFF[:40].rsplit("\n", 1)[0] + "\n"
+    assert diff.partial is not None
+    assert diff.partial.is_supported_for_partial is False
+    assert diff.partial.unsupported_reason == UNSUPPORTED_TRUNCATED
+    assert diff.partial.hunks == ()
+    # Отпечаток считается по полному выводу, а не по обрезанному тексту.
+    assert diff.partial.source_fingerprint == compute_source_fingerprint(
+        path="файл.txt", source=DiffSource.UNSTAGED, text=MULTI_HUNK_DIFF
+    )
+    assert diff.partial.source_fingerprint != compute_source_fingerprint(
+        path="файл.txt", source=DiffSource.UNSTAGED, text=diff.text
+    )
+
+
+def test_repository_disables_partial_mode_for_binary_diff() -> None:
+    repository, _ = fake_repository(
+        "diff --git a/image.bin b/image.bin\n"
+        "Binary files a/image.bin and b/image.bin differ\n"
+    )
+
+    diff = repository.get_worktree_partial_diff(
+        path="image.bin", staged=False, max_chars=1000
+    )
+
+    assert diff.is_binary is True
+    assert diff.text == ""
+    assert diff.partial is not None
+    assert diff.partial.is_supported_for_partial is False
+    assert diff.partial.unsupported_reason == UNSUPPORTED_BINARY
+    assert diff.partial.hunks == ()
+
+
+def test_repository_rejects_non_positive_partial_diff_limit() -> None:
+    repository, runner = fake_repository(MULTI_HUNK_DIFF)
+
+    with pytest.raises(ValueError):
+        repository.get_worktree_partial_diff(
+            path="файл.txt", staged=False, max_chars=0
+        )
+
+    assert runner.calls == []
