@@ -178,6 +178,28 @@ class TopBar(QFrame):
         self.fetch_tags_checkbox.setEnabled(False)
         self.fetch_tags_checkbox.toggled.connect(self._update_action_states)
 
+        # Чекбокс «Теги» относится именно к Fetch: общая рамка не даёт принять
+        # его за опцию соседних Pull/Push. Внутри рамки — опция и кнопка Fetch.
+        self.fetch_group = QFrame(self)
+        self.fetch_group.setObjectName("fetch_group")
+        self.fetch_group.setFrameShape(QFrame.Shape.StyledPanel)
+        self.fetch_group.setStyleSheet(
+            "QFrame#fetch_group {"
+            "  background: #f8fafc;"
+            "  border: 1px solid #94a3b8;"
+            "  border-radius: 6px;"
+            "}"
+        )
+        fetch_group_layout = QHBoxLayout(self.fetch_group)
+        fetch_group_layout.setContentsMargins(8, 2, 8, 2)
+        fetch_group_layout.setSpacing(8)
+        fetch_group_layout.addWidget(self.fetch_tags_checkbox)
+        fetch_group_layout.addWidget(self.fetch_button)
+        self.fetch_group.setToolTip(
+            "Fetch выбранного remote. Опция «Теги» добавляет к Fetch "
+            "получение всех тегов (--tags)."
+        )
+
         self.remote_settings_button = self._make_action_button(
             "Настройки remote", "remote_settings_button"
         )
@@ -220,8 +242,7 @@ class TopBar(QFrame):
         layout.addStretch(1)
         layout.addWidget(self.remote_status_label)
         layout.addWidget(self.status_label)
-        layout.addWidget(self.fetch_tags_checkbox)
-        layout.addWidget(self.fetch_button)
+        layout.addWidget(self.fetch_group)
         layout.addWidget(self.pull_button)
         layout.addWidget(self.push_button)
         layout.addWidget(self.refresh_button)

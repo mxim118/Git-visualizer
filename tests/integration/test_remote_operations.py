@@ -626,7 +626,7 @@ def test_gui_delete_remote_branch_does_not_widen_window(
 
         panel = window.workspace_page.branches_panel
         assert panel.select_branch("origin/feature", remote=True)
-        panel.delete_button.click()
+        panel.delete_branch_action.trigger()
 
         wait_until(
             qt_app,

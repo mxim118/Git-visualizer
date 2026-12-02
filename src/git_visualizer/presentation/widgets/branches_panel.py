@@ -1,7 +1,7 @@
-"""Левая панель: локальные и remote-tracking ветки, создание, переключение, upstream.
+"""Левая панель: локальные и remote-tracking ветки, теги, создание и действия.
 
 Виджет не запускает Git. Список веток, признак текущей и настроенный upstream
-приходят из ``BranchService``; нажатия кнопок только испускают сигналы: создание,
+приходят из ``BranchService``; действия только испускают сигналы: создание,
 создание tracking branch, переключение, назначение и снятие upstream, а также
 переименование и удаление веток выполняет MainWindow через Application Services.
 Имя новой ветки и начальный коммит собирает отдельное окно
@@ -10,13 +10,16 @@
 ``UpstreamDialog``, новое имя при переименовании — ``RenameBranchDialog``;
 панель лишь открывает их.
 
-Создание tracking branch доступно из контекстного меню выбранной
-remote-tracking ветки (FR-BRANCH-08, решение 61): панель предлагает короткое имя
-удалённой ветки и разрешает его изменить. «Удалить» действует на выбранную
-локальную ветку (кроме текущей) или на выбранную remote-tracking ветку;
-подтверждение и саму Git-операцию выполняет MainWindow. «Переименовать» доступно
-для любой локальной ветки. Незакоммиченные изменения панель не трогает —
-безопасность переключения обеспечивает Git.
+Внизу панели остались только «Создать ветку» и «Создать тег»: остальные действия
+вынесены в контекстное меню по правому клику на ветке или теге. Меню локальной
+ветки: «Переключиться», «Настроить upstream», «Переименовать», «Удалить»; меню
+remote-tracking ветки: создание локальной tracking branch (FR-BRANCH-08) и
+«Удалить»; меню тега: удаление локального тега, Push и удаление на remote
+(решения 58/61). «Удалить» действует на выбранную локальную ветку (кроме текущей)
+или на выбранную remote-tracking ветку; подтверждение и саму Git-операцию
+выполняет MainWindow. «Переименовать» доступно для любой локальной ветки.
+Незакоммиченные изменения панель не трогает — безопасность переключения
+обеспечивает Git.
 
 Ahead/Behind в списке не отображаются: они показываются только для текущей ветки
 в верхней панели (``TopBar``). В подсказке строки ветки остаётся только имя
@@ -31,7 +34,7 @@ from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QDialog,
-    QGridLayout,
+    QHBoxLayout,
     QLabel,
     QMenu,
     QPushButton,
@@ -131,31 +134,29 @@ class BranchesPanel(QWidget):
         self.track_branch_action.setObjectName("branches_track_action")
         self.track_branch_action.triggered.connect(self._request_track)
 
-        self.switch_button = QPushButton("Переключиться", self)
-        self.switch_button.setObjectName("branches_switch_button")
-        self.switch_button.clicked.connect(self._request_switch)
+        # Действия над ветками живут в контекстном меню: в панели остались
+        # только создание ветки и создание тега.
+        self.switch_branch_action = QAction("Переключиться", self)
+        self.switch_branch_action.setObjectName("branches_switch_action")
+        self.switch_branch_action.triggered.connect(self._request_switch)
 
-        self.create_button = QPushButton("Создать", self)
+        self.upstream_action = QAction("Настроить upstream", self)
+        self.upstream_action.setObjectName("branches_upstream_action")
+        self.upstream_action.triggered.connect(self._request_upstream)
+
+        self.rename_branch_action = QAction("Переименовать", self)
+        self.rename_branch_action.setObjectName("branches_rename_action")
+        self.rename_branch_action.triggered.connect(self._request_rename)
+
+        self.delete_branch_action = QAction("Удалить", self)
+        self.delete_branch_action.setObjectName("branches_delete_action")
+        self.delete_branch_action.triggered.connect(self._request_delete)
+
+        self.create_button = QPushButton("Создать ветку", self)
         self.create_button.setObjectName("branches_create_button")
         self.create_button.clicked.connect(self._request_create)
 
-        self.upstream_button = QPushButton("Настроить upstream", self)
-        self.upstream_button.setObjectName("branches_upstream_button")
-        self.upstream_button.clicked.connect(self._request_upstream)
-
-        self.delete_button = QPushButton("Удалить", self)
-        self.delete_button.setObjectName("branches_delete_button")
-        self.delete_button.clicked.connect(self._request_delete)
-
-        self.rename_button = QPushButton("Переименовать", self)
-        self.rename_button.setObjectName("branches_rename_button")
-        self.rename_button.clicked.connect(self._request_rename)
-
         # Действия над тегами — в той же панели (решения 58/61), без новой панели.
-        self.create_tag_action = QAction("Создать тег…", self)
-        self.create_tag_action.setObjectName("tags_create_action")
-        self.create_tag_action.triggered.connect(self._request_create_tag)
-
         self.delete_tag_action = QAction("Удалить локальный тег…", self)
         self.delete_tag_action.setObjectName("tags_delete_local_action")
         self.delete_tag_action.triggered.connect(self._request_delete_tag)
@@ -174,33 +175,11 @@ class BranchesPanel(QWidget):
         self.create_tag_button.setObjectName("tags_create_button")
         self.create_tag_button.clicked.connect(self._request_create_tag)
 
-        self.delete_tag_button = QPushButton("Удалить тег", self)
-        self.delete_tag_button.setObjectName("tags_delete_button")
-        self.delete_tag_button.clicked.connect(self._request_delete_tag)
-
-        self.push_tag_button = QPushButton("Push тега", self)
-        self.push_tag_button.setObjectName("tags_push_button")
-        self.push_tag_button.clicked.connect(self._request_push_tag)
-
-        self.delete_remote_tag_button = QPushButton("Удалить на remote", self)
-        self.delete_remote_tag_button.setObjectName("tags_delete_remote_button")
-        self.delete_remote_tag_button.clicked.connect(
-            self._request_delete_remote_tag
-        )
-
-        buttons = QGridLayout()
+        buttons = QHBoxLayout()
         buttons.setContentsMargins(0, 0, 0, 0)
-        buttons.setHorizontalSpacing(6)
-        buttons.setVerticalSpacing(6)
-        buttons.addWidget(self.switch_button, 0, 0)
-        buttons.addWidget(self.create_button, 0, 1)
-        buttons.addWidget(self.upstream_button, 1, 0, 1, 2)
-        buttons.addWidget(self.delete_button, 2, 0)
-        buttons.addWidget(self.rename_button, 2, 1)
-        buttons.addWidget(self.create_tag_button, 3, 0, 1, 2)
-        buttons.addWidget(self.delete_tag_button, 4, 0)
-        buttons.addWidget(self.push_tag_button, 4, 1)
-        buttons.addWidget(self.delete_remote_tag_button, 5, 0, 1, 2)
+        buttons.setSpacing(6)
+        buttons.addWidget(self.create_button)
+        buttons.addWidget(self.create_tag_button)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
@@ -424,56 +403,54 @@ class BranchesPanel(QWidget):
         ready = self._loaded and not self._busy
         branch = self.selected_branch
         tag = self.selected_tag
+
+        # В панели — только создание ветки и тега; остальное — в меню.
         self.create_button.setEnabled(ready)
         self.create_button.setToolTip(self._create_tooltip(ready))
-        self.switch_button.setEnabled(
+        can_create_tag = ready and self._selected_commit is not None
+        self.create_tag_button.setEnabled(can_create_tag)
+        self.create_tag_button.setToolTip(self._create_tag_tooltip(ready))
+
+        can_switch = (
             ready
             and branch is not None
             and not branch.is_remote
             and not branch.is_current
         )
-        self.switch_button.setToolTip(self._switch_tooltip(branch))
+        self.switch_branch_action.setEnabled(can_switch)
+        self.switch_branch_action.setToolTip(self._switch_tooltip(branch))
         self.track_branch_action.setEnabled(self._can_track(ready, branch))
         self.track_branch_action.setToolTip(self._track_tooltip(ready, branch))
-        self.upstream_button.setEnabled(
+        can_manage_upstream = (
             ready and branch is not None and not branch.is_remote
         )
-        self.upstream_button.setToolTip(self._upstream_tooltip(branch))
-        self.rename_button.setEnabled(
-            ready and branch is not None and not branch.is_remote
-        )
-        self.rename_button.setToolTip(self._rename_tooltip(ready, branch))
-        self.delete_button.setEnabled(self._can_delete(ready, branch))
-        self.delete_button.setToolTip(self._delete_tooltip(ready, branch))
+        self.upstream_action.setEnabled(can_manage_upstream)
+        self.upstream_action.setToolTip(self._upstream_tooltip(branch))
+        can_rename = ready and branch is not None and not branch.is_remote
+        self.rename_branch_action.setEnabled(can_rename)
+        self.rename_branch_action.setToolTip(self._rename_tooltip(ready, branch))
+        self.delete_branch_action.setEnabled(self._can_delete(ready, branch))
+        self.delete_branch_action.setToolTip(self._delete_tooltip(ready, branch))
 
-        can_create_tag = ready and self._selected_commit is not None
-        for action in (self.create_tag_action, self.create_tag_button):
-            action.setEnabled(can_create_tag)
-        self.create_tag_button.setToolTip(
-            self._create_tag_tooltip(ready)
-        )
         can_manage_tag = ready and tag is not None
-        for action in (self.delete_tag_action, self.delete_tag_button):
-            action.setEnabled(can_manage_tag)
-        self.delete_tag_button.setToolTip(
+        self.delete_tag_action.setEnabled(can_manage_tag)
+        self.delete_tag_action.setToolTip(
             self._tag_action_tooltip(
                 ready, tag, action="Удалить локальный тег", needs_remote=False
             )
         )
         can_push_tag = can_manage_tag and bool(self._remotes)
-        for action in (self.push_tag_action, self.push_tag_button):
-            action.setEnabled(can_push_tag)
-        self.push_tag_button.setToolTip(
+        self.push_tag_action.setEnabled(can_push_tag)
+        self.push_tag_action.setToolTip(
             self._tag_action_tooltip(
-                ready, tag, action="отправить тег на выбранный remote", needs_remote=True
+                ready,
+                tag,
+                action="отправить тег на выбранный remote",
+                needs_remote=True,
             )
         )
-        for action in (
-            self.delete_remote_tag_action,
-            self.delete_remote_tag_button,
-        ):
-            action.setEnabled(can_push_tag)
-        self.delete_remote_tag_button.setToolTip(
+        self.delete_remote_tag_action.setEnabled(can_push_tag)
+        self.delete_remote_tag_action.setToolTip(
             self._tag_action_tooltip(
                 ready,
                 tag,
@@ -692,18 +669,30 @@ class BranchesPanel(QWidget):
             suffix = "Сеть не используется."
         return f"{action.capitalize()} «{tag.name}». {suffix}"
 
-    def _create_context_menu(self, branch: Branch) -> QMenu:
+    def _create_local_branch_context_menu(self) -> QMenu:
+        """Контекстное меню локальной ветки."""
+        menu = QMenu(self.tree)
+        menu.setObjectName("branches_local_context_menu")
+        menu.addAction(self.switch_branch_action)
+        menu.addAction(self.upstream_action)
+        menu.addSeparator()
+        menu.addAction(self.rename_branch_action)
+        menu.addAction(self.delete_branch_action)
+        return menu
+
+    def _create_remote_branch_context_menu(self) -> QMenu:
         """Контекстное меню remote-tracking ветки (решение 61)."""
         menu = QMenu(self.tree)
-        menu.setObjectName("branches_context_menu")
+        menu.setObjectName("branches_remote_context_menu")
         menu.addAction(self.track_branch_action)
+        menu.addSeparator()
+        menu.addAction(self.delete_branch_action)
         return menu
 
     def _create_tag_context_menu(self) -> QMenu:
-        """Контекстное меню тега: создание, удаление, Push (решения 58/61)."""
+        """Контекстное меню тега: удаление и Push (решения 58/61)."""
         menu = QMenu(self.tree)
         menu.setObjectName("tags_context_menu")
-        menu.addAction(self.create_tag_action)
         menu.addAction(self.delete_tag_action)
         menu.addAction(self.push_tag_action)
         menu.addAction(self.delete_remote_tag_action)
@@ -717,10 +706,14 @@ class BranchesPanel(QWidget):
         if isinstance(payload, Tag):
             self.tree.setCurrentItem(item)
             menu = self._create_tag_context_menu()
-        elif isinstance(payload, Branch) and payload.is_remote:
+        elif isinstance(payload, Branch):
             # Действие относится к ветке под курсором, даже если она не была выбрана.
             self.tree.setCurrentItem(item)
-            menu = self._create_context_menu(payload)
+            menu = (
+                self._create_remote_branch_context_menu()
+                if payload.is_remote
+                else self._create_local_branch_context_menu()
+            )
         else:
             return
         menu.exec(self.tree.viewport().mapToGlobal(position))
@@ -753,9 +746,9 @@ class BranchesPanel(QWidget):
             return
         self.create_branch_requested.emit(dialog.branch_name, dialog.start_point)
 
-    def _request_switch(self) -> None:
+    def _request_switch(self, _checked: bool = False) -> None:
         branch = self.selected_branch
-        if branch is None or not self.switch_button.isEnabled():
+        if branch is None or not self.switch_branch_action.isEnabled():
             return
         self.switch_branch_requested.emit(branch.name)
 
@@ -770,9 +763,9 @@ class BranchesPanel(QWidget):
         if local_name:
             self.track_branch_requested.emit(branch.name, local_name)
 
-    def _request_upstream(self) -> None:
+    def _request_upstream(self, _checked: bool = False) -> None:
         branch = self.selected_branch
-        if branch is None or not self.upstream_button.isEnabled():
+        if branch is None or not self.upstream_action.isEnabled():
             return
         dialog = self._create_upstream_dialog(branch)
         if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -784,9 +777,9 @@ class BranchesPanel(QWidget):
         if upstream:
             self.set_upstream_requested.emit(branch.name, upstream)
 
-    def _request_rename(self) -> None:
+    def _request_rename(self, _checked: bool = False) -> None:
         branch = self.selected_branch
-        if branch is None or not self.rename_button.isEnabled():
+        if branch is None or not self.rename_branch_action.isEnabled():
             return
         dialog = self._create_rename_dialog(branch)
         if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -795,9 +788,9 @@ class BranchesPanel(QWidget):
         if new_name and new_name != branch.name:
             self.rename_branch_requested.emit(branch.name, new_name)
 
-    def _request_delete(self) -> None:
+    def _request_delete(self, _checked: bool = False) -> None:
         branch = self.selected_branch
-        if branch is None or not self.delete_button.isEnabled():
+        if branch is None or not self.delete_branch_action.isEnabled():
             return
         if branch.is_remote:
             target = self.remote_branch_target(branch)
@@ -824,18 +817,18 @@ class BranchesPanel(QWidget):
 
     def _request_delete_tag(self, _checked: bool = False) -> None:
         tag = self.selected_tag
-        if tag is None or not self.delete_tag_button.isEnabled():
+        if tag is None or not self.delete_tag_action.isEnabled():
             return
         self.delete_tag_requested.emit(tag.name)
 
     def _request_push_tag(self, _checked: bool = False) -> None:
         tag = self.selected_tag
-        if tag is None or not self.push_tag_button.isEnabled():
+        if tag is None or not self.push_tag_action.isEnabled():
             return
         self.push_tag_requested.emit(tag.name)
 
     def _request_delete_remote_tag(self, _checked: bool = False) -> None:
         tag = self.selected_tag
-        if tag is None or not self.delete_remote_tag_button.isEnabled():
+        if tag is None or not self.delete_remote_tag_action.isEnabled():
             return
         self.delete_remote_tag_requested.emit(tag.name)

@@ -3707,7 +3707,7 @@ def test_upstream_set_action_uses_selected_non_current_branch(
         )
         assert panel.select_branch("dev")
 
-        panel.upstream_button.click()
+        panel.upstream_action.trigger()
 
         wait_until(
             qt_app,
@@ -3735,7 +3735,7 @@ def test_upstream_unset_action_uses_selected_branch(
         install_fake_upstream_dialog(panel, upstream=None, unset=True)
         assert panel.select_branch("dev")
 
-        panel.upstream_button.click()
+        panel.upstream_action.trigger()
 
         wait_until(qt_app, lambda: branch_service.upstreams_unset == ["dev"])
         wait_until(
@@ -3913,7 +3913,7 @@ def test_rename_branch_uses_dialog_and_emits_old_and_new_names(
         panel._create_rename_dialog = make_dialog  # type: ignore[method-assign]
         assert panel.select_branch("dev")
 
-        panel.rename_button.click()
+        panel.rename_branch_action.trigger()
 
         wait_until(
             qt_app,
@@ -3961,7 +3961,7 @@ def test_rename_branch_failure_reports_git_reason(
         )
         assert panel.select_branch("dev")
 
-        panel.rename_button.click()
+        panel.rename_branch_action.trigger()
 
         wait_until(qt_app, lambda: bool(shown))
         title, error, message = shown[0]
@@ -3989,13 +3989,13 @@ def test_delete_local_branch_requires_confirmation_with_exact_name(
         )
         assert panel.select_branch("dev")
 
-        panel.delete_button.click()
+        panel.delete_branch_action.trigger()
 
         assert [branch.name for branch in confirmations] == ["dev"]
         assert branch_service.deleted == []
         assert window.statusBar().currentMessage() == "Удаление ветки отменено."
         assert panel.select_branch("main")
-        assert not panel.delete_button.isEnabled()
+        assert not panel.delete_branch_action.isEnabled()
     finally:
         window.close()
 
@@ -4013,7 +4013,7 @@ def test_delete_local_branch_runs_after_confirmation(
         )
         assert panel.select_branch("dev")
 
-        panel.delete_button.click()
+        panel.delete_branch_action.trigger()
 
         wait_until(qt_app, lambda: branch_service.deleted == ["dev"])
         wait_until(
@@ -4044,7 +4044,7 @@ def test_delete_remote_branch_confirmation_names_target_and_upstreams(
         )
         assert panel.select_branch("origin/main", remote=True)
 
-        panel.delete_button.click()
+        panel.delete_branch_action.trigger()
 
         assert confirmations == [("origin", "main", ("dev",))]
         assert remote_service.delete_requests == []
@@ -4068,7 +4068,7 @@ def test_delete_remote_branch_runs_after_confirmation_and_updates_status(
         )
         assert panel.select_branch("origin/main", remote=True)
 
-        panel.delete_button.click()
+        panel.delete_branch_action.trigger()
 
         wait_until(
             qt_app,
@@ -4296,14 +4296,14 @@ def test_delete_local_tag_requires_confirmation_with_exact_name(
         )
         assert panel.select_tag("v1")
 
-        panel.delete_tag_button.click()
+        panel.delete_tag_action.trigger()
 
         assert [tag.name for tag in confirmations] == ["v1"]
         assert tag_service.deleted == []
         assert window.statusBar().currentMessage() == "Удаление тега отменено."
 
         monkeypatch.setattr(window, "_confirm_delete_tag", lambda tag: True)
-        panel.delete_tag_button.click()
+        panel.delete_tag_action.trigger()
         wait_until(qt_app, lambda: tag_service.deleted == ["v1"])
         wait_until(
             qt_app,
@@ -4323,7 +4323,7 @@ def test_push_tag_uses_selected_remote(
         panel = window.workspace_page.branches_panel
         assert panel.select_tag("v2")
 
-        panel.push_tag_button.click()
+        panel.push_tag_action.trigger()
 
         wait_until(
             qt_app,
@@ -4354,7 +4354,7 @@ def test_delete_remote_tag_requires_confirmation_names_remote_and_tag(
         )
         assert panel.select_tag("v1")
 
-        panel.delete_remote_tag_button.click()
+        panel.delete_remote_tag_action.trigger()
 
         assert confirmations == [("origin", "v1")]
         assert remote_service.deleted_tags == []
@@ -4365,7 +4365,7 @@ def test_delete_remote_tag_requires_confirmation_names_remote_and_tag(
         monkeypatch.setattr(
             window, "_confirm_delete_remote_tag", lambda remote, tag: True
         )
-        panel.delete_remote_tag_button.click()
+        panel.delete_remote_tag_action.trigger()
         wait_until(
             qt_app,
             lambda: remote_service.deleted_tags == [("origin", "v1")],

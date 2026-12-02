@@ -627,7 +627,7 @@ def test_gui_tags_section_graph_and_local_delete(
 
         monkeypatch.setattr(window, "_confirm_delete_tag", lambda tag: True)
         assert panel.select_tag("v1")
-        panel.delete_tag_button.click()
+        panel.delete_tag_action.trigger()
 
         wait_until(
             qt_app,

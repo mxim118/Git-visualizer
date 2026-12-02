@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+from PySide6.QtWidgets import QFrame
+
 from git_visualizer.domain.models import (
     BranchTrackingStatus,
     Remote,
@@ -104,6 +106,21 @@ def test_fetch_tags_checkbox_requires_remote_and_is_reset_on_clear(qt_app) -> No
     assert not bar.fetch_tags_checkbox.isChecked()
     assert not bar.fetch_tags_checkbox.isEnabled()
     assert bar.include_tags is False
+
+
+def test_fetch_button_and_tags_checkbox_share_a_framed_group(qt_app) -> None:
+    bar = TopBar()
+    bar.set_repository(repository())
+    bar.set_remotes((Remote(name="origin"),))
+
+    # Галочка «Теги» — опция Fetch, а не Pull/Push: общая рамка делает связь
+    # видимой.
+    assert bar.fetch_group.objectName() == "fetch_group"
+    assert bar.fetch_group.frameShape() == QFrame.Shape.StyledPanel
+    assert bar.fetch_group.isAncestorOf(bar.fetch_tags_checkbox)
+    assert bar.fetch_group.isAncestorOf(bar.fetch_button)
+    assert not bar.fetch_group.isAncestorOf(bar.pull_button)
+    assert "Теги" in bar.fetch_group.toolTip()
 
 
 def test_detached_head_and_unborn_repository_disable_pull_and_push(qt_app) -> None:

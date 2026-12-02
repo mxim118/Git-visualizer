@@ -526,7 +526,7 @@ def test_gui_creates_and_switches_branch_and_refreshes_graph_refs_changes(
         wait_until(qt_app, lambda: not window.workspace_page.changes_panel.changes)
 
         assert panel.select_branch("main")
-        panel.switch_button.click()
+        panel.switch_branch_action.trigger()
 
         wait_until(
             qt_app,

@@ -491,7 +491,7 @@ def test_gui_sets_and_unsets_upstream_for_selected_non_current_branch(
         choose_in_upstream_dialog(
             qt_app, window, upstream="origin/main", unset=False
         )
-        panel.upstream_button.click()
+        panel.upstream_action.trigger()
 
         wait_until(
             qt_app,
@@ -526,7 +526,7 @@ def test_gui_sets_and_unsets_upstream_for_selected_non_current_branch(
         assert "Отслеживает: origin/main" in item.toolTip(0)
 
         choose_in_upstream_dialog(qt_app, window, upstream=None, unset=True)
-        panel.upstream_button.click()
+        panel.upstream_action.trigger()
 
         wait_until(qt_app, lambda: upstream_of(git, repo, "dev") == "")
         wait_until(
@@ -566,7 +566,7 @@ def test_gui_top_bar_shows_ahead_behind_for_current_branch(
         choose_in_upstream_dialog(
             qt_app, window, upstream="origin/main", unset=False
         )
-        panel.upstream_button.click()
+        panel.upstream_action.trigger()
 
         wait_until(
             qt_app,
@@ -606,11 +606,11 @@ def test_gui_upstream_works_with_detached_head(
 
         # Ни одна ветка не текущая: upstream назначается выбранной ветке.
         assert panel.select_branch("main")
-        assert panel.upstream_button.isEnabled()
+        assert panel.upstream_action.isEnabled()
         choose_in_upstream_dialog(
             qt_app, window, upstream="origin/main", unset=False
         )
-        panel.upstream_button.click()
+        panel.upstream_action.trigger()
 
         wait_until(
             qt_app,
@@ -628,9 +628,9 @@ def test_gui_upstream_works_with_detached_head(
         assert rev(git, repo, "HEAD") == detached_at
 
         assert panel.select_branch("main")
-        assert panel.upstream_button.isEnabled()
+        assert panel.upstream_action.isEnabled()
         choose_in_upstream_dialog(qt_app, window, upstream=None, unset=True)
-        panel.upstream_button.click()
+        panel.upstream_action.trigger()
 
         wait_until(qt_app, lambda: upstream_of(git, repo, "main") == "")
         assert git(repo, "branch", "--show-current").strip() == ""
