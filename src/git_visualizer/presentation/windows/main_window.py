@@ -2473,7 +2473,9 @@ class MainWindow(QMainWindow):
         self._changes_operation = None
         text = remote_progress_text(context)
         short_text = remote_progress_short_text(context)
-        self.workspace_page.set_busy(True, short_text)
+        # Ход операции показывает отдельная метка remote_status_label; общий
+        # индикатор занятости не дублирует её текст и остаётся «Загрузка…».
+        self.workspace_page.set_busy(True)
         self.workspace_page.changes_panel.set_busy(True)
         self.workspace_page.top_bar.show_remote_progress(
             text, short_text=short_text
