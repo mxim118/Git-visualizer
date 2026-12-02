@@ -14,6 +14,26 @@ from git_visualizer.domain.models import Commit, Diff, FileChange, Repository
 DEFAULT_MAX_DIFF_CHARS = 200_000
 
 
+def truncate_diff_text(text: str, max_chars: int) -> tuple[str, bool]:
+    """Обрезает длинный текст diff по границе строки.
+
+    Возвращает текст и признак обрезки. Используется и Infrastructure (diff
+    одного файла), и Application (сводный текст Stash), чтобы ограничение размера
+    действовало одинаково.
+
+    :raises ValueError: ``max_chars`` меньше 1.
+    """
+    if max_chars < 1:
+        raise ValueError(f"Diff limit must be positive, got {max_chars}")
+    if len(text) <= max_chars:
+        return text, False
+    cut = text[:max_chars]
+    newline = cut.rfind("\n")
+    if newline >= 0:
+        cut = cut[: newline + 1]
+    return cut, True
+
+
 class DiffService:
     def __init__(
         self,

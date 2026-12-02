@@ -85,6 +85,14 @@ class WorkspacePage(QWidget):
     changes_unstage_all_requested = Signal()
     changes_discard_requested = Signal(object)  # ChangedFile
     changes_commit_requested = Signal()  # открыть окно сообщения коммита
+    stash_refresh_requested = Signal()
+    stash_create_requested = Signal(str)  # сообщение
+    stash_show_requested = Signal(object)  # StashEntry
+    stash_apply_requested = Signal(object)  # StashEntry
+    stash_pop_requested = Signal(object)  # StashEntry
+    stash_drop_requested = Signal(object)  # StashEntry
+    stash_selection_changed = Signal()
+    stash_tab_activated = Signal()
     branch_create_requested = Signal(str, object)  # имя, hash коммита или None
     branch_switch_requested = Signal(str)  # имя локальной ветки
     branch_track_requested = Signal(str, str)  # remote-tracking ветка, локальное имя
@@ -213,6 +221,28 @@ class WorkspacePage(QWidget):
         )
         self.changes_panel.commit_requested.connect(
             self.changes_commit_requested
+        )
+        self.changes_panel.stash_refresh_requested.connect(
+            self.stash_refresh_requested
+        )
+        self.changes_panel.stash_create_requested.connect(
+            self.stash_create_requested
+        )
+        self.changes_panel.stash_show_requested.connect(
+            self.stash_show_requested
+        )
+        self.changes_panel.stash_apply_requested.connect(
+            self.stash_apply_requested
+        )
+        self.changes_panel.stash_pop_requested.connect(self.stash_pop_requested)
+        self.changes_panel.stash_drop_requested.connect(
+            self.stash_drop_requested
+        )
+        self.changes_panel.stash_selection_changed.connect(
+            self.stash_selection_changed
+        )
+        self.changes_panel.stash_tab_activated.connect(
+            self.stash_tab_activated
         )
         self.branches_panel.create_branch_requested.connect(
             self.branch_create_requested

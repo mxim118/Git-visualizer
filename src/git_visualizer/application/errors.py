@@ -8,7 +8,7 @@
 from pathlib import Path
 
 from git_visualizer.domain.enums import IdentityField, IdentityScope
-from git_visualizer.domain.models import GitIdentity
+from git_visualizer.domain.models import GitIdentity, StashEntry
 
 
 class RepositoryOpenError(Exception):
@@ -325,6 +325,94 @@ class InvalidTagMessageError(ValueError):
     def __init__(self, tag_name: str) -> None:
         super().__init__(f"Annotated tag message is empty: {tag_name!r}")
         self.tag_name = tag_name
+
+
+# Причины недоступности создания Stash (FR-STASH-01).
+STASH_UNSUPPORTED_UNBORN = "unborn"
+STASH_UNSUPPORTED_UNMERGED = "unmerged"
+
+
+class InvalidStashMessageError(ValueError):
+    """Сообщение Stash обязательно, непустое после trim и однострочное (FR-STASH-01).
+
+    ``git stash`` не читает сообщение из stdin, поэтому оно передаётся через
+    ``--message``. CR/LF и управляющие символы нельзя безопасно передать как
+    одну строку argv; пустое сообщение не подставляется автоматически.
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(
+            "Stash message must not be empty and must be a single line: "
+            f"{message!r}"
+        )
+        self.message = message
+
+
+class StashEmptyError(Exception):
+    """Сохранять нечего: в рабочей директории и индексе нет изменений."""
+
+    def __init__(self) -> None:
+        super().__init__("No local changes to save to Stash")
+
+
+class StashUnsupportedStateError(Exception):
+    """Stash недоступен в текущем состоянии репозитория.
+
+    ``reason`` — ``STASH_UNSUPPORTED_UNBORN`` (нет первого коммита) или
+    ``STASH_UNSUPPORTED_UNMERGED`` (есть конфликтующие файлы). До запуска Git
+    состояние проверяется по ``git status``/HEAD, поэтому команда не выполняется.
+    """
+
+    def __init__(self, *, reason: str) -> None:
+        super().__init__(f"Stash is not supported in this repository state: {reason}")
+        self.reason = reason
+
+
+class StashNotFoundError(Exception):
+    """Запись Stash больше не существует или её selector устарел (FR-STASH-02).
+
+    Перед действием Application заново читает список и ищет запись по commit hash,
+    а не по ``stash@{n}``. Если hash не найден, Git не запускается: приложение не
+    может применить или удалить другую запись.
+    """
+
+    def __init__(self, entry: StashEntry) -> None:
+        super().__init__(
+            "Stash entry is no longer present: "
+            f"{entry.selector} ({entry.commit_hash})"
+        )
+        self.entry = entry
+        self.selector = entry.selector
+        self.commit_hash = entry.commit_hash
+
+
+class StashApplyConflictError(Exception):
+    """Apply/Pop создал конфликт: stash сохраняется, разрешение не выполняется.
+
+    Git мог оставить unmerged-состояние. Приложение перечитывает status и
+    показывает конфликтные файлы существующим механизмом Changes; автоматический
+    Abort/Reset и повторное применение не выполняются.
+    """
+
+    def __init__(self, entry: StashEntry) -> None:
+        super().__init__(
+            "Stash apply produced conflicts; the stash entry is kept: "
+            f"{entry.selector} ({entry.commit_hash})"
+        )
+        self.entry = entry
+
+
+class StashWorktreeNotCleanError(Exception):
+    """Apply/Pop запрещён: рабочая директория или индекс не пусты (FR-STASH-04).
+
+    Проверка выполняется по актуальному ``git status`` до запуска Git, чтобы не
+    смешивать сохранённые изменения с незакоммиченными.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Stash apply/pop requires a clean working tree and index"
+        )
 
 
 class RemoteBranchCleanupError(Exception):

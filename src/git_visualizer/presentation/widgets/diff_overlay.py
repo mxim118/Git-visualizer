@@ -19,7 +19,14 @@ from PySide6.QtWidgets import (
 )
 
 from git_visualizer.domain.enums import FileChangeType
-from git_visualizer.domain.models import ChangedFile, Commit, Diff, FileChange
+from git_visualizer.domain.models import (
+    ChangedFile,
+    Commit,
+    Diff,
+    FileChange,
+    StashEntry,
+)
+from git_visualizer.presentation.stash_texts import format_stash_date
 from git_visualizer.presentation.widgets.diff_view import DiffView
 
 _CHANGE_LABELS: dict[FileChangeType, str] = {
@@ -154,6 +161,32 @@ class DiffOverlay(QWidget):
             base_text=worktree_diff_base_text(changed_file, staged),
         )
 
+    # --- запись Stash ---
+
+    def show_stash_loading(self, entry: StashEntry) -> None:
+        """Открывает панель и показывает, что содержимое Stash загружается."""
+        self._show(
+            "Загрузка содержимого Stash…",
+            title=stash_diff_title(entry),
+            base_text=stash_diff_base_text(entry),
+        )
+
+    def show_stash_content(self, entry: StashEntry, diff: Diff) -> None:
+        """Показывает tracked и untracked diff выбранной записи Stash."""
+        self._open()
+        self.diff_view.show_diff(
+            diff,
+            title=stash_diff_title(entry),
+            base_text=stash_diff_base_text(entry),
+        )
+
+    def show_stash_error(self, entry: StashEntry, message: str) -> None:
+        self._show(
+            message,
+            title=stash_diff_title(entry),
+            base_text=stash_diff_base_text(entry),
+        )
+
     # --- общее ---
 
     def hide_overlay(self) -> None:
@@ -215,6 +248,21 @@ def worktree_diff_base_text(changed_file: ChangedFile, staged: bool) -> str:
     if changed_file.is_conflicted:
         return _CONFLICT_BASE_TEXT
     return _STAGED_BASE_TEXT if staged else _UNSTAGED_BASE_TEXT
+
+
+def stash_diff_title(entry: StashEntry) -> str:
+    """Заголовок панели содержимого Stash: selector и сообщение записи."""
+    message = entry.message.strip() or "без сообщения"
+    return f"Stash {entry.selector}: {message}"
+
+
+def stash_diff_base_text(entry: StashEntry) -> str:
+    """База показа Stash: hash, дата и состав tracked/untracked."""
+    return (
+        f"Запись {entry.selector} · {entry.short_hash} · "
+        f"{format_stash_date(entry.created_at)}. Показаны отслеживаемые изменения "
+        "и, если они сохранены, untracked-файлы (третий родитель Stash)."
+    )
 
 
 def _display_path(change: ChangedFile | FileChange) -> str:

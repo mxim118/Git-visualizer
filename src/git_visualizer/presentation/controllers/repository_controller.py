@@ -54,6 +54,7 @@ from git_visualizer.domain.models import (
     RefLabel,
     Remote,
     Repository,
+    StashEntry,
     Tag,
 )
 from git_visualizer.presentation.workers.task_runner import TaskFailure, TaskRunner
@@ -82,6 +83,20 @@ class WorkspaceData:
     tracking_statuses: Mapping[str, BranchTrackingStatus | None] = field(
         default_factory=dict
     )
+
+
+@dataclass(frozen=True, kw_only=True)
+class StashOperationContext:
+    """Параметры запущенной операции Stash для сообщений и подтверждений.
+
+    ``operation`` — ``"create"``, ``"apply"``, ``"pop"`` или ``"drop"``.
+    ``entry`` заполнен для действий с записью, ``message`` — только для создания.
+    Контекст не зависит от Qt и передаётся через сигналы ``stash_operation_*``.
+    """
+
+    operation: str
+    entry: StashEntry | None = None
+    message: str | None = None
 
 
 class RepositoryController(QObject):
@@ -126,6 +141,18 @@ class RepositoryController(QObject):
     changes_operation_started = Signal()
     changes_operation_succeeded = Signal()
     changes_operation_failed = Signal(object)  # TaskFailure
+
+    stash_loading = Signal()
+    stash_loaded = Signal(object)  # tuple[StashEntry, ...]
+    stash_load_failed = Signal(object)  # TaskFailure
+
+    stash_operation_started = Signal(object)  # StashOperationContext
+    stash_operation_succeeded = Signal(object, object)  # контекст, результат
+    stash_operation_failed = Signal(object, object)  # контекст, TaskFailure
+
+    stash_content_loading = Signal(object)  # StashEntry
+    stash_content_loaded = Signal(object, object)  # StashEntry, Diff
+    stash_content_failed = Signal(object, object)  # StashEntry, TaskFailure
 
     commit_started = Signal()
     commit_succeeded = Signal()
@@ -454,6 +481,108 @@ class RepositoryController(QObject):
         self.changes_loading.emit()
         task.succeeded.connect(partial(self._handle_changes_loaded, session))
         task.failed.connect(partial(self._handle_changes_failed, session))
+        return True
+
+    def load_stashes(self) -> bool:
+        """Запускает фоновое чтение списка Stash.
+
+        Список читается отдельно от статуса рабочей директории и загружается
+        лениво при открытии вкладки Stash, после операций и по кнопке обновления.
+
+        :return: ``True``, если задача поставлена; ``False`` — репозиторий не
+            открыт или список уже загружается.
+        """
+        repository = self._repository
+        if repository is None:
+            return False
+        session = self._session
+        task = self._runner.submit(
+            partial(self._changes_service.get_stashes, repository),
+            name="stashes",
+            key=f"stashes:{session}",
+        )
+        if task is None:
+            return False
+        self.stash_loading.emit()
+        task.succeeded.connect(partial(self._handle_stashes_loaded, session))
+        task.failed.connect(partial(self._handle_stashes_failed, session))
+        return True
+
+    def create_stash(self, message: str) -> bool:
+        """Сохраняет изменения в новый Stash в фоновой задаче (FR-STASH-01).
+
+        Делит ключ с операциями с индексом и коммитом: создание Stash меняет
+        рабочую директорию и индекс и не должно выполняться параллельно.
+
+        :return: ``True``, если задача поставлена; ``False`` — репозиторий не
+            открыт или другая операция уже выполняется.
+        """
+        repository = self._repository
+        if repository is None:
+            return False
+        context = StashOperationContext(operation="create", message=message)
+        return self._submit_stash_operation(
+            context,
+            partial(self._changes_service.create_stash, repository, message),
+        )
+
+    def apply_stash(self, entry: StashEntry) -> bool:
+        """Применяет Stash, сохраняя запись (FR-STASH-04)."""
+        repository = self._repository
+        if repository is None:
+            return False
+        context = StashOperationContext(operation="apply", entry=entry)
+        return self._submit_stash_operation(
+            context,
+            partial(self._changes_service.apply_stash, repository, entry),
+        )
+
+    def pop_stash(self, entry: StashEntry) -> bool:
+        """Применяет Stash и удаляет запись только при успехе (FR-STASH-05)."""
+        repository = self._repository
+        if repository is None:
+            return False
+        context = StashOperationContext(operation="pop", entry=entry)
+        return self._submit_stash_operation(
+            context,
+            partial(self._changes_service.pop_stash, repository, entry),
+        )
+
+    def drop_stash(self, entry: StashEntry) -> bool:
+        """Удаляет выбранную запись Stash в фоновой задаче (FR-STASH-06)."""
+        repository = self._repository
+        if repository is None:
+            return False
+        context = StashOperationContext(operation="drop", entry=entry)
+        return self._submit_stash_operation(
+            context,
+            partial(self._changes_service.drop_stash, repository, entry),
+        )
+
+    def load_stash_content(self, entry: StashEntry) -> bool:
+        """Запускает фоновое чтение содержимого Stash (FR-STASH-03).
+
+        :return: ``True``, если задача поставлена; ``False`` — репозиторий не
+            открыт или содержимое этой записи уже загружается.
+        """
+        repository = self._repository
+        if repository is None:
+            return False
+        session = self._session
+        task = self._runner.submit(
+            partial(self._changes_service.get_stash_content, repository, entry),
+            name="stash-content",
+            key=f"stash-content:{session}:{entry.commit_hash}",
+        )
+        if task is None:
+            return False
+        self.stash_content_loading.emit(entry)
+        task.succeeded.connect(
+            partial(self._handle_stash_content_loaded, session, entry)
+        )
+        task.failed.connect(
+            partial(self._handle_stash_content_failed, session, entry)
+        )
         return True
 
     def stage_file(self, changed_file: ChangedFile) -> bool:
@@ -1229,6 +1358,42 @@ class RepositoryController(QObject):
         )
         return True
 
+    def _submit_stash_operation(
+        self,
+        context: StashOperationContext,
+        work: Callable[[], object],
+    ) -> bool:
+        """Запускает операцию Stash; список и статус обновляются при любом исходе.
+
+        Используется общий ключ ``changes-operation:<session>``: Stash меняет
+        рабочую директорию, индекс или ``refs/stash`` и не должен конкурировать с
+        stage/unstage, коммитом, ветками и тегами.
+        """
+        session = self._session
+        task = self._runner.submit(
+            work,
+            name=f"stash-{context.operation}",
+            key=f"changes-operation:{session}",
+        )
+        if task is None:
+            return False
+        self.stash_operation_started.emit(context)
+        task.succeeded.connect(
+            partial(
+                self._handle_stash_operation_succeeded,
+                session,
+                context,
+            )
+        )
+        task.failed.connect(
+            partial(
+                self._handle_stash_operation_failed,
+                session,
+                context,
+            )
+        )
+        return True
+
     def _submit_changes_operation(
         self, name: str, operation: Callable[..., object], *args
     ) -> bool:
@@ -1508,6 +1673,64 @@ class RepositoryController(QObject):
         # Частичный отказ Git или устаревший список: обновляем статус, чтобы
         # пользователь видел фактическое состояние перед повтором.
         self.load_changes()
+
+    def _handle_stashes_loaded(
+        self, session: int, entries: tuple[StashEntry, ...]
+    ) -> None:
+        if session != self._session:
+            return
+        self.stash_loaded.emit(entries)
+
+    def _handle_stashes_failed(self, session: int, failure: TaskFailure) -> None:
+        if session != self._session:
+            return
+        self.stash_load_failed.emit(failure)
+
+    def _handle_stash_operation_succeeded(
+        self,
+        session: int,
+        context: StashOperationContext,
+        result: object = None,
+    ) -> None:
+        if session != self._session:
+            return
+        self.stash_operation_succeeded.emit(context, result)
+        # Drop меняет только refs/stash — статус рабочей директории не трогаем.
+        # Create/Apply/Pop меняют рабочую директорию и/или индекс, поэтому
+        # перечитываются и Changes, и список Stash.
+        if context.operation != "drop":
+            self.load_changes()
+        self.load_stashes()
+
+    def _handle_stash_operation_failed(
+        self,
+        session: int,
+        context: StashOperationContext,
+        failure: TaskFailure,
+    ) -> None:
+        if session != self._session:
+            return
+        self.stash_operation_failed.emit(context, failure)
+        # Для конфликта Apply/Pop перечитывание status обязательно: Changes
+        # показывает unmerged-файлы существующим механизмом. Список Stash тоже
+        # перечитывается — запись при конфликте должна остаться, а selector
+        # мог измениться.
+        self.load_changes()
+        self.load_stashes()
+
+    def _handle_stash_content_loaded(
+        self, session: int, entry: StashEntry, diff: Diff
+    ) -> None:
+        if session != self._session:
+            return
+        self.stash_content_loaded.emit(entry, diff)
+
+    def _handle_stash_content_failed(
+        self, session: int, entry: StashEntry, failure: TaskFailure
+    ) -> None:
+        if session != self._session:
+            return
+        self.stash_content_failed.emit(entry, failure)
 
     def _handle_commit_succeeded(self, session: int, _result: object = None) -> None:
         if session != self._session:

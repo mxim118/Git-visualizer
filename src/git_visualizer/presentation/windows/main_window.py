@@ -37,6 +37,7 @@ from git_visualizer.application.errors import (
     InitConfirmationRequiredError,
     NotAGitRepositoryError,
     RemoteBranchCleanupError,
+    StashApplyConflictError,
 )
 from git_visualizer.application.services.changes_service import ChangesService
 from git_visualizer.application.services.identity_service import (
@@ -57,10 +58,12 @@ from git_visualizer.domain.models import (
     FileChange,
     GitIdentity,
     Repository,
+    StashEntry,
     Tag,
 )
 from git_visualizer.presentation.controllers.repository_controller import (
     RepositoryController,
+    StashOperationContext,
     WorkspaceData,
 )
 from git_visualizer.presentation.dialogs.identity_dialog import IdentityDialog
@@ -95,6 +98,14 @@ from git_visualizer.presentation.remote_texts import (
     remote_user_message,
 )
 from git_visualizer.presentation.settings import AppSettings
+from git_visualizer.presentation.stash_texts import (
+    stash_drop_confirmation,
+    stash_error_title,
+    stash_pop_is_partial,
+    stash_progress_text,
+    stash_success_text,
+    stash_user_message,
+)
 from git_visualizer.presentation.widgets.changes_panel import (
     discard_confirmation,
     scope_details,
@@ -180,6 +191,12 @@ _CLOSE_TASK_LABELS: dict[str, str] = {
     "stage-all": "добавление всех изменений в индекс",
     "unstage-all": "удаление всех изменений из индекса",
     "discard-file": "отмена изменений файла",
+    "stashes": "загрузка списка Stash",
+    "stash-create": "сохранение Stash",
+    "stash-apply": "применение Stash",
+    "stash-pop": "применение Stash с удалением",
+    "stash-drop": "удаление записи Stash",
+    "stash-content": "загрузка содержимого Stash",
     "remote-fetch": "Fetch",
     "remote-pull": "Pull",
     "remote-push": "Push",
@@ -273,6 +290,10 @@ class MainWindow(QMainWindow):
         self._changes_operation: str | None = None
         # Diff какого файла обновить после операции: (путь, секция после операции).
         self._pending_worktree_diff_refresh: tuple[str, bool] | None = None
+        # Итог операции Stash показывается после перечитывания списка: успех нельзя
+        # показывать до того, как интерфейс увидел новое состояние (ТЗ 24).
+        self._pending_stash_success: str | None = None
+        self._pending_stash_partial: str | None = None
         # Начальная точка создаваемой ветки для текста ошибки, если Git не нашёл коммит.
         self._branch_start_point: str | None = None
         # Upstream, который назначается выбранной ветке: нужен для отчёта об успехе
@@ -525,6 +546,30 @@ class MainWindow(QMainWindow):
         self.workspace_page.changes_commit_requested.connect(
             self._open_commit_overlay
         )
+        self.workspace_page.stash_tab_activated.connect(
+            self._on_stash_tab_activated
+        )
+        self.workspace_page.stash_refresh_requested.connect(
+            self._on_stash_refresh_requested
+        )
+        self.workspace_page.stash_create_requested.connect(
+            self._on_stash_create_requested
+        )
+        self.workspace_page.stash_show_requested.connect(
+            self._on_stash_show_requested
+        )
+        self.workspace_page.stash_apply_requested.connect(
+            self._on_stash_apply_requested
+        )
+        self.workspace_page.stash_pop_requested.connect(
+            self._on_stash_pop_requested
+        )
+        self.workspace_page.stash_drop_requested.connect(
+            self._on_stash_drop_requested
+        )
+        self.workspace_page.stash_selection_changed.connect(
+            self._on_stash_selection_changed
+        )
         self.workspace_page.branch_create_requested.connect(
             self._on_branch_create_requested
         )
@@ -611,6 +656,27 @@ class MainWindow(QMainWindow):
         )
         self._controller.changes_operation_failed.connect(
             self._on_changes_operation_failed
+        )
+        self._controller.stash_loading.connect(self._on_stash_loading)
+        self._controller.stash_loaded.connect(self._on_stash_loaded)
+        self._controller.stash_load_failed.connect(self._on_stash_load_failed)
+        self._controller.stash_operation_started.connect(
+            self._on_stash_operation_started
+        )
+        self._controller.stash_operation_succeeded.connect(
+            self._on_stash_operation_succeeded
+        )
+        self._controller.stash_operation_failed.connect(
+            self._on_stash_operation_failed
+        )
+        self._controller.stash_content_loading.connect(
+            self._on_stash_content_loading
+        )
+        self._controller.stash_content_loaded.connect(
+            self._on_stash_content_loaded
+        )
+        self._controller.stash_content_failed.connect(
+            self._on_stash_content_failed
         )
         self._controller.commit_started.connect(self._on_commit_started)
         self._controller.commit_succeeded.connect(self._on_commit_succeeded)
@@ -1092,6 +1158,8 @@ class MainWindow(QMainWindow):
         self._close_identity_dialog()
         self._pending_worktree_diff_refresh = None
         self._changes_operation = None
+        self._pending_stash_success = None
+        self._pending_stash_partial = None
         self._reset_branch_operation()
         self._pending_workspace_status = None
         self._pending_tag_reveal = None
@@ -1200,6 +1268,8 @@ class MainWindow(QMainWindow):
         self._close_identity_dialog()
         self._pending_worktree_diff_refresh = None
         self._changes_operation = None
+        self._pending_stash_success = None
+        self._pending_stash_partial = None
         self._reset_branch_operation()
         self._pending_workspace_status = None
         self._pending_tag_reveal = None
@@ -1245,6 +1315,8 @@ class MainWindow(QMainWindow):
             self._workspace_update_in_progress = False
         # Статус рабочей директории — отдельный запрос: он меняется независимо от HEAD.
         self._controller.load_changes()
+        self._update_stash_context()
+        self._ensure_stashes_loaded()
         if self._pending_workspace_status is not None:
             self.statusBar().showMessage(self._pending_workspace_status)
             self._pending_workspace_status = None
@@ -1443,7 +1515,7 @@ class MainWindow(QMainWindow):
         """
         kind = self._diff_overlay_kind
         self._hide_diff_overlay()
-        if kind != "worktree":
+        if kind not in ("worktree", "stash"):
             self.workspace_page.clear_file_selection()
 
     def _hide_diff_overlay(self) -> None:
@@ -1488,6 +1560,7 @@ class MainWindow(QMainWindow):
     def _on_changes_loaded(self, changes: tuple[ChangedFile, ...]) -> None:
         panel = self.workspace_page.changes_panel
         panel.set_changes(changes)
+        self._update_stash_context()
         self.commit_overlay.update_staged_count(len(panel.staged_files))
         self._apply_pending_diff_refresh()
         if changes:
@@ -1506,6 +1579,7 @@ class MainWindow(QMainWindow):
         self.workspace_page.changes_panel.set_error(
             "Не удалось загрузить изменения."
         )
+        self._update_stash_context()
         self.statusBar().showMessage("Не удалось загрузить изменения.")
         self._show_error("Не удалось загрузить изменения", failure.exception)
 
@@ -1692,6 +1766,276 @@ class MainWindow(QMainWindow):
             operation, "Не удалось изменить индекс"
         )
         self._show_error(title, failure.exception)
+
+    # --- Stash: вкладка панели Changes ---
+
+    def _update_stash_context(self) -> None:
+        """Передаёт вкладке Stash признаки HEAD, изменений и unmerged.
+
+        Create доступен только при существующем HEAD, отсутствии конфликтов и
+        наличии изменений; Apply/Pop — только при чистой рабочей директории и
+        индексе. Точные проверки повторяются в Application перед запуском Git.
+        """
+        repository = self._controller.repository
+        panel = self.workspace_page.changes_panel
+        changes = panel.changes
+        panel.set_stash_context(
+            has_head=repository is not None and not repository.is_unborn,
+            has_changes=bool(changes),
+            has_unmerged=any(change.is_conflicted for change in changes),
+        )
+
+    def _on_stash_tab_activated(self) -> None:
+        """Вкладка Stash открыта: список читается лениво при первом показе."""
+        self._ensure_stashes_loaded()
+
+    def _ensure_stashes_loaded(self) -> None:
+        """Загружает список Stash, если вкладка открыта и он ещё не загружен."""
+        if self._controller.repository is None:
+            return
+        panel = self.workspace_page.changes_panel
+        if not panel.is_stash_tab_active:
+            return
+        if panel.stash_panel.is_loaded or panel.stash_panel.is_loading:
+            return
+        if not self._controller.load_stashes():
+            self.statusBar().showMessage("Список Stash уже загружается…")
+
+    def _on_stash_refresh_requested(self) -> None:
+        """Ручное обновление списка Stash (кнопка вкладки)."""
+        if self._controller.repository is None:
+            return
+        if not self._controller.load_stashes():
+            self.statusBar().showMessage("Список Stash уже загружается…")
+
+    def _on_stash_create_requested(self, message: str) -> None:
+        """Сохраняет staged/unstaged/untracked изменения в новый Stash."""
+        if self._controller.repository is None:
+            return
+        self._hide_stash_diff()
+        self._pending_stash_success = None
+        self._pending_stash_partial = None
+        if not self._controller.create_stash(message):
+            self.statusBar().showMessage(
+                "Другая операция с индексом уже выполняется…"
+            )
+
+    def _on_stash_show_requested(self, entry: StashEntry) -> None:
+        """Открывает содержимое записи в существующем DiffOverlay."""
+        if self._controller.repository is None:
+            return
+        if not self._controller.load_stash_content(entry):
+            self.statusBar().showMessage(
+                "Содержимое этой записи Stash уже загружается…"
+            )
+
+    def _on_stash_apply_requested(self, entry: StashEntry) -> None:
+        """Применяет Stash, сохраняя запись (FR-STASH-04)."""
+        if self._controller.repository is None:
+            return
+        if not self._stash_worktree_is_clean():
+            self.statusBar().showMessage(
+                "Перед восстановлением Stash сохраните или уберите текущие "
+                "изменения."
+            )
+            return
+        self._hide_stash_diff()
+        self._pending_stash_success = None
+        self._pending_stash_partial = None
+        if not self._controller.apply_stash(entry):
+            self.statusBar().showMessage(
+                "Другая операция с индексом уже выполняется…"
+            )
+
+    def _on_stash_pop_requested(self, entry: StashEntry) -> None:
+        """Применяет Stash и удаляет запись только при успехе (FR-STASH-05)."""
+        if self._controller.repository is None:
+            return
+        if not self._stash_worktree_is_clean():
+            self.statusBar().showMessage(
+                "Перед восстановлением Stash сохраните или уберите текущие "
+                "изменения."
+            )
+            return
+        self._hide_stash_diff()
+        self._pending_stash_success = None
+        self._pending_stash_partial = None
+        if not self._controller.pop_stash(entry):
+            self.statusBar().showMessage(
+                "Другая операция с индексом уже выполняется…"
+            )
+
+    def _on_stash_drop_requested(self, entry: StashEntry) -> None:
+        """Удаляет одну запись после подтверждения с message и коротким hash."""
+        if self._controller.repository is None:
+            return
+        if not self._confirm_stash_drop(entry):
+            return
+        self._pending_stash_success = None
+        self._pending_stash_partial = None
+        if not self._controller.drop_stash(entry):
+            self.statusBar().showMessage(
+                "Другая операция с индексом уже выполняется…"
+            )
+
+    def _on_stash_selection_changed(self) -> None:
+        """Выбрана другая запись: открытый diff Stash относится к прежней."""
+        if self._diff_overlay_kind == "stash":
+            self._hide_diff_overlay()
+
+    def _confirm_stash_drop(self, entry: StashEntry) -> bool:
+        """Подтверждает необратимый Drop; по умолчанию выбран отказ."""
+        confirmation = stash_drop_confirmation(entry)
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle(confirmation.title)
+        box.setText(confirmation.question)
+        box.setInformativeText(confirmation.warning)
+        box.setDetailedText(confirmation.details)
+        box.setStandardButtons(
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        return box.exec() == QMessageBox.StandardButton.Yes
+
+    def _on_stash_loading(self) -> None:
+        self.workspace_page.changes_panel.set_stash_loading()
+        if self.workspace_page.changes_panel.is_stash_tab_active:
+            self.statusBar().showMessage("Загрузка списка Stash…")
+
+    def _on_stash_loaded(self, entries: tuple[StashEntry, ...]) -> None:
+        panel = self.workspace_page.changes_panel
+        panel.set_stash_entries(entries)
+        self._update_stash_context()
+        if (
+            self._diff_overlay_kind == "stash"
+            and panel.selected_stash_entry is None
+        ):
+            self._hide_diff_overlay()
+        self._apply_pending_stash_result()
+
+    def _on_stash_load_failed(self, failure: TaskFailure) -> None:
+        panel = self.workspace_page.changes_panel
+        panel.set_stash_error("Не удалось загрузить список Stash.")
+        pending = self._pending_stash_success
+        self._pending_stash_success = None
+        self._pending_stash_partial = None
+        if pending is not None:
+            message = (
+                "Операция со Stash выполнена, но обновить список Stash не "
+                "удалось. Повторно выполнять её не нужно: нажмите «Обновить» "
+                "на вкладке Stash."
+            )
+            self.statusBar().showMessage(
+                "Операция выполнена, но список Stash не обновлён."
+            )
+            self._show_error(
+                "Stash: не удалось обновить список",
+                failure.exception,
+                message=message,
+            )
+            return
+        self.statusBar().showMessage("Не удалось загрузить список Stash.")
+        self._show_error("Не удалось загрузить Stash", failure.exception)
+
+    def _apply_pending_stash_result(self) -> None:
+        """Показывает итог операции после перечитывания списка Stash."""
+        message = self._pending_stash_success
+        partial = self._pending_stash_partial
+        self._pending_stash_success = None
+        self._pending_stash_partial = None
+        if message is None:
+            return
+        self.workspace_page.changes_panel.set_stash_status(message)
+        self.statusBar().showMessage(message)
+        if partial is not None:
+            self._show_notice("Stash применён частично", partial)
+
+    def _on_stash_operation_started(
+        self, context: StashOperationContext
+    ) -> None:
+        self._pending_stash_success = None
+        self._pending_stash_partial = None
+        self.workspace_page.changes_panel.set_stash_busy(True)
+        # Stash меняет index/worktree: Stage/Unstage/Commit не должны стартовать
+        # параллельно, даже если пользователь переключится на вкладку Changes.
+        self.workspace_page.changes_panel.set_busy(True)
+        self._hide_stash_diff()
+        self.statusBar().showMessage(stash_progress_text(context.operation))
+
+    def _on_stash_operation_succeeded(
+        self, context: StashOperationContext, result: object
+    ) -> None:
+        panel = self.workspace_page.changes_panel
+        panel.set_stash_busy(False)
+        panel.set_busy(False)
+        if context.operation == "create":
+            panel.clear_stash_message()
+        message = stash_success_text(context.operation, result)
+        self._pending_stash_success = message
+        if stash_pop_is_partial(result):
+            self._pending_stash_partial = message
+        self.statusBar().showMessage("Обновление списка Stash…")
+
+    def _on_stash_operation_failed(
+        self, context: StashOperationContext, failure: TaskFailure
+    ) -> None:
+        self._pending_stash_success = None
+        self._pending_stash_partial = None
+        panel = self.workspace_page.changes_panel
+        panel.set_stash_busy(False)
+        panel.set_busy(False)
+        self._hide_stash_diff()
+        title = stash_error_title(context.operation)
+        message = stash_user_message(
+            failure.exception,
+            operation=context.operation,
+            entry=context.entry,
+        )
+        if isinstance(failure.exception, StashApplyConflictError):
+            # Конфликт показываем существующим механизмом Changes: переключаемся
+            # на список файлов, где unmerged-файлы уже отображаются.
+            panel.show_changes_tab()
+        self.statusBar().showMessage(f"{title}.")
+        self._show_error(title, failure.exception, message=message)
+
+    def _on_stash_content_loading(self, entry: StashEntry) -> None:
+        if not self._is_selected_stash(entry):
+            return
+        self._diff_overlay_kind = "stash"
+        self.diff_overlay.show_stash_loading(entry)
+
+    def _on_stash_content_loaded(self, entry: StashEntry, diff: Diff) -> None:
+        if self._diff_overlay_kind != "stash" or not self._is_selected_stash(entry):
+            return
+        self._diff_overlay_kind = "stash"
+        self.diff_overlay.show_stash_content(entry, diff)
+
+    def _on_stash_content_failed(
+        self, entry: StashEntry, failure: TaskFailure
+    ) -> None:
+        if self._diff_overlay_kind != "stash" or not self._is_selected_stash(entry):
+            return
+        self._diff_overlay_kind = "stash"
+        self.diff_overlay.show_stash_error(
+            entry, "Не удалось загрузить содержимое Stash."
+        )
+        self._show_error(stash_error_title("show"), failure.exception)
+
+    def _is_selected_stash(self, entry: StashEntry) -> bool:
+        selected = self.workspace_page.changes_panel.selected_stash_entry
+        return (
+            selected is not None
+            and selected.commit_hash == entry.commit_hash
+        )
+
+    def _stash_worktree_is_clean(self) -> bool:
+        """Apply/Pop разрешены только при пустом status (включая untracked)."""
+        return not self.workspace_page.changes_panel.changes
+
+    def _hide_stash_diff(self) -> None:
+        if self._diff_overlay_kind == "stash":
+            self._hide_diff_overlay()
 
     # --- создание коммита ---
 

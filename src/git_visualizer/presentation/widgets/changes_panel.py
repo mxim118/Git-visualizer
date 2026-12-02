@@ -19,6 +19,12 @@
 слева от ``Diff``/``Commit`` и действует на выбранную строку. Подтверждение с
 предупреждением строит MainWindow по текстам ``discard_confirmation``; у
 неотслеживаемого файла оно другое — удаляется сам файл.
+
+Stash — вкладка внутри этой же панели (решение 58), а не отдельная основная
+панель: ``StashPanel`` показывает список записей, создание, Apply/Pop/Drop и
+передаёт запрос показа содержимого в существующий ``DiffOverlay``. Сигналы
+вкладки пересылаются наружу как ``stash_*``; ``stash_tab_activated`` сообщает,
+что список пора загрузить (лениво, при первом открытии вкладки).
 """
 
 from __future__ import annotations
@@ -36,6 +42,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QSplitter,
+    QTabWidget,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -43,7 +50,8 @@ from PySide6.QtWidgets import (
 )
 
 from git_visualizer.domain.enums import FileChangeType
-from git_visualizer.domain.models import ChangedFile
+from git_visualizer.domain.models import ChangedFile, StashEntry
+from git_visualizer.presentation.widgets.stash_panel import StashPanel
 
 _CHANGE_LABELS: dict[FileChangeType, str] = {
     FileChangeType.ADDED: "добавлен",
@@ -111,6 +119,14 @@ class ChangesPanel(QWidget):
     unstage_all_requested = Signal()
     discard_requested = Signal(object)  # ChangedFile
     commit_requested = Signal()  # открыть окно сообщения коммита
+    stash_refresh_requested = Signal()
+    stash_create_requested = Signal(str)  # сообщение
+    stash_show_requested = Signal(object)  # StashEntry
+    stash_apply_requested = Signal(object)  # StashEntry
+    stash_pop_requested = Signal(object)  # StashEntry
+    stash_drop_requested = Signal(object)  # StashEntry
+    stash_selection_changed = Signal()
+    stash_tab_activated = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -123,10 +139,6 @@ class ChangesPanel(QWidget):
         self._selected_is_staged = False
         self._loaded = False
         self._busy = False
-
-        title = QLabel("Изменения")
-        title.setObjectName("changes_panel_title")
-        title.setStyleSheet("font-weight: 600;")
 
         self.status_label = QLabel(_NOT_LOADED_TEXT)
         self.status_label.setObjectName("changes_status")
@@ -157,7 +169,6 @@ class ChangesPanel(QWidget):
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(8)
-        header.addWidget(title)
         header.addWidget(self.status_label, 1)
         header.addWidget(self.discard_button)
         header.addWidget(self.diff_button)
@@ -221,11 +232,33 @@ class ChangesPanel(QWidget):
         self.splitter.setStretchFactor(1, 1)
         self.splitter.setSizes([1, 1])
 
+        self.changes_page = QWidget(self)
+        self.changes_page.setObjectName("changes_files_page")
+        changes_layout = QVBoxLayout(self.changes_page)
+        changes_layout.setContentsMargins(0, 0, 0, 0)
+        changes_layout.setSpacing(6)
+        changes_layout.addLayout(header)
+        changes_layout.addWidget(self.splitter, 1)
+
+        self.stash_panel = StashPanel(self)
+        self.tabs = QTabWidget(self)
+        self.tabs.setObjectName("changes_tabs")
+        self.tabs.addTab(self.changes_page, "Изменения")
+        self._stash_tab_index = self.tabs.addTab(self.stash_panel, "Stash")
+        self.tabs.currentChanged.connect(self._on_tab_changed)
+
+        self.stash_panel.refresh_requested.connect(self.stash_refresh_requested)
+        self.stash_panel.create_requested.connect(self.stash_create_requested)
+        self.stash_panel.show_requested.connect(self.stash_show_requested)
+        self.stash_panel.apply_requested.connect(self.stash_apply_requested)
+        self.stash_panel.pop_requested.connect(self.stash_pop_requested)
+        self.stash_panel.drop_requested.connect(self.stash_drop_requested)
+        self.stash_panel.selection_changed.connect(self.stash_selection_changed)
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 6, 8, 8)
         layout.setSpacing(6)
-        layout.addLayout(header)
-        layout.addWidget(self.splitter, 1)
+        layout.addWidget(self.tabs, 1)
 
         self.clear()
 
@@ -333,6 +366,79 @@ class ChangesPanel(QWidget):
         self._update_action_buttons()
         self.status_label.setText(_NOT_LOADED_TEXT)
         self.refresh_button.setEnabled(True)
+        self.stash_panel.clear()
+        self._update_stash_tab_title()
+
+    # --- Stash: вкладка внутри этой панели ---
+
+    @property
+    def is_stash_tab_active(self) -> bool:
+        """Открыта ли вкладка Stash (список загружается лениво при активации)."""
+        return self.tabs.currentIndex() == self._stash_tab_index
+
+    def show_changes_tab(self) -> None:
+        """Переключает на список изменений (например, чтобы показать конфликт)."""
+        self.tabs.setCurrentIndex(0)
+
+    def set_stash_context(
+        self,
+        *,
+        has_head: bool,
+        has_changes: bool,
+        has_unmerged: bool,
+    ) -> None:
+        """Передаёт вкладке доступность Create/Apply/Pop."""
+        self.stash_panel.set_context(
+            has_head=has_head,
+            has_changes=has_changes,
+            has_unmerged=has_unmerged,
+        )
+
+    def set_stash_loading(self) -> None:
+        """Показывает, что список Stash читается из Git."""
+        self.stash_panel.set_loading()
+        self._update_stash_tab_title()
+
+    def set_stash_entries(self, entries: Sequence[StashEntry]) -> None:
+        """Заполняет список Stash; выбор сохраняется по commit hash."""
+        self.stash_panel.set_entries(entries)
+        self._update_stash_tab_title()
+
+    def set_stash_error(self, message: str) -> None:
+        """Показывает ошибку чтения списка Stash."""
+        self.stash_panel.set_error(message)
+        self._update_stash_tab_title()
+
+    def set_stash_busy(self, busy: bool) -> None:
+        """Блокирует действия вкладки Stash на время операции."""
+        self.stash_panel.set_busy(busy)
+
+    def set_stash_status(self, message: str) -> None:
+        """Показывает итог операции Stash после перечитывания списка."""
+        self.stash_panel.set_status(message)
+
+    def clear_stash_message(self) -> None:
+        """Очищает поле сообщения после успешного создания Stash."""
+        self.stash_panel.clear_message()
+
+    @property
+    def stash_entries(self) -> tuple[StashEntry, ...]:
+        return self.stash_panel.entries
+
+    @property
+    def selected_stash_entry(self) -> StashEntry | None:
+        return self.stash_panel.selected_entry
+
+    def _on_tab_changed(self, index: int) -> None:
+        if index == self._stash_tab_index:
+            self.stash_tab_activated.emit()
+
+    def _update_stash_tab_title(self) -> None:
+        title = "Stash"
+        entries = self.stash_panel.entries
+        if self.stash_panel.is_loaded and entries:
+            title = f"Stash ({len(entries)})"
+        self.tabs.setTabText(self._stash_tab_index, title)
 
     @property
     def changes(self) -> tuple[ChangedFile, ...]:

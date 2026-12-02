@@ -5,6 +5,11 @@
 и отменяет незакоммиченные изменения выбранного файла. Ограничение размера diff
 задаётся здесь, в Application; презентация только рисует готовый ``Diff``.
 
+Stash (FR-STASH-01–06) живёт в этой же зоне изменений: сервис читает список,
+создаёт сохраняемую запись, собирает содержимое tracked/untracked частей и
+выполняет Apply/Pop/Drop. Перед действием selector сверяется с устойчивым hash,
+а Apply/Pop требуют чистого status. ``refs/stash`` в историю не добавляется.
+
 Один файл может иметь оба изменения (``MM``/``AM``): ``ChangedFile`` хранит их
 независимо. Неотслеживаемый файл diff не имеет (Git о нём ничего не знает до
 ``git add``), поэтому такой запрос отклоняется ``ValueError`` — Presentation
@@ -18,13 +23,28 @@ Stage/Unstage не отменяют изменения рабочей дирек
 длины командной строки на больших наборах файлов.
 """
 
+import re
 import time
 from collections.abc import Sequence
+from dataclasses import dataclass
 
-from git_visualizer.application.errors import UntrackedFileDeleteError
-from git_visualizer.application.ports import GitRepositoryFactory
-from git_visualizer.application.services.diff_service import DEFAULT_MAX_DIFF_CHARS
-from git_visualizer.domain.models import ChangedFile, Diff, Repository
+from git_visualizer.application.errors import (
+    STASH_UNSUPPORTED_UNBORN,
+    STASH_UNSUPPORTED_UNMERGED,
+    InvalidStashMessageError,
+    StashApplyConflictError,
+    StashEmptyError,
+    StashNotFoundError,
+    StashUnsupportedStateError,
+    StashWorktreeNotCleanError,
+    UntrackedFileDeleteError,
+)
+from git_visualizer.application.ports import GitRepositoryFactory, GitRepositoryPort
+from git_visualizer.application.services.diff_service import (
+    DEFAULT_MAX_DIFF_CHARS,
+    truncate_diff_text,
+)
+from git_visualizer.domain.models import ChangedFile, Diff, Repository, StashEntry
 from git_visualizer.infrastructure.git.git_errors import GitCommandError
 
 # Паузы перед повтором ``git status`` после временного отказа чтения ``.git/config``.
@@ -34,6 +54,43 @@ from git_visualizer.infrastructure.git.git_errors import GitCommandError
 # поэтому пауза в 50–100 мс возвращает нормальный результат. Настоящая проблема прав
 # (ACL, занятый файл) повторится и после пауз и будет показана как обычно.
 _CONFIG_READ_RETRY_DELAYS: tuple[float, ...] = (0.05, 0.1)
+
+# Символы, которые нельзя передать в `git stash --message`: сообщение обязано
+# быть одной строкой. LF/CR входят в диапазон, поэтому отдельно не проверяются.
+_STASH_MESSAGE_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+
+_STASH_TRACKED_HEADER = "Отслеживаемые изменения (git stash show)"
+_STASH_UNTRACKED_HEADER = (
+    "Неотслеживаемые файлы (untracked, третий родитель Stash)"
+)
+
+
+@dataclass(frozen=True, kw_only=True)
+class StashPopResult:
+    """Итог Pop: применились ли изменения и удалилась ли запись.
+
+    ``entry_removed=False`` — Git завершился успешно, но запись осталась в
+    списке. Application показывает частичный успех и перечитывает список; повторно
+    применять изменения автоматически запрещено (FR-STASH-05).
+    """
+
+    entry: StashEntry
+    entry_removed: bool
+
+
+def normalize_stash_message(message: str) -> str:
+    """Проверяет сообщение Stash и возвращает его без окружающих пробелов.
+
+    Сообщение обязательно: ``git stash`` не читает stdin и с пустым ``--message``
+    не сохраняет запись. Оно должно быть одной строкой — CR/LF и прочие
+    управляющие символы отклоняются до запуска Git.
+
+    :raises InvalidStashMessageError: сообщение пустое или не однострочное.
+    """
+    text = message.strip()
+    if not text or _STASH_MESSAGE_CONTROL_CHARS.search(text):
+        raise InvalidStashMessageError(message)
+    return text
 
 
 class ChangesService:
@@ -202,6 +259,190 @@ class ChangesService:
             return
         git.restore_files(_operation_paths(changed_file))
 
+    # --- Stash (FR-STASH-01–06) ---
+
+    def get_stashes(self, repository: Repository) -> tuple[StashEntry, ...]:
+        """Список Stash в порядке Git (новейшая запись первой).
+
+        :raises GitError: ошибка запуска или выполнения Git.
+        :raises GitOutputParseError: вывод Git не удалось разобрать.
+        """
+        return self._git_repository_factory(repository.path).get_stashes()
+
+    def create_stash(
+        self, repository: Repository, message: str
+    ) -> None:
+        """Сохраняет tracked и untracked изменения, включая staged-состояние.
+
+        До запуска Git проверяются: сообщение (непустое, однострочное), наличие
+        первого коммита, отсутствие unmerged-файлов и наличие изменений. Пустой
+        status означает, что сохранять нечего: ``git stash push`` в этом случае
+        завершается кодом 0 без записи, поэтому команда не запускается.
+        Ignored-файлы не входят в stash; ``--all`` и ``git clean`` не используются.
+
+        Список после создания перечитывает вызывающий вместе с остальным
+        состоянием: если это чтение не удастся, операция уже выполнена и
+        интерфейс покажет частичный успех, а не отказ Git.
+
+        :raises InvalidStashMessageError: сообщение пустое или не однострочное.
+        :raises StashUnsupportedStateError: HEAD unborn или есть unmerged-файлы.
+        :raises StashEmptyError: изменений нет.
+        :raises GitError: Git отказал (hooks, права, внутренняя ошибка).
+        """
+        text = normalize_stash_message(message)
+        git = self._git_repository_factory(repository.path)
+        if git.get_head_commit() is None:
+            raise StashUnsupportedStateError(reason=STASH_UNSUPPORTED_UNBORN)
+        changes = git.get_status()
+        if any(change.is_conflicted for change in changes):
+            raise StashUnsupportedStateError(reason=STASH_UNSUPPORTED_UNMERGED)
+        if not changes:
+            raise StashEmptyError()
+        git.push_stash(text)
+
+    def get_stash_content(
+        self, repository: Repository, entry: StashEntry
+    ) -> Diff:
+        """Содержимое Stash: tracked-часть и untracked-часть (FR-STASH-03).
+
+        Tracked-часть берётся через ``git stash show --stat/--patch``. Если у
+        stash-коммита есть третий родитель (``--include-untracked``), его
+        содержимое показывается через ``git diff-tree --root ... <hash>^3``.
+        ``git stash show --include-untracked`` не используется: для Git 2.23 он
+        не документирован.
+
+        Запись ищется по commit hash в свежем списке: selector мог измениться.
+        Просмотр не меняет index и рабочую директорию.
+
+        :raises StashNotFoundError: запись больше не существует.
+        :raises GitError: Git отказал при чтении содержимого.
+        """
+        git = self._git_repository_factory(repository.path)
+        current = self._resolve_stash_entry(git, entry)
+        tracked_stat = git.get_stash_show(current.selector, patch=False)
+        tracked_patch = git.get_stash_show(current.selector, patch=True)
+
+        untracked_stat = ""
+        untracked_patch = ""
+        parents = git.get_stash_parents(current.commit_hash)
+        if len(parents) > 3:
+            untracked_stat = git.get_stash_untracked_show(
+                current.commit_hash, patch=False
+            )
+            untracked_patch = git.get_stash_untracked_show(
+                current.commit_hash, patch=True
+            )
+
+        text = _stash_content_text(
+            tracked_stat=tracked_stat,
+            tracked_patch=tracked_patch,
+            untracked_stat=untracked_stat,
+            untracked_patch=untracked_patch,
+        )
+        text, truncated = truncate_diff_text(text, self._max_diff_chars)
+        return Diff(path=current.selector, text=text, is_truncated=truncated)
+
+    def apply_stash(self, repository: Repository, entry: StashEntry) -> None:
+        """Применяет Stash, сохраняя запись: ``git stash apply --index``.
+
+        Разрешено только при чистом рабочем дереве и индексе. Selector берётся
+        из свежего списка, найденного по commit hash. При конфликте запись
+        остаётся, а ``StashApplyConflictError`` сообщает об этом вызывающему;
+        автоматический Abort/Reset не выполняется.
+
+        :raises StashNotFoundError: запись больше не существует.
+        :raises StashWorktreeNotCleanError: рабочая директория или индекс не пусты.
+        :raises StashApplyConflictError: применение создало конфликт.
+        :raises GitError: другая ошибка Git.
+        """
+        git = self._git_repository_factory(repository.path)
+        current = self._resolve_stash_entry(git, entry)
+        self._ensure_clean_for_stash(git)
+        try:
+            git.apply_stash(current.selector)
+        except GitCommandError as error:
+            self._raise_if_stash_conflicted(git, current, error)
+            raise
+
+    def pop_stash(
+        self, repository: Repository, entry: StashEntry
+    ) -> StashPopResult:
+        """Применяет Stash и удаляет запись только при успехе Git.
+
+        При конфликте Git завершается ошибкой и оставляет запись; приложение не
+        выполняет Drop после Apply. Если Git сообщил об успехе, но запись всё ещё
+        в списке, возвращается ``entry_removed=False`` — вызывающий показывает
+        частичный успех и перечитывает список, не повторяя применение.
+
+        :raises StashNotFoundError: запись больше не существует.
+        :raises StashWorktreeNotCleanError: рабочая директория или индекс не пусты.
+        :raises StashApplyConflictError: применение создало конфликт.
+        :raises GitError: другая ошибка Git.
+        """
+        git = self._git_repository_factory(repository.path)
+        current = self._resolve_stash_entry(git, entry)
+        self._ensure_clean_for_stash(git)
+        try:
+            git.pop_stash(current.selector)
+        except GitCommandError as error:
+            self._raise_if_stash_conflicted(git, current, error)
+            raise
+        entries = git.get_stashes()
+        entry_removed = not any(
+            item.commit_hash == current.commit_hash for item in entries
+        )
+        return StashPopResult(entry=current, entry_removed=entry_removed)
+
+    def drop_stash(self, repository: Repository, entry: StashEntry) -> None:
+        """Удаляет выбранную запись после подтверждения (FR-STASH-06).
+
+        Selector берётся из свежего списка по commit hash; рабочая директория,
+        индекс и другие записи не меняются. При отказе Git запись остаётся.
+
+        :raises StashNotFoundError: запись больше не существует.
+        :raises GitError: Git отказал.
+        """
+        git = self._git_repository_factory(repository.path)
+        current = self._resolve_stash_entry(git, entry)
+        git.drop_stash(current.selector)
+
+    @staticmethod
+    def _resolve_stash_entry(
+        git: GitRepositoryPort, entry: StashEntry
+    ) -> StashEntry:
+        """Ищет запись по устойчивому commit hash в свежем списке Stash.
+
+        ``stash@{n}`` не используется как идентификатор: после создания или
+        удаления записей он указывает на другой commit. Если hash не найден,
+        выбрасывается ``StashNotFoundError`` и Git-действие не выполняется.
+        """
+        for current in git.get_stashes():
+            if current.commit_hash == entry.commit_hash:
+                return current
+        raise StashNotFoundError(entry)
+
+    @staticmethod
+    def _ensure_clean_for_stash(git: GitRepositoryPort) -> None:
+        """Apply/Pop запрещены при любых незакоммиченных изменениях."""
+        if git.get_status():
+            raise StashWorktreeNotCleanError()
+
+    @staticmethod
+    def _raise_if_stash_conflicted(
+        git: GitRepositoryPort, entry: StashEntry, error: GitCommandError
+    ) -> None:
+        """Переводит отказ Git в ``StashApplyConflictError`` при unmerged-файлах.
+
+        Ошибку чтения status не подменяет исходный отказ Git: вызывающий всё равно
+        перечитает состояние, а причина Git останется доступной в «Подробнее».
+        """
+        try:
+            changes = git.get_status()
+        except BaseException:  # noqa: BLE001 - исходная ошибка важнее повторной
+            return
+        if any(change.is_conflicted for change in changes):
+            raise StashApplyConflictError(entry) from error
+
     def get_file_diff(
         self,
         repository: Repository,
@@ -224,6 +465,38 @@ class ChangesService:
             staged=staged,
             max_chars=self._max_diff_chars,
         )
+
+
+def _stash_content_text(
+    *,
+    tracked_stat: str,
+    tracked_patch: str,
+    untracked_stat: str,
+    untracked_patch: str,
+) -> str:
+    """Сводный текст содержимого Stash для ``DiffOverlay``.
+
+    ``git stash show`` описывает только tracked-часть; untracked-снимок лежит в
+    третьем родителе и добавляется отдельной секцией. Заголовки разделов на
+    русском, содержимое — вывод Git без изменений. Если tracked-изменений нет
+    (stash только из untracked-файлов), это явно сказано.
+    """
+    sections: list[str] = []
+    tracked_lines = [line.rstrip() for line in (tracked_stat, tracked_patch) if line.strip()]
+    if tracked_lines:
+        sections.append("\n".join([_STASH_TRACKED_HEADER, *tracked_lines]))
+    else:
+        sections.append(f"{_STASH_TRACKED_HEADER}\nнет изменений.")
+
+    untracked_lines = [
+        line.rstrip()
+        for line in (untracked_stat, untracked_patch)
+        if line.strip()
+    ]
+    if untracked_lines:
+        sections.append("\n".join([_STASH_UNTRACKED_HEADER, *untracked_lines]))
+
+    return "\n\n".join(sections).rstrip()
 
 
 def _operation_paths(changed_file: ChangedFile) -> tuple[str, ...]:

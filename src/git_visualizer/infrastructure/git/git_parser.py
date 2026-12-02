@@ -3,7 +3,7 @@
 import re
 import secrets
 from collections.abc import Callable, Sequence
-from datetime import datetime
+from datetime import datetime, timezone
 
 from git_visualizer.domain.enums import FileChangeType
 from git_visualizer.domain.models import (
@@ -12,6 +12,7 @@ from git_visualizer.domain.models import (
     Commit,
     FileChange,
     Remote,
+    StashEntry,
     Tag,
 )
 from git_visualizer.infrastructure.git.git_errors import GitOutputParseError
@@ -424,6 +425,102 @@ def _parse_tag_line(
         is_annotated=is_annotated,
         subject=subject or None,
     )
+
+
+# --- Stash (``git stash list``) ---
+#
+# Формат задаёт Infrastructure: ``%gd`` (selector), ``%H`` (hash стеш-коммита),
+# ``%gs`` (subject сообщения) и ``%ct`` (дата коммита Unix timestamp), поля
+# разделены NUL. Selector не является стабильным идентификатором: он меняется
+# после добавления/удаления записей, поэтому модель хранит и hash.
+
+STASH_LIST_FORMAT = "%gd%x00%H%x00%gs%x00%ct"
+_STASH_SELECTOR_PATTERN = re.compile(r"stash@\{\d+\}")
+
+
+def parse_stashes(
+    output: str, *, command: Sequence[str] = ()
+) -> tuple[StashEntry, ...]:
+    """Разбирает вывод ``git stash list --format=<STASH_LIST_FORMAT>``.
+
+    Порядок — как у Git (новейшая запись первой). Пустой вывод — сохранённых
+    изменений нет. Selector принимается только в форме ``stash@{n}``; сообщение
+    может содержать пробелы и Unicode, но не NUL и не перевод строки (Git даёт
+    subject). Дата — Unix timestamp, переводится в aware ``datetime`` UTC.
+
+    :raises GitOutputParseError: запись не соответствует формату.
+    """
+    lines = output.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return tuple(
+        _parse_stash_line(line.removesuffix("\r"), index, command)
+        for index, line in enumerate(lines)
+    )
+
+
+def _parse_stash_line(
+    line: str, index: int, command: Sequence[str]
+) -> StashEntry:
+    def fail(problem: str) -> GitOutputParseError:
+        return GitOutputParseError(
+            f"Cannot parse git stash list record #{index}: {problem}",
+            command=command,
+        )
+
+    fields = line.split("\0")
+    if len(fields) != 4:
+        raise fail(f"expected 4 fields, got {len(fields)}")
+    selector, commit_hash, message, timestamp = fields
+
+    if not _STASH_SELECTOR_PATTERN.fullmatch(selector):
+        raise fail(f"invalid stash selector {selector!r}")
+    if not _HASH_PATTERN.fullmatch(commit_hash):
+        raise fail(f"invalid stash commit hash {commit_hash!r}")
+    if not timestamp.isdigit():
+        raise fail(f"invalid stash timestamp {timestamp!r}")
+    try:
+        created_at = datetime.fromtimestamp(int(timestamp), tz=timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        raise fail(f"invalid stash timestamp {timestamp!r}") from None
+
+    return StashEntry(
+        selector=selector,
+        commit_hash=commit_hash,
+        message=message,
+        created_at=created_at,
+    )
+
+
+# --- Родители ревизии (``git rev-list --parents -n 1``) ---
+
+
+def parse_rev_list_parents(
+    output: str, *, command: Sequence[str] = ()
+) -> tuple[str, ...]:
+    """Разбирает вывод ``git rev-list --parents -n 1 <revision>``.
+
+    Первый элемент — сам коммит, дальше его родители. Для stash-коммита,
+    созданного с ``--include-untracked``, родителей три: ``HEAD``, index-коммит
+    и коммит с untracked-файлами. Отсутствие третьего родителя означает, что
+    untracked-части в записи нет (FR-STASH-03).
+
+    :raises GitOutputParseError: вывод пуст или содержит не hash.
+    """
+    hashes = output.split()
+    if not hashes:
+        raise GitOutputParseError(
+            "Cannot parse git rev-list --parents output: no commits",
+            command=command,
+        )
+    for item in hashes:
+        if not _HASH_PATTERN.fullmatch(item):
+            raise GitOutputParseError(
+                "Cannot parse git rev-list --parents output: "
+                f"invalid object name {item!r}",
+                command=command,
+            )
+    return tuple(hashes)
 
 
 # --- Ahead / Behind (``git rev-list --left-right --count``) ---

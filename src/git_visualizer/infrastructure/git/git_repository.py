@@ -15,6 +15,7 @@ pull только с ``--ff-only``, push в upstream и первый push с ``-
 Минимальная версия Git: ``switch`` и ``restore`` требуют Git 2.23+.
 """
 
+import re
 import shutil
 from collections.abc import Sequence
 from pathlib import Path
@@ -29,12 +30,14 @@ from git_visualizer.domain.models import (
     GitIdentity,
     GitIdentityValue,
     Remote,
+    StashEntry,
     Tag,
 )
 from git_visualizer.infrastructure.git.git_errors import GitCommandError
 from git_visualizer.infrastructure.git.git_parser import (
     BRANCH_FORMAT,
     BRANCH_PATTERNS,
+    STASH_LIST_FORMAT,
     TAG_FORMAT,
     TAGS_PATTERN,
     history_log_format,
@@ -45,6 +48,8 @@ from git_visualizer.infrastructure.git.git_parser import (
     parse_history,
     parse_name_status,
     parse_remotes,
+    parse_rev_list_parents,
+    parse_stashes,
     parse_status,
     parse_tags,
     parse_upstream,
@@ -338,6 +343,149 @@ def build_commit_arguments() -> list[str]:
     ``--`` не нужен: путь не передаётся.
     """
     return ["commit", "-F", "-"]
+
+
+# --- Stash (ТЗ 25.7) ---
+
+_STASH_SELECTOR_PATTERN = re.compile(r"stash@\{\d+\}")
+_STASH_HASH_PATTERN = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+_STASH_MESSAGE_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _normalize_stash_selector(selector: str) -> str:
+    """Проверяет selector ``stash@{n}`` перед передачей Git.
+
+    Selector приходит из списка Git, но проверяется: строка с пробелами или
+    начинающаяся с ``-`` не должна попасть в argv как опция. Пустой или
+    посторонний selector отклоняется ``ValueError``.
+    """
+    value = selector.strip()
+    if not _STASH_SELECTOR_PATTERN.fullmatch(value):
+        raise ValueError(f"Invalid stash selector: {selector!r}")
+    return value
+
+
+def _normalize_stash_hash(commit_hash: str) -> str:
+    """Проверяет hash stash-коммита перед передачей Git."""
+    value = commit_hash.strip()
+    if not _STASH_HASH_PATTERN.fullmatch(value):
+        raise ValueError(f"Invalid stash commit hash: {commit_hash!r}")
+    return value
+
+
+def build_stash_list_arguments() -> list[str]:
+    """Аргументы списка Stash: ``git stash list --format=...`` (FR-STASH-02).
+
+    Поля разделены NUL и перечислены в ``STASH_LIST_FORMAT``: selector, hash,
+    subject-сообщение и Unix timestamp. ``--no-optional-locks`` (глобальная
+    опция) не даёт read-only запросу брать ``.git/index.lock``. ``refs/stash``
+    в историю по-прежнему не попадает: это отдельный запрос.
+    """
+    return [
+        "--no-optional-locks",
+        "stash",
+        "list",
+        f"--format={STASH_LIST_FORMAT}",
+    ]
+
+
+def build_stash_push_arguments(message: str) -> list[str]:
+    """Аргументы создания Stash: ``git stash push --include-untracked --message``.
+
+    ``--include-untracked`` сохраняет не только tracked, но и untracked-файлы;
+    ignored-файлы при этом не затрагиваются. ``--all`` не передаётся никогда.
+    Отдельный ``git clean`` приложение не запускает: изменения убирает сам Git
+    после успешного сохранения.
+
+    Сообщение обязательно, непустое после trim и однострочное: CR/LF и прочие
+    управляющие символы отклоняются до запуска Git (решение 53). ``--message``
+    — единственный способ передать сообщение: stdin у ``git stash`` не читается.
+    """
+    text = message.strip()
+    if not text:
+        raise ValueError("Stash message must not be empty")
+    if _STASH_MESSAGE_CONTROL_CHARS.search(text):
+        raise ValueError("Stash message must be a single line without control characters")
+    return ["stash", "push", "--include-untracked", "--message", text]
+
+
+def build_stash_show_arguments(*, selector: str, patch: bool) -> list[str]:
+    """Аргументы tracked-части Stash: ``git stash show --patch/--stat <selector>``.
+
+    ``--include-untracked`` для ``stash show`` не используется: он не
+    документирован для Git 2.23. Untracked-часть показывается отдельно через
+    третий родитель stash-коммита.
+    """
+    mode = "--patch" if patch else "--stat"
+    return ["stash", "show", mode, _normalize_stash_selector(selector)]
+
+
+def build_stash_parents_arguments(commit_hash: str) -> list[str]:
+    """Аргументы списка родителей stash-коммита.
+
+    ``git rev-list --parents -n 1 <hash>``: первый элемент — сам коммит, дальше
+    родители. Третий родитель появляется, когда stash сохранён с
+    ``--include-untracked`` (FR-STASH-03).
+    """
+    return [
+        "rev-list",
+        "--parents",
+        "-n",
+        "1",
+        _normalize_stash_hash(commit_hash),
+    ]
+
+
+def build_stash_untracked_show_arguments(
+    *, commit_hash: str, patch: bool
+) -> list[str]:
+    """Аргументы untracked-части Stash через третий родитель (FR-STASH-03).
+
+    ``git diff-tree --root --no-commit-id --patch/--stat -r <hash>^3`` сравнивает
+    коммит untracked-снимка с пустым деревом: у него нет родителей. ``--root``
+    обязателен, иначе Git не показал бы корневой коммит. ``-c core.quotePath=false``
+    сохраняет не-ASCII пути в заголовках diff.
+    """
+    mode = "--patch" if patch else "--stat"
+    revision = f"{_normalize_stash_hash(commit_hash)}^3"
+    return [
+        "-c",
+        "core.quotePath=false",
+        "diff-tree",
+        "--root",
+        "--no-commit-id",
+        mode,
+        "-r",
+        revision,
+        "--",
+    ]
+
+
+def build_stash_apply_arguments(selector: str) -> list[str]:
+    """Аргументы Apply: ``git stash apply --index <selector>`` (FR-STASH-04).
+
+    ``--index`` восстанавливает не только рабочую директорию, но и исходное
+    staged-состояние. Запись в списке остаётся.
+    """
+    return ["stash", "apply", "--index", _normalize_stash_selector(selector)]
+
+
+def build_stash_pop_arguments(selector: str) -> list[str]:
+    """Аргументы Pop: ``git stash pop --index <selector>`` (FR-STASH-05).
+
+    Запись удаляется только при успешном завершении команды: при конфликте Git
+    завершается ошибкой и оставляет stash.
+    """
+    return ["stash", "pop", "--index", _normalize_stash_selector(selector)]
+
+
+def build_stash_drop_arguments(selector: str) -> list[str]:
+    """Аргументы Drop: ``git stash drop <selector>`` (FR-STASH-06).
+
+    Удаляется только выбранная запись; рабочая директория и индекс не меняются.
+    ``--all``/удаление всех записей не используются.
+    """
+    return ["stash", "drop", _normalize_stash_selector(selector)]
 
 
 def build_validate_branch_name_arguments(name: str) -> list[str]:
@@ -1005,6 +1153,80 @@ class GitRepository:
         :raises GitError: Git отказал (тег не найден).
         """
         self._run(build_delete_tag_arguments(name))
+
+    def get_stashes(self) -> tuple[StashEntry, ...]:
+        """Список Stash в порядке Git (новейшая запись первой).
+
+        Один read-only процесс ``git --no-optional-locks stash list`` с машинным
+        форматом ``STASH_LIST_FORMAT``: selector, hash, subject-сообщение и дата
+        (FR-STASH-02). ``refs/stash`` в историю коммитов не добавляется.
+
+        :raises GitError: команда Git завершилась с ошибкой.
+        :raises GitOutputParseError: вывод не соответствует формату.
+        """
+        result = self._run(build_stash_list_arguments())
+        return parse_stashes(result.stdout, command=result.command)
+
+    def push_stash(self, message: str) -> None:
+        """Создаёт Stash с tracked и untracked изменениями (FR-STASH-01).
+
+        ``git stash push --include-untracked --message <message>``: Git сам
+        убирает сохранённые изменения из рабочей директории и индекса. Ignored
+        файлы не включаются; ``--all`` и ``git clean`` не используются.
+
+        :raises ValueError: сообщение пустое или не однострочное.
+        :raises GitError: Git отказал (unmerged-состояние, нет HEAD, hooks).
+        """
+        self._run(build_stash_push_arguments(message))
+
+    def get_stash_show(self, selector: str, *, patch: bool) -> str:
+        """Вывод tracked-части Stash (``--patch`` или ``--stat``).
+
+        :raises ValueError: selector не в форме ``stash@{n}``.
+        :raises GitError: Git отказал (запись отсутствует, selector устарел).
+        """
+        result = self._run(
+            build_stash_show_arguments(selector=selector, patch=patch)
+        )
+        return result.stdout
+
+    def get_stash_parents(self, commit_hash: str) -> tuple[str, ...]:
+        """Родители stash-коммита (сам коммит первым, затем родители).
+
+        Третий родитель означает, что stash сохранён с ``--include-untracked``
+        и содержит untracked-снимок (FR-STASH-03).
+        """
+        result = self._run(build_stash_parents_arguments(commit_hash))
+        return parse_rev_list_parents(result.stdout, command=result.command)
+
+    def get_stash_untracked_show(self, commit_hash: str, *, patch: bool) -> str:
+        """Вывод untracked-части Stash через третий родитель stash-коммита.
+
+        Используется ``git diff-tree --root --no-commit-id --patch/--stat -r
+        <hash>^3``. ``git stash show --include-untracked`` не применяется: флаг
+        не документирован для Git 2.23.
+
+        :raises ValueError: hash не является полным hash объекта.
+        :raises GitError: Git отказал (у записи нет третьего родителя).
+        """
+        result = self._run(
+            build_stash_untracked_show_arguments(
+                commit_hash=commit_hash, patch=patch
+            )
+        )
+        return result.stdout
+
+    def apply_stash(self, selector: str) -> None:
+        """Применяет Stash, сохраняя запись (``git stash apply --index``)."""
+        self._run(build_stash_apply_arguments(selector))
+
+    def pop_stash(self, selector: str) -> None:
+        """Применяет и удаляет Stash (``git stash pop --index``, FR-STASH-05)."""
+        self._run(build_stash_pop_arguments(selector))
+
+    def drop_stash(self, selector: str) -> None:
+        """Удаляет выбранную запись Stash (``git stash drop``, FR-STASH-06)."""
+        self._run(build_stash_drop_arguments(selector))
 
     def validate_branch_name(self, name: str) -> None:
         """Проверяет имя ветки по правилам Git, не создавая ref.
