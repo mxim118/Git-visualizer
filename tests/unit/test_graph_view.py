@@ -208,6 +208,134 @@ def test_single_click_selects_node_and_emits_hash(qt_app) -> None:
     view.close()
 
 
+def find_label_item(view: GraphView, full_name: str):
+    return next(
+        item
+        for item in view._label_items
+        if item.label.full_name == full_name
+    )
+
+
+def label_center(view: GraphView, item) -> QPoint:
+    point = view.mapFromScene(item.sceneBoundingRect().center())
+    assert view.viewport().rect().contains(point)
+    return point
+
+
+def make_two_tags_refs() -> dict[str, tuple[RefLabel, ...]]:
+    labels = make_ref_labels()
+    return {
+        **labels,
+        ROOT: (
+            *labels[ROOT],
+            RefLabel(name="v2", full_name="refs/tags/v2", kind=RefKind.TAG),
+        ),
+    }
+
+
+def test_click_on_tag_label_emits_full_ref_without_selecting_commit(qt_app) -> None:
+    view = show_view(make_layout(), ref_labels=make_ref_labels())
+    tags: list[str] = []
+    commits: list[str] = []
+    view.tag_selected.connect(tags.append)
+    view.commit_selected.connect(commits.append)
+    tag_label = find_label_item(view, "refs/tags/v1")
+
+    QTest.mouseClick(
+        view.viewport(),
+        Qt.MouseButton.LeftButton,
+        pos=label_center(view, tag_label),
+    )
+
+    assert tags == ["refs/tags/v1"]
+    # Клик по метке не активирует выбор соседнего/родительского коммита.
+    assert commits == []
+    assert view.selected_commit_hash is None
+    assert view.highlighted_tag_ref == "refs/tags/v1"
+    assert tag_label.is_highlighted
+    view.close()
+
+
+def test_click_on_second_tag_of_same_commit_reports_that_exact_tag(qt_app) -> None:
+    view = show_view(make_layout(), ref_labels=make_two_tags_refs())
+    tags: list[str] = []
+    view.tag_selected.connect(tags.append)
+    first = find_label_item(view, "refs/tags/v1")
+    second = find_label_item(view, "refs/tags/v2")
+    assert first.sceneBoundingRect() != second.sceneBoundingRect()
+
+    QTest.mouseClick(
+        view.viewport(),
+        Qt.MouseButton.LeftButton,
+        pos=label_center(view, second),
+    )
+
+    assert tags == ["refs/tags/v2"]
+    assert view.highlighted_tag_ref == "refs/tags/v2"
+    assert second.is_highlighted
+    assert not first.is_highlighted
+    view.close()
+
+
+def test_click_on_non_tag_ref_label_still_selects_commit(qt_app) -> None:
+    view = show_view(make_layout(), ref_labels=make_ref_labels())
+    tags: list[str] = []
+    commits: list[str] = []
+    view.tag_selected.connect(tags.append)
+    view.commit_selected.connect(commits.append)
+    branch_label = find_label_item(view, "refs/heads/feature/login")
+
+    QTest.mouseClick(
+        view.viewport(),
+        Qt.MouseButton.LeftButton,
+        pos=label_center(view, branch_label),
+    )
+
+    assert tags == []
+    assert commits == [FEATURE]
+    assert view.selected_commit_hash == FEATURE
+    view.close()
+
+
+def test_reveal_tag_centers_commit_keeps_zoom_and_highlights_label(qt_app) -> None:
+    view = show_view(make_layout(), ref_labels=make_ref_labels())
+    view.zoom_in()
+    view.zoom_in()
+    qt_app.processEvents()
+    zoom_before = view.zoom_factor
+    tag_label = find_label_item(view, "refs/tags/v1")
+
+    assert view.reveal_tag(ROOT, "refs/tags/v1")
+
+    assert abs(view.zoom_factor - zoom_before) < 1e-9
+    center = view.viewport().rect().center()
+    node_position = view.mapFromScene(QPointF(0.0, 80.0))
+    assert abs(node_position.x() - center.x()) <= 1
+    assert abs(node_position.y() - center.y()) <= 1
+    assert view.highlighted_tag_ref == "refs/tags/v1"
+    assert tag_label.is_highlighted
+    assert not view.reveal_tag(h("missing"), "refs/tags/v1")
+    view.close()
+
+
+def test_reveal_tag_makes_hidden_labels_readable_without_fit(qt_app) -> None:
+    view = show_view(make_layout(), ref_labels=make_ref_labels())
+    while view.zoom_factor >= LABEL_MIN_ZOOM:
+        view.zoom_out()
+    qt_app.processEvents()
+    assert not view._labels_visible
+
+    assert view.reveal_tag(ROOT, "refs/tags/v1")
+
+    assert view.zoom_factor >= LABEL_MIN_ZOOM
+    assert view._detail_visible
+    assert view._labels_visible
+    assert find_label_item(view, "refs/tags/v1").isVisible()
+    assert view.highlighted_tag_ref == "refs/tags/v1"
+    view.close()
+
+
+
 def test_zoom_is_clamped(qt_app) -> None:
     view = make_view(qt_app)
     view.resetTransform()

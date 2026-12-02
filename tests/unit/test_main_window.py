@@ -10,9 +10,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QSettings, QSize, QTimer
+from PySide6.QtCore import QPoint, QSettings, QSize, Qt, QTimer
 from PySide6.QtGui import QFontMetrics
-from PySide6.QtWidgets import QDialog, QFileDialog, QFrame, QLabel, QMessageBox
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import (
+    QDialog,
+    QFileDialog,
+    QFrame,
+    QLabel,
+    QMessageBox,
+)
 
 from git_visualizer import __version__
 from git_visualizer.application.errors import (
@@ -4156,25 +4163,30 @@ def test_delete_confirmation_text_names_exact_object_and_upstreams(
 
 
 def open_workspace_with_tags(
-    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    qt_app,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    tags: tuple[Tag, ...] | None = None,
 ) -> tuple[MainWindow, FakeTagService, FakeRemoteService]:
     commit = make_commit("only")
-    tags = (
-        Tag(
-            name="v1",
-            object_hash=commit.hash,
-            target_commit_hash=commit.hash,
-            is_annotated=False,
-            subject="Subject",
-        ),
-        Tag(
-            name="v2",
-            object_hash="b" * 40,
-            target_commit_hash=commit.hash,
-            is_annotated=True,
-            subject="Release two",
-        ),
-    )
+    if tags is None:
+        tags = (
+            Tag(
+                name="v1",
+                object_hash=commit.hash,
+                target_commit_hash=commit.hash,
+                is_annotated=False,
+                subject="Subject",
+            ),
+            Tag(
+                name="v2",
+                object_hash="b" * 40,
+                target_commit_hash=commit.hash,
+                is_annotated=True,
+                subject="Release two",
+            ),
+        )
     branches = (
         Branch(
             name="main",
@@ -4510,3 +4522,289 @@ def test_commit_details_refs_show_tags_separately_from_branches() -> None:
         )
     ) == "HEAD, main, origin/main, v1 (tag)"
     assert _format_refs(()) == "—"
+
+
+# --- переход к тегу на графе (дополнительный UX) ---
+
+
+def tag_tree_item(panel, name: str):
+    for item in panel._tag_items():
+        tag = item.data(0, Qt.ItemDataRole.UserRole)
+        if isinstance(tag, Tag) and tag.name == name:
+            return item
+    raise AssertionError(f"tag item {name!r} not found")
+
+
+def graph_tag_label(window: MainWindow, full_ref: str):
+    return next(
+        item
+        for item in window.workspace_page.graph_view._label_items
+        if item.label.full_name == full_ref
+    )
+
+
+def click_graph_label(qt_app, window: MainWindow, full_ref: str) -> None:
+    view = window.workspace_page.graph_view
+    label = graph_tag_label(window, full_ref)
+    point = view.mapFromScene(label.sceneBoundingRect().center())
+    assert view.viewport().rect().contains(point)
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    qt_app.processEvents()
+
+
+def make_graph_labels_visible(qt_app, window: MainWindow) -> None:
+    """Увеличивает граф до масштаба, на котором подписи ref действительно видны."""
+    view = window.workspace_page.graph_view
+    while not view._labels_visible:
+        view.zoom_in()
+    qt_app.processEvents()
+    assert all(item.isVisible() for item in view._label_items)
+
+
+def assert_commit_is_centered(window: MainWindow, commit_hash: str) -> None:
+    view = window.workspace_page.graph_view
+    node = view._node_items[commit_hash]
+    center = view.viewport().rect().center()
+    position = view.mapFromScene(node.scenePos())
+    assert abs(position.x() - center.x()) <= 1
+    assert abs(position.y() - center.y()) <= 1
+
+
+def test_tag_context_menu_show_on_graph_centers_commit_and_highlights_label(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, _, _ = open_workspace_with_tags(qt_app, tmp_path, monkeypatch)
+    notices: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        window, "_show_notice", lambda title, message: notices.append((title, message))
+    )
+    try:
+        window.show()
+        qt_app.processEvents()
+        panel = window.workspace_page.branches_panel
+        view = window.workspace_page.graph_view
+        commit = window.workspace_page.workspace_data.commits[0]
+        make_graph_labels_visible(qt_app, window)
+        assert panel.select_tag("v2")
+        item = tag_tree_item(panel, "v2")
+        panel.tree.scrollToItem(item)
+        qt_app.processEvents()
+        zoom_before = view.zoom_factor
+        # Граф не отображается: действие обязано переключить экран обратно.
+        window.stack.setCurrentWidget(window.start_screen)
+
+        def fake_exec(menu, position):
+            action = next(
+                action
+                for action in menu.actions()
+                if action.text() == "Показать на графе"
+            )
+            action.trigger()
+
+        monkeypatch.setattr(panel, "_exec_menu", fake_exec)
+        panel._show_context_menu(panel.tree.visualItemRect(item).center())
+
+        wait_until(
+            qt_app,
+            lambda: view.selected_commit_hash == commit.hash
+            and view.highlighted_tag_ref == "refs/tags/v2",
+        )
+        assert notices == []
+        assert window.stack.currentWidget() is window.workspace_page
+        assert window.selected_commit_hash == commit.hash
+        assert_commit_is_centered(window, commit.hash)
+        assert abs(view.zoom_factor - zoom_before) < 1e-9
+        assert graph_tag_label(window, "refs/tags/v2").is_highlighted
+        assert "показан на графе" in window.statusBar().currentMessage()
+    finally:
+        window.close()
+
+
+def test_graph_tag_click_selects_exact_tag_and_expands_collapsed_section(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, _, _ = open_workspace_with_tags(qt_app, tmp_path, monkeypatch)
+    try:
+        window.show()
+        qt_app.processEvents()
+        panel = window.workspace_page.branches_panel
+        view = window.workspace_page.graph_view
+        make_graph_labels_visible(qt_app, window)
+        tags_group = panel.tree.topLevelItem(2)
+        tags_group.setExpanded(False)
+
+        click_graph_label(qt_app, window, "refs/tags/v2")
+
+        # На коммите два тега: выбран именно тот, по метке которого кликнули.
+        assert panel.selected_tag is not None
+        assert panel.selected_tag.name == "v2"
+        assert panel.tree.currentItem() is tag_tree_item(panel, "v2")
+        assert tags_group.isExpanded()
+        # Клик по метке тега не активирует выбор коммита.
+        assert window.selected_commit_hash is None
+        assert view.selected_commit_hash is None
+        assert view.highlighted_tag_ref == "refs/tags/v2"
+    finally:
+        window.close()
+
+
+def test_graph_tag_click_keeps_commit_selection_behaviour(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, _, _ = open_workspace_with_tags(qt_app, tmp_path, monkeypatch)
+    try:
+        window.show()
+        qt_app.processEvents()
+        view = window.workspace_page.graph_view
+        commit = window.workspace_page.workspace_data.commits[0]
+        make_graph_labels_visible(qt_app, window)
+
+        click_graph_label(qt_app, window, "refs/tags/v1")
+        node = view._node_items[commit.hash]
+        point = view.mapFromScene(node.scenePos())
+        QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=point)
+        wait_until(qt_app, lambda: window.selected_commit_hash == commit.hash)
+
+        assert view.selected_commit_hash == commit.hash
+        assert window.workspace_page.details_panel.current_commit == commit
+    finally:
+        window.close()
+
+
+def test_show_tag_on_graph_loads_older_history_until_target_commit(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    newest, middle, oldest = make_linear_history("a", "b", "c")
+    tag = Tag(
+        name="oldest",
+        object_hash=oldest.hash,
+        target_commit_hash=oldest.hash,
+        is_annotated=False,
+        subject="Oldest commit",
+    )
+    controller, history = build_controller(
+        repository=make_repository(tmp_path, head_commit=newest.hash),
+        commits=(newest, middle, oldest),
+        branches=(
+            Branch(
+                name="main",
+                is_remote=False,
+                is_current=True,
+                commit_hash=newest.hash,
+            ),
+        ),
+        tag_service=FakeTagService((tag,)),
+    )
+    patch_folder_dialog(monkeypatch, tmp_path)
+    window = MainWindow(controller, memory_settings())
+    try:
+        window.resize(1280, 800)
+        window.show()
+        window.controller.set_history_limit(2)
+        window.start_screen.open_button.click()
+        wait_until(
+            qt_app,
+            lambda: window.workspace_page.workspace_data is not None
+            and window.workspace_page.graph_view.commit_count == 2,
+        )
+        panel = window.workspace_page.branches_panel
+        view = window.workspace_page.graph_view
+        zoom_before = view.zoom_factor
+        assert panel.select_tag("oldest")
+
+        panel.show_tag_on_graph_action.trigger()
+
+        # Коммит тега находится на ещё не загруженной странице: он появляется
+        # только через существующую догрузку истории.
+        wait_until(
+            qt_app,
+            lambda: view.commit_count == 3
+            and view.selected_commit_hash == oldest.hash,
+        )
+        qt_app.processEvents()
+
+        assert history.skips == [0, 2]
+        assert window.selected_commit_hash == oldest.hash
+        assert view.highlighted_tag_ref == "refs/tags/oldest"
+        assert_commit_is_centered(window, oldest.hash)
+        assert abs(view.zoom_factor - zoom_before) < 1e-9
+    finally:
+        window.close()
+
+
+def test_show_tag_on_graph_reports_missing_tag_without_switching(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, _, _ = open_workspace_with_tags(qt_app, tmp_path, monkeypatch)
+    notices: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        window, "_show_notice", lambda title, message: notices.append((title, message))
+    )
+    try:
+        window.stack.setCurrentWidget(window.start_screen)
+
+        window._on_tag_show_on_graph_requested("refs/tags/missing")
+
+        assert window.stack.currentWidget() is window.start_screen
+        assert window._pending_tag_reveal is None
+        assert notices and notices[0][0] == "Не удалось показать тег"
+        assert "отсутствует" in notices[0][1]
+        assert "refs/tags/missing" in notices[0][1]
+    finally:
+        window.close()
+
+
+def test_show_tag_on_graph_reports_tag_without_commit(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tag = Tag(
+        name="tree-only",
+        object_hash="c" * 40,
+        target_commit_hash=None,
+        is_annotated=False,
+    )
+    window, _, _ = open_workspace_with_tags(
+        qt_app, tmp_path, monkeypatch, tags=(tag,)
+    )
+    notices: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        window, "_show_notice", lambda title, message: notices.append((title, message))
+    )
+    try:
+        window.stack.setCurrentWidget(window.start_screen)
+
+        window._on_tag_show_on_graph_requested(tag.ref_name)
+
+        assert window.stack.currentWidget() is window.start_screen
+        assert window._pending_tag_reveal is None
+        assert notices and "не указывает на коммит" in notices[0][1]
+    finally:
+        window.close()
+
+
+def test_show_tag_on_graph_reports_commit_outside_loaded_history(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    missing_commit = "e" * 40
+    tag = Tag(
+        name="lost",
+        object_hash="d" * 40,
+        target_commit_hash=missing_commit,
+        is_annotated=False,
+    )
+    window, _, _ = open_workspace_with_tags(
+        qt_app, tmp_path, monkeypatch, tags=(tag,)
+    )
+    notices: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        window, "_show_notice", lambda title, message: notices.append((title, message))
+    )
+    try:
+        window._on_tag_show_on_graph_requested(tag.ref_name)
+
+        assert window._pending_tag_reveal is None
+        assert notices and notices[0][0] == "Не удалось показать тег"
+        assert "недоступен в загруженной истории" in notices[0][1]
+        assert window.workspace_page.graph_view.highlighted_tag_ref is None
+    finally:
+        window.close()

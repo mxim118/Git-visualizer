@@ -130,6 +130,8 @@ class GraphView(QGraphicsView):
     """Отображает готовую раскладку истории; выбранный hash сообщается сигналом."""
 
     commit_selected = Signal(str)
+    # Полный ref тега (``refs/tags/<name>``), по метке которого кликнули.
+    tag_selected = Signal(str)
     # Испускается после того, как сцена полностью построена. Для маленьких
     # графов — синхронно из set_graph, для больших — из следующего цикла event loop.
     graph_ready = Signal()
@@ -145,6 +147,7 @@ class GraphView(QGraphicsView):
         self._content_rect = QRectF()
         self._graph_rect = QRectF()
         self._selected_hash: str | None = None
+        self._highlighted_label: _RefLabelItem | None = None
         self._panning = False
         self._pan_start = QPoint()
 
@@ -535,6 +538,79 @@ class GraphView(QGraphicsView):
         self._select_commit(item, emit=emit_signal)
         return True
 
+    def center_on_commit(self, commit_hash: str) -> bool:
+        """Ставит узел в центр видимой области, не меняя масштаб.
+
+        Используется переходом к тегу: пользователь должен сразу увидеть
+        коммит, на который указывает тег. Субпиксельный сдвиг после ``centerOn``
+        нужен потому, что полосы прокрутки округляют координаты до пикселя.
+        """
+        item = self._node_items.get(commit_hash)
+        if item is None:
+            return False
+        point = item.scenePos()
+        self.centerOn(point)
+        anchor = self.viewport().rect().center()
+        current = self.mapToScene(anchor)
+        self.translate(current.x() - point.x(), current.y() - point.y())
+        self.viewport().update()
+        return True
+
+    def reveal_tag(self, commit_hash: str, full_ref: str) -> bool:
+        """Показывает коммит тега в центре и выделяет его метку.
+
+        Масштаб не сбрасывается. Единственное исключение — слишком сильное
+        отдаление, при котором подписи ref не рисуются: тогда масштаб
+        увеличивается до читаемого, иначе выделенную метку нельзя увидеть.
+        ``False`` — коммита нет в загруженном графе (например, история ещё
+        догружается).
+        """
+        if not self.center_on_commit(commit_hash):
+            return False
+        self._ensure_labels_visible()
+        self.highlight_tag(full_ref)
+        return True
+
+    def highlight_tag(self, full_ref: str) -> bool:
+        """Выделяет метку конкретного тега по полному ref.
+
+        На одном коммите может быть несколько тегов, поэтому сравнивается
+        ``refs/tags/<name>``, а не отображаемое имя.
+        """
+        item = next(
+            (
+                label_item
+                for label_item in self._label_items
+                if label_item.label.is_tag
+                and label_item.label.full_name == full_ref
+            ),
+            None,
+        )
+        if item is None:
+            return False
+        if self._highlighted_label is item:
+            return True
+        if self._highlighted_label is not None:
+            self._highlighted_label.set_highlighted(False)
+        self._highlighted_label = item
+        item.set_highlighted(True)
+        return True
+
+    @property
+    def highlighted_tag_ref(self) -> str | None:
+        """Полный ref выделенной метки тега либо ``None``."""
+        label = self._highlighted_label
+        return None if label is None else label.label.full_name
+
+    def _ensure_labels_visible(self) -> None:
+        """Доводит масштаб до читаемого, если подписи скрыты сильным отдалением."""
+        if self._labels_visible or not self._label_items:
+            return
+        zoom = self.zoom_factor
+        if zoom >= LABEL_MIN_ZOOM:
+            return
+        self._zoom_by(LABEL_MIN_ZOOM * 1.01 / zoom)
+
     @property
     def selected_commit_hash(self) -> str | None:
         return self._selected_hash
@@ -584,6 +660,15 @@ class GraphView(QGraphicsView):
 
     def mousePressEvent(self, event) -> None:  # noqa: N802 (Qt API)
         if event.button() == Qt.MouseButton.LeftButton:
+            # Метка тега — самостоятельная цель клика: она не должна ни
+            # выбирать коммит через родительский узел, ни начинать
+            # панорамирование. Остальные метки refs сохраняют прежнее
+            # поведение (клик выбирает их коммит).
+            tag_label = self._tag_label_at(event.position().toPoint())
+            if tag_label is not None:
+                self._select_tag_label(tag_label)
+                event.accept()
+                return
             item = self._node_at(event.position().toPoint())
             if item is not None:
                 self._select_commit(item, emit=True)
@@ -688,6 +773,7 @@ class GraphView(QGraphicsView):
         self._overview_head = None
         self._labels_visible = True
         self._selected_hash = None
+        self._highlighted_label = None
         self._panning = False
         self.viewport().setCursor(QCursor(Qt.CursorShape.OpenHandCursor))
 
@@ -887,6 +973,20 @@ class GraphView(QGraphicsView):
         self._pending_selection_hash = None
         if self._overview_item is not None:
             self._overview_item.set_selection(None)
+
+    def _select_tag_label(self, item: _RefLabelItem) -> None:
+        """Сообщает выбранный тег; коммит и масштаб остаются как были."""
+        self.highlight_tag(item.label.full_name)
+        self.tag_selected.emit(item.label.full_name)
+
+    def _tag_label_at(self, position: QPoint) -> _RefLabelItem | None:
+        """Метка тега под точкой окна; по остальным меткам возвращает ``None``."""
+        item = self.itemAt(position)
+        while item is not None:
+            if isinstance(item, _RefLabelItem):
+                return item if item.label.is_tag else None
+            item = item.parentItem()
+        return None
 
     def _node_at(self, position: QPoint) -> _CommitNodeItem | None:
         """Узел под точкой окна с учётом текущего режима отрисовки."""
@@ -1225,9 +1325,25 @@ class _RefLabelItem(QGraphicsItem):
             self._text_color = QColor("#334155")
         border.setCosmetic(True)
         self._border = border
+        # Выделенная метка тега: более толстая тёмная рамка. Геометрия не
+        # меняется, поэтому размеры сцены и попадание мышью остаются прежними.
+        self._highlight_pen = QPen(QColor("#0f172a"), 2.2)
+        self._highlight_pen.setCosmetic(True)
+        self._highlighted = False
 
         self.setZValue(1.0)
         self.setToolTip(label.full_name or label.text)
+
+    def set_highlighted(self, highlighted: bool) -> None:
+        """Включает или выключает визуальное выделение метки."""
+        if self._highlighted == highlighted:
+            return
+        self._highlighted = highlighted
+        self.update()
+
+    @property
+    def is_highlighted(self) -> bool:
+        return self._highlighted
 
     def boundingRect(self) -> QRectF:
         return QRectF(0.0, 0.0, self._width, self._height)
@@ -1241,7 +1357,7 @@ class _RefLabelItem(QGraphicsItem):
         # Кисть и перо выставляются явно: drawPath и заливает, и обводит путь,
         # поэтому от унаследованной кисти не должно зависеть ничего.
         painter.setBrush(self._fill)
-        painter.setPen(self._border)
+        painter.setPen(self._highlight_pen if self._highlighted else self._border)
         painter.drawPath(self._path)
         painter.setFont(self._font)
         painter.setPen(self._text_color)

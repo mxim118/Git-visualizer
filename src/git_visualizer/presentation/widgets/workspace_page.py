@@ -97,6 +97,7 @@ class WorkspacePage(QWidget):
     tag_delete_requested = Signal(str)  # имя локального тега
     tag_push_requested = Signal(str)  # имя тега
     tag_delete_remote_requested = Signal(str)  # имя тега на remote
+    tag_show_on_graph_requested = Signal(str)  # полный refs/tags/<name>
     older_history_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -191,6 +192,10 @@ class WorkspacePage(QWidget):
             self.identity_settings_requested
         )
         self.graph_view.commit_selected.connect(self._on_commit_selected)
+        # Выбор тега на графе ведёт в существующую секцию «Теги» левой панели:
+        # панель раскрывает секцию, выбирает строку по полному ref и прокручивает
+        # список. Отдельного списка тегов не создаётся.
+        self.graph_view.tag_selected.connect(self._on_tag_selected)
         self.details_panel.file_selected.connect(self._on_file_selected)
         self.changes_panel.file_selected.connect(self.worktree_file_selected)
         self.changes_panel.diff_requested.connect(self.worktree_diff_requested)
@@ -242,6 +247,9 @@ class WorkspacePage(QWidget):
         self.branches_panel.push_tag_requested.connect(self.tag_push_requested)
         self.branches_panel.delete_remote_tag_requested.connect(
             self.tag_delete_remote_requested
+        )
+        self.branches_panel.show_tag_on_graph_requested.connect(
+            self.tag_show_on_graph_requested
         )
         self.history_notice.load_more_requested.connect(
             self.older_history_requested.emit
@@ -389,6 +397,10 @@ class WorkspacePage(QWidget):
         else:
             self.details_panel.show_commit(commit)
         self.commit_selected.emit(commit_hash)
+
+    def _on_tag_selected(self, full_ref: str) -> None:
+        """Синхронизирует выбор тега на графе с секцией «Теги» левой панели."""
+        self.branches_panel.select_tag_ref(full_ref)
 
     def _on_file_selected(self, file_change: FileChange) -> None:
         commit_hash = self._selected_commit_hash

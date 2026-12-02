@@ -1064,18 +1064,84 @@ def test_create_tag_requires_selected_commit_and_emits_dialog_values(qt_app) -> 
         panel.close()
 
 
-def test_tag_context_menu_offers_management_actions_only(qt_app) -> None:
+def test_tag_context_menu_offers_show_on_graph_and_management_actions(qt_app) -> None:
     panel = make_tag_panel()
     try:
         assert panel.select_tag("v1")
         menu = panel._create_tag_context_menu()
         try:
-            assert menu.actions() == [
+            actions = menu.actions()
+            assert actions[:1] == [panel.show_tag_on_graph_action]
+            assert actions[1].isSeparator()
+            assert actions[2:] == [
                 panel.delete_tag_action,
                 panel.push_tag_action,
                 panel.delete_remote_tag_action,
             ]
         finally:
             menu.deleteLater()
+    finally:
+        panel.close()
+
+
+def test_show_tag_on_graph_emits_full_ref(qt_app) -> None:
+    panel = make_tag_panel()
+    requested: list[str] = []
+    panel.show_tag_on_graph_requested.connect(requested.append)
+    try:
+        assert panel.select_tag("v2")
+        assert panel.show_tag_on_graph_action.isEnabled()
+        assert "refs/tags/v2" not in panel.show_tag_on_graph_action.toolTip()
+        assert "центре графа" in panel.show_tag_on_graph_action.toolTip()
+
+        panel.show_tag_on_graph_action.trigger()
+
+        assert requested == ["refs/tags/v2"]
+    finally:
+        panel.close()
+
+
+def test_show_tag_on_graph_stays_available_while_panel_is_busy(qt_app) -> None:
+    panel = make_tag_panel()
+    try:
+        assert panel.select_tag("v1")
+        panel.set_busy(True)
+
+        # Навигация ничего не меняет в Git: занятость блокирует только операции.
+        assert panel.show_tag_on_graph_action.isEnabled()
+        assert not panel.delete_tag_action.isEnabled()
+        assert not panel.push_tag_action.isEnabled()
+    finally:
+        panel.close()
+
+
+def test_show_tag_on_graph_is_disabled_without_tag_selection(qt_app) -> None:
+    panel = make_tag_panel()
+    try:
+        assert not panel.show_tag_on_graph_action.isEnabled()
+        assert "Выберите тег" in panel.show_tag_on_graph_action.toolTip()
+
+        assert panel.select_tag("v1")
+        assert panel.show_tag_on_graph_action.isEnabled()
+    finally:
+        panel.close()
+
+
+def test_select_tag_ref_selects_exact_tag_and_expands_collapsed_section(
+    qt_app,
+) -> None:
+    panel = make_tag_panel()
+    try:
+        tags_group = panel.tree.topLevelItem(2)
+        tags_group.setExpanded(False)
+
+        # Оба тега указывают на один коммит: выбор идёт по полному ref.
+        assert panel.select_tag_ref("refs/tags/v2")
+
+        assert tags_group.isExpanded()
+        assert panel.tree.currentItem() is find_tag_item(panel, "v2")
+        assert panel.selected_tag is not None
+        assert panel.selected_tag.name == "v2"
+        assert not panel.select_tag_ref("refs/tags/missing")
     finally:
         panel.close()

@@ -287,6 +287,13 @@ class MainWindow(QMainWindow):
         # Целевой коммит создаваемого тега: нужен для текста ошибки, пока задача
         # выполняется в фоне.
         self._tag_commit_hash: str | None = None
+        # Тег, который нужно показать на графе: (полный ref, hash коммита).
+        # Пока коммит не загружен, продолжение выполняется после страницы истории.
+        self._pending_tag_reveal: tuple[str, str] | None = None
+        # Идёт обновление данных рабочей области: graph_ready может испускаться
+        # синхронно внутри set_workspace_data, до восстановления положения графа.
+        # Отложенное раскрытие тега в этот момент не применяется.
+        self._workspace_update_in_progress = False
         # Сообщение, которое нужно показать после перезагрузки после смены HEAD.
         self._pending_workspace_status: str | None = None
         # Контекст и результат последней сетевой операции.
@@ -552,6 +559,10 @@ class MainWindow(QMainWindow):
         self.workspace_page.tag_delete_remote_requested.connect(
             self._on_tag_delete_remote_requested
         )
+        self.workspace_page.tag_show_on_graph_requested.connect(
+            self._on_tag_show_on_graph_requested
+        )
+        self.workspace_page.graph_view.graph_ready.connect(self._on_graph_ready)
         self.workspace_page.older_history_requested.connect(
             self._on_load_older_history
         )
@@ -1083,6 +1094,8 @@ class MainWindow(QMainWindow):
         self._changes_operation = None
         self._reset_branch_operation()
         self._pending_workspace_status = None
+        self._pending_tag_reveal = None
+        self._workspace_update_in_progress = False
         self._reset_remote_operation()
         # Запоминаем вид до очистки: пользователь мог закрыть/сменить репозиторий,
         # а затем выйти из приложения — положение графа не должно потеряться.
@@ -1189,6 +1202,8 @@ class MainWindow(QMainWindow):
         self._changes_operation = None
         self._reset_branch_operation()
         self._pending_workspace_status = None
+        self._pending_tag_reveal = None
+        self._workspace_update_in_progress = False
         self._reset_remote_operation()
         # Закрытие репозитория не должно стирать положение графа: при следующем
         # открытии картинка восстанавливается такой же, как была.
@@ -1212,18 +1227,22 @@ class MainWindow(QMainWindow):
         # Положение графа до перезагрузки: сохраняем его, чтобы обновление истории
         # или смена HEAD не сбрасывали вид на «вписать заново».
         previous_view = self.workspace_page.graph_view.view_state()
-        self.workspace_page.set_workspace_data(data)
-        # Полная загрузка могла обогнать незавершённую догрузку страницы
-        # (контроллер отбрасывает её результат по сессии): снимаем её индикацию.
-        self.workspace_page.set_history_loading(False)
-        self.workspace_page.set_busy(False)
-        if self._remote_settings_dialog is not None:
-            self._remote_settings_dialog.set_remotes(data.remotes)
-        if self._pending_remote_configuration_refresh:
-            self._pending_remote_configuration_refresh = False
+        self._workspace_update_in_progress = True
+        try:
+            self.workspace_page.set_workspace_data(data)
+            # Полная загрузка могла обогнать незавершённую догрузку страницы
+            # (контроллер отбрасывает её результат по сессии): снимаем её индикацию.
+            self.workspace_page.set_history_loading(False)
+            self.workspace_page.set_busy(False)
             if self._remote_settings_dialog is not None:
-                self._remote_settings_dialog.set_busy(False)
-        self._apply_preferred_graph_view(previous_view)
+                self._remote_settings_dialog.set_remotes(data.remotes)
+            if self._pending_remote_configuration_refresh:
+                self._pending_remote_configuration_refresh = False
+                if self._remote_settings_dialog is not None:
+                    self._remote_settings_dialog.set_busy(False)
+            self._apply_preferred_graph_view(previous_view)
+        finally:
+            self._workspace_update_in_progress = False
         # Статус рабочей директории — отдельный запрос: он меняется независимо от HEAD.
         self._controller.load_changes()
         if self._pending_workspace_status is not None:
@@ -1248,9 +1267,11 @@ class MainWindow(QMainWindow):
                 "затем обновите историю."
             )
         self._apply_pending_remote_result()
+        self._continue_pending_tag_reveal()
 
     def _on_load_failed(self, failure: TaskFailure) -> None:
         self._pending_workspace_status = None
+        self._pending_tag_reveal = None
         self._reset_branch_operation()
         if self._pending_remote_configuration_refresh:
             self._pending_remote_configuration_refresh = False
@@ -1286,17 +1307,28 @@ class MainWindow(QMainWindow):
         """
         previous_view = self.workspace_page.graph_view.view_state()
         loaded_before = self._loaded_commit_count()
-        self.workspace_page.set_workspace_data(data, preserve_selection=True)
-        self.workspace_page.set_history_loading(False)
-        self._apply_preferred_graph_view(previous_view)
+        self._workspace_update_in_progress = True
+        try:
+            self.workspace_page.set_workspace_data(data, preserve_selection=True)
+            self.workspace_page.set_history_loading(False)
+            self._apply_preferred_graph_view(previous_view)
+        finally:
+            self._workspace_update_in_progress = False
         added = len(data.commits) - loaded_before
         if added == 0:
             # Вся страница уже была в графе: история изменилась снаружи, и окно
             # skip сдвинулось. Догружать нечего — нужен refresh.
-            message = (
-                "Новых коммитов не загружено: история изменилась снаружи. "
-                "Обновите историю."
-            )
+            if self._pending_tag_reveal is not None:
+                self._pending_tag_reveal = None
+                message = (
+                    "Не удалось найти тег: история изменилась снаружи. "
+                    "Обновите историю."
+                )
+            else:
+                message = (
+                    "Новых коммитов не загружено: история изменилась снаружи. "
+                    "Обновите историю."
+                )
         elif data.has_more_history:
             message = (
                 f"Загружено более старой истории: {added}. "
@@ -1307,9 +1339,24 @@ class MainWindow(QMainWindow):
                 f"История загружена полностью: {len(data.commits)} коммитов."
             )
         self.statusBar().showMessage(message)
+        self._continue_pending_tag_reveal()
 
     def _on_older_history_failed(self, failure: TaskFailure) -> None:
         self.workspace_page.set_history_loading(False)
+        pending = self._pending_tag_reveal
+        self._pending_tag_reveal = None
+        if pending is not None:
+            message = (
+                f"Не удалось загрузить историю до коммита тега "
+                f"«{self._tag_display_name(pending[0])}». Тег не показан."
+            )
+            self.statusBar().showMessage(message)
+            self._show_error(
+                "Не удалось загрузить более старую историю",
+                failure.exception,
+                message=message,
+            )
+            return
         self.statusBar().showMessage("Не удалось загрузить более старую историю.")
         self._show_error(
             "Не удалось загрузить более старую историю", failure.exception
@@ -2246,6 +2293,133 @@ class MainWindow(QMainWindow):
         if data is None:
             return None
         return next((tag for tag in data.tags if tag.name == name), None)
+
+    def _find_tag_ref(self, full_ref: str) -> Tag | None:
+        """Находит тег по полному ref (``refs/tags/<name>``)."""
+        data = self.workspace_page.workspace_data
+        if data is None:
+            return None
+        return next((tag for tag in data.tags if tag.ref_name == full_ref), None)
+
+    # --- переход к тегу на графе ---
+
+    def _on_tag_show_on_graph_requested(self, full_ref: str) -> None:
+        """Показывает коммит выбранного тега в центре графа.
+
+        Тег ищется по полному ref: короткое имя неоднозначно, если в списке
+        показывается не весь набор тегов. Если коммит ещё не загружен, история
+        догружается существующим механизмом страниц; отдельного запроса истории
+        здесь нет. Недоступный тег или коммит не переключает экран, а сообщает
+        причину.
+        """
+        data = self.workspace_page.workspace_data
+        if data is None:
+            self.statusBar().showMessage(
+                "Данные репозитория ещё загружаются: повторите через мгновение."
+            )
+            return
+        tag = self._find_tag_ref(full_ref)
+        if tag is None:
+            self._report_unavailable_tag(
+                full_ref,
+                f"Тег «{self._tag_display_name(full_ref)}» отсутствует в "
+                "загруженном списке тегов. Обновите историю и повторите.",
+            )
+            return
+        if tag.target_commit_hash is None:
+            self._report_unavailable_tag(
+                full_ref,
+                f"Тег «{tag.name}» не указывает на коммит, поэтому показать его "
+                "на графе нельзя.",
+            )
+            return
+        self._show_graph_screen()
+        self._pending_tag_reveal = (tag.ref_name, tag.target_commit_hash)
+        self._continue_pending_tag_reveal()
+
+    def _show_graph_screen(self) -> None:
+        """Переключает на экран с графом, если открыт другой экран."""
+        if self.stack.currentWidget() is not self.workspace_page:
+            self.stack.setCurrentWidget(self.workspace_page)
+        self.workspace_page.graph_view.setFocus()
+
+    def _continue_pending_tag_reveal(self) -> None:
+        """Продолжает переход к тегу после загрузки данных или сцены графа."""
+        pending = self._pending_tag_reveal
+        if pending is None or self._workspace_update_in_progress:
+            return
+        full_ref, commit_hash = pending
+        data = self.workspace_page.workspace_data
+        if data is None:
+            self._pending_tag_reveal = None
+            return
+        tag = self._find_tag_ref(full_ref)
+        if tag is None:
+            self._report_unavailable_tag(
+                full_ref,
+                f"Тег «{self._tag_display_name(full_ref)}» больше не существует. "
+                "Обновите историю и теги.",
+            )
+            return
+        if tag.target_commit_hash is None:
+            self._report_unavailable_tag(
+                full_ref,
+                f"Тег «{tag.name}» не указывает на коммит, поэтому показать его "
+                "на графе нельзя.",
+            )
+            return
+        # Целевой коммит мог измениться только вместе с самим тегом; берём
+        # актуальное значение из загруженного списка.
+        commit_hash = tag.target_commit_hash
+        graph = self.workspace_page.graph_view
+        loaded = any(commit.hash == commit_hash for commit in data.commits)
+        if loaded:
+            if graph.is_building:
+                # Положение применится после graph_ready, иначе завершение
+                # сборки перезапишет его автоматическим вписыванием.
+                return
+            if graph.reveal_tag(commit_hash, full_ref):
+                self._pending_tag_reveal = None
+                graph.select_commit(commit_hash, emit_signal=True)
+                self.statusBar().showMessage(
+                    f"Тег «{tag.name}» показан на графе."
+                )
+                return
+            self._report_unavailable_tag(
+                full_ref,
+                f"Коммит тега «{tag.name}» не отображается на графе. "
+                "Обновите историю и повторите.",
+            )
+            return
+        if not data.has_more_history:
+            self._report_unavailable_tag(
+                full_ref,
+                f"Коммит тега «{tag.name}» недоступен в загруженной истории. "
+                "Возможно, тег указывает на объект вне загруженных веток.",
+            )
+            return
+        # Коммит на ещё не загруженной странице: используем существующую
+        # догрузку истории. Если она уже идёт, ждём её сигнала о завершении.
+        if not self._controller.load_more_history():
+            if self.workspace_page.workspace_data is data:
+                return
+
+    def _on_graph_ready(self) -> None:
+        """Возобновляет отложенный переход к тегу после сборки сцены."""
+        self._continue_pending_tag_reveal()
+
+    def _report_unavailable_tag(self, full_ref: str, message: str) -> None:
+        """Сообщает, почему тег нельзя показать, вместо перехода к графу."""
+        self._pending_tag_reveal = None
+        self.statusBar().showMessage(message)
+        self._show_notice(
+            "Не удалось показать тег",
+            f"{message}\n\nТег: {full_ref}",
+        )
+
+    @staticmethod
+    def _tag_display_name(full_ref: str) -> str:
+        return full_ref.removeprefix("refs/tags/") or full_ref
 
     def _confirm_delete_tag(self, tag: Tag) -> bool:
         """Подтверждает удаление локального тега с его точным именем."""

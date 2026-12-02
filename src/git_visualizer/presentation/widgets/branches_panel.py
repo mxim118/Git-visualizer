@@ -14,12 +14,13 @@
 вынесены в контекстное меню по правому клику на ветке или теге. Меню локальной
 ветки: «Переключиться», «Настроить upstream», «Переименовать», «Удалить»; меню
 remote-tracking ветки: создание локальной tracking branch (FR-BRANCH-08) и
-«Удалить»; меню тега: удаление локального тега, Push и удаление на remote
-(решения 58/61). «Удалить» действует на выбранную локальную ветку (кроме текущей)
-или на выбранную remote-tracking ветку; подтверждение и саму Git-операцию
-выполняет MainWindow. «Переименовать» доступно для любой локальной ветки.
-Незакоммиченные изменения панель не трогает — безопасность переключения
-обеспечивает Git.
+«Удалить»; меню тега: «Показать на графе», удаление локального тега, Push и
+удаление на remote (решения 58/61). «Показать на графе» только передаёт полный
+ref тега в MainWindow: навигацию и догрузку истории выполняет он. «Удалить»
+действует на выбранную локальную ветку (кроме текущей) или на выбранную
+remote-tracking ветку; подтверждение и саму Git-операцию выполняет MainWindow.
+«Переименовать» доступно для любой локальной ветки. Незакоммиченные изменения
+панель не трогает — безопасность переключения обеспечивает Git.
 
 Ahead/Behind в списке не отображаются: они показываются только для текущей ветки
 в верхней панели (``TopBar``). В подсказке строки ветки остаётся только имя
@@ -33,6 +34,7 @@ from collections.abc import Iterable
 from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QDialog,
     QHBoxLayout,
     QLabel,
@@ -84,9 +86,12 @@ class BranchesPanel(QWidget):
     lightweight/annotated-тег на выбранном коммите; ``delete_tag_requested(tag)`` —
     удалить локальный тег; ``push_tag_requested(tag)`` — отправить один тег на
     выбранный в TopBar remote; ``delete_remote_tag_requested(tag)`` — удалить тег
-    на remote. Все сигналы испускаются только для допустимых на уровне UI
-    действий; окончательную проверку имени, существования refs и безопасность
-    выполняет Application/Git. Подтверждения удаления показывает MainWindow.
+    на remote; ``show_tag_on_graph_requested(full_ref)`` — показать тег на графе.
+    Полный ref (``refs/tags/<name>``) передаётся вместо отображаемого имени,
+    поэтому выбор не зависит от совпадения коротких имён. Все сигналы
+    испускаются только для допустимых на уровне UI действий; окончательную
+    проверку имени, существования refs и безопасность выполняет
+    Application/Git. Подтверждения удаления показывает MainWindow.
     """
 
     create_branch_requested = Signal(str, object)  # имя, hash коммита или None
@@ -101,6 +106,7 @@ class BranchesPanel(QWidget):
     delete_tag_requested = Signal(str)  # имя локального тега
     push_tag_requested = Signal(str)  # имя тега
     delete_remote_tag_requested = Signal(str)  # имя тега на remote
+    show_tag_on_graph_requested = Signal(str)  # полный refs/tags/<name>
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -112,6 +118,7 @@ class BranchesPanel(QWidget):
         self._branches: tuple[Branch, ...] = ()
         self._tags: tuple[Tag, ...] = ()
         self._remotes: tuple[Remote, ...] = ()
+        self._tags_group: QTreeWidgetItem | None = None
 
         title = QLabel("Ветки и remote")
         title.setObjectName("branches_panel_title")
@@ -157,6 +164,12 @@ class BranchesPanel(QWidget):
         self.create_button.clicked.connect(self._request_create)
 
         # Действия над тегами — в той же панели (решения 58/61), без новой панели.
+        self.show_tag_on_graph_action = QAction("Показать на графе", self)
+        self.show_tag_on_graph_action.setObjectName("tags_show_on_graph_action")
+        self.show_tag_on_graph_action.triggered.connect(
+            self._request_show_tag_on_graph
+        )
+
         self.delete_tag_action = QAction("Удалить локальный тег…", self)
         self.delete_tag_action.setObjectName("tags_delete_local_action")
         self.delete_tag_action.triggered.connect(self._request_delete_tag)
@@ -227,7 +240,7 @@ class BranchesPanel(QWidget):
                 if branch.is_remote
             ),
         )
-        self._add_group(
+        self._tags_group = self._add_group(
             "Теги",
             (self._tag_item(tag) for tag in tags),
             empty_text=_EMPTY_TAGS_TEXT,
@@ -274,6 +287,26 @@ class BranchesPanel(QWidget):
                 return True
         return False
 
+    def select_tag_ref(self, full_ref: str) -> bool:
+        """Выбирает тег по полному ref и раскрывает секцию «Теги».
+
+        Используется выбором метки тега на графе: короткое имя неоднозначно,
+        если список тегов показывается частично, а полный ref однозначно
+        указывает на конкретную строку. Список прокручивается к строке, чтобы
+        выбор был виден и в длинной секции.
+        """
+        for item in self._tag_items():
+            tag = item.data(0, Qt.ItemDataRole.UserRole)
+            if isinstance(tag, Tag) and tag.ref_name == full_ref:
+                if self._tags_group is not None:
+                    self._tags_group.setExpanded(True)
+                self.tree.setCurrentItem(item)
+                self.tree.scrollToItem(
+                    item, QAbstractItemView.ScrollHint.PositionAtCenter
+                )
+                return True
+        return False
+
     def clear(self) -> None:
         """Сбрасывает панель (репозиторий закрыт или ещё не загружен)."""
         self.tree.clear()
@@ -283,6 +316,7 @@ class BranchesPanel(QWidget):
         self._branches = ()
         self._tags = ()
         self._remotes = ()
+        self._tags_group = None
         self._update_actions()
 
     @property
@@ -309,7 +343,7 @@ class BranchesPanel(QWidget):
         items: Iterable[QTreeWidgetItem],
         *,
         empty_text: str = _EMPTY_ITEM_TEXT,
-    ) -> None:
+    ) -> QTreeWidgetItem:
         group = QTreeWidgetItem([title])
         font = group.font(0)
         font.setBold(True)
@@ -327,6 +361,7 @@ class BranchesPanel(QWidget):
             empty.setForeground(0, self.palette().placeholderText())
             group.addChild(empty)
         group.setExpanded(True)
+        return group
 
     def _branch_item(self, branch: Branch) -> QTreeWidgetItem:
         suffixes: list[str] = []
@@ -433,6 +468,10 @@ class BranchesPanel(QWidget):
         self.delete_branch_action.setToolTip(self._delete_tooltip(ready, branch))
 
         can_manage_tag = ready and tag is not None
+        # Навигация по графу ничего не меняет в Git, поэтому доступна и во время
+        # операции: занятость блокирует только изменяющие действия над тегом.
+        self.show_tag_on_graph_action.setEnabled(self._loaded and tag is not None)
+        self.show_tag_on_graph_action.setToolTip(self._show_tag_tooltip(tag))
         self.delete_tag_action.setEnabled(can_manage_tag)
         self.delete_tag_action.setToolTip(
             self._tag_action_tooltip(
@@ -643,6 +682,19 @@ class BranchesPanel(QWidget):
             f"{self._selected_commit.short_hash}. Имя проверит Git."
         )
 
+    def _show_tag_tooltip(self, tag: Tag | None) -> str:
+        if tag is None:
+            return "Выберите тег в секции «Теги»."
+        if tag.target_commit_hash is None:
+            return (
+                f"Тег «{tag.name}» не указывает на коммит: показать его на "
+                "графе нельзя."
+            )
+        return (
+            f"Показать коммит тега «{tag.name}» в центре графа и выделить его "
+            "метку. История догружается при необходимости."
+        )
+
     def _tag_action_tooltip(
         self,
         ready: bool,
@@ -690,9 +742,11 @@ class BranchesPanel(QWidget):
         return menu
 
     def _create_tag_context_menu(self) -> QMenu:
-        """Контекстное меню тега: удаление и Push (решения 58/61)."""
+        """Контекстное меню тега: переход к графу и действия над тегом."""
         menu = QMenu(self.tree)
         menu.setObjectName("tags_context_menu")
+        menu.addAction(self.show_tag_on_graph_action)
+        menu.addSeparator()
         menu.addAction(self.delete_tag_action)
         menu.addAction(self.push_tag_action)
         menu.addAction(self.delete_remote_tag_action)
@@ -716,8 +770,12 @@ class BranchesPanel(QWidget):
             )
         else:
             return
-        menu.exec(self.tree.viewport().mapToGlobal(position))
+        self._exec_menu(menu, self.tree.viewport().mapToGlobal(position))
         menu.deleteLater()
+
+    def _exec_menu(self, menu: QMenu, position: QPoint) -> None:
+        """Показывает контекстное меню; отдельный метод — точка подмены в тестах."""
+        menu.exec(position)
 
     def _on_current_item_changed(
         self, current: QTreeWidgetItem | None, previous: QTreeWidgetItem | None
@@ -820,6 +878,13 @@ class BranchesPanel(QWidget):
         if tag is None or not self.delete_tag_action.isEnabled():
             return
         self.delete_tag_requested.emit(tag.name)
+
+    def _request_show_tag_on_graph(self, _checked: bool = False) -> None:
+        tag = self.selected_tag
+        if tag is None or not self.show_tag_on_graph_action.isEnabled():
+            return
+        # Полный ref, а не короткое имя: только он однозначно определяет тег.
+        self.show_tag_on_graph_requested.emit(tag.ref_name)
 
     def _request_push_tag(self, _checked: bool = False) -> None:
         tag = self.selected_tag
