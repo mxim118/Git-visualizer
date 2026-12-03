@@ -9,40 +9,50 @@ The application opens a local Git repository and shows the history of all local 
 remote-tracking branches, commit details, diffs and the working directory state, and lets
 you perform the main everyday operations without a terminal.
 
-> Status: the MVP is implemented; it runs from source and builds into a portable Windows
-> build via PyInstaller (see "Building the Windows application"). A ready-made archive
-> with the build is attached to the release tagged `v0.1.0` (see "Installation"). Manual checks of GCM/SSH authentication, of operation on the minimum Git
-> version (2.23), on a Git version below 2.22, and without Git installed were completed
-> successfully.
+> Status: version **0.2.0** is implemented and verified; it runs from source and from
+> the rebuilt portable Windows build. The build was rebuilt on 2026-12-03 (decision 63):
+> `.exe` is 2,795,101 bytes, `dist\GitVisualizer` contains 158 files; `git_visualizer.spec`
+> was not changed, theme and icons were not touched (decisions 38, 39). Manual 0.2.0
+> scenarios were run on Git 2.23.0 and 2.56.1; real GCM/SSH authentication was not
+> re-checked specifically for 0.2.0.
 
 ## Features
 
 - open a repository by folder (a nested folder opens the repository root), list of recent repositories;
-- history of all local and remote-tracking branches and `HEAD` in topological order, configurable load limit with loading of older history;
-- interactive graph: root, regular and merge commits, branch labels, current branch highlight, wheel zoom, panning, "Fit graph"; large histories are built in chunks without blocking the window;
+- create a new regular non-bare repository without an initial commit (Init Repository);
+- history of all local and remote-tracking branches, tags and `HEAD` in topological order, configurable load limit with loading of older history;
+- interactive graph: root, regular and merge commits, local/remote branch and tag labels, current branch highlight, wheel zoom, panning, "Fit graph"; large histories are built in chunks without blocking the window;
 - commit details (full and short hash, author, dates, message, refs) and a list of changed files with statuses;
 - diff of a file in a commit and of a working-directory file (staged/unstaged) with highlighted added and removed lines, a message for binary files and a size limit;
-- Changes panel: staged, unstaged, untracked and conflicting files; Stage/Unstage per file, Stage All/Unstage All;
+- Changes panel: staged, unstaged, untracked and conflicting files; Stage/Unstage per file and per selected hunk, Stage All/Unstage All, Discard Changes;
 - commit creation from the index only, with the message entered in a separate window;
-- creating and switching local branches;
-- remotes: list, add, rename, change URL and delete; Fetch, Pull (fast-forward only) and Push (to upstream or the first Push with `--set-upstream`);
+- local branches: create, switch, rename, safe delete (`git branch --delete`, no `-D`), create a tracking branch from a remote-tracking branch;
+- Upstream: set/unset and Ahead/Behind display based on the last Fetch;
+- tags: lightweight/annotated, list, create, delete a local tag and one remote tag with confirmation, push one tag, explicit Fetch Tags option;
+- Stash: create tracked + untracked, list, view diff, Apply/Pop with `--index`, Drop with confirmation;
+- Git Identity: view Local/Global/Effective, edit Local and Global (Global with confirmation);
+- remotes: list, add, rename, change URL and delete (including Git 2.23; names starting with a dash are rejected); Fetch, Pull (fast-forward only) and Push (to upstream or the first Push with `--set-upstream`); tag Fetch is an explicit option of the existing Fetch;
 - settings via `QSettings`: recent repositories, window and panel size and position, per-repository graph position, commit load limit;
-- long operations run as background jobs, Git commands are executed without `shell=True`.
+- long operations run as background jobs, Git commands are executed without `shell=True`; the local Git log redacts secrets.
 
 Detailed usage is described in the [user guide](USER_GUIDE.en.md).
 
 ## Installation
 
-### Ready-made build (.zip)
+### Ready-made build (portable folder)
 
 The easiest way is to download the ready-made build: no installer and no Python are
 needed, only Git 2.23 or newer in `PATH`. The build runs on Windows 10/11 x64.
 
 - open the repository's releases page
-  (<https://github.com/mxim118/Git-visualizer/releases>) and select the release tagged `v0.1.0`;
-- download the `.zip` archive attached to the release and unpack it into any folder — it
+  (<https://github.com/mxim118/Git-visualizer/releases>) and select the release tagged `v0.2.0`;
+- download the archive attached to the release and unpack it into any folder — it
   contains the `GitVisualizer` folder with `GitVisualizer.exe`;
 - run `GitVisualizer.exe`; to move it to another machine, copy the whole folder.
+
+The **0.2.0** build was rebuilt on 2026-12-03 and contains the 0.2.0 features;
+`git_visualizer.spec` was not changed (decisions 38, 63). The build from the `v0.1.0`
+release does not contain the 0.2.0 features.
 
 ### From source
 
@@ -84,11 +94,17 @@ The tests use the Qt `offscreen` platform, so no windows open during the run.
 
 - Unit tests cover Git output parsers, domain models, services, widgets, background jobs
   and layer boundaries (AST tests).
-- Integration tests create temporary repositories and run real Git commands: linear
-  history, branches and merge, detached HEAD, a repository without remotes, Unicode and
-  spaces in paths, multi-line messages, staged and unstaged changes at the same time,
-  untracked files, conflicts, invalid folders, as well as Fetch/Pull/Push against a local
-  bare remote.
+- Integration tests create temporary repositories and run real Git commands: history and
+  tags, branches and merge, detached HEAD, upstream and Ahead/Behind, tracking branches,
+  branch rename/delete, a repository without remotes, Unicode and spaces in paths,
+  multi-line messages, staged and unstaged changes at the same time, untracked files,
+  conflicts, partial Stage/Unstage, Stash, Git Identity, Init Repository, as well as
+  Fetch/Pull/Push and tags against a local bare remote.
+
+The full run at 0.2.0 preparation time (performed by the user outside the DSH
+sandbox): **1956 passed, 4 skipped**. After the Remote management fix 7 unit
+tests were added (full unit run — **1613 passed**); the full suite was not rerun.
+Additional manual 0.2.0 scenarios were checked on Git 2.23.0 and Git 2.56.1.
 
 ## Building the Windows application
 
@@ -115,50 +131,54 @@ writes outside its own working folder (for example, an agent sandbox), Git canno
 the application. To rebuild after changes, just repeat the same command; the `build\` and
 `dist\` directories are in `.gitignore`.
 
-## Known MVP limitations
+## Known 0.2.0 limitations
 
-- **Merge, rebase, cherry-pick and conflict resolution are not implemented.** Conflicting
-  (unmerged) files are only displayed: bulk Stage/Unstage does not touch them, and a
-  commit with conflicts fails with a clear Git error message.
+- **Merge, rebase, cherry-pick, amend, revert and conflict resolution are not implemented.**
+  Conflicting (unmerged) files are only displayed: Stage/Discard are unavailable for them,
+  and a commit with conflicts fails with a clear Git error message.
 - **Pull runs with `--ff-only` only.** If the branches have diverged, nothing changes;
   alternative actions (merge, rebase, force) are not offered.
-- **Push is never forced**: force push and its variants are unavailable.
-- **Branch deletion is not implemented**, nor is creating a local tracking branch from a
-  remote-tracking branch (acceptable for the MVP).
-- **Tags and stash are not displayed**; internal stash commits do not appear in the graph.
-- **Repository cloning, amend, revert, cherry-pick and comparing arbitrary commits** are
-  not implemented.
+- **Push is never forced**: force push and its variants are unavailable. A local branch is
+  deleted only safely (`git branch --delete`); `-D` and force deletion are out of scope.
+- **Partial Stage/Unstage is whole-hunk only** (decision 50). Selecting individual lines,
+  binary/untracked/conflicting/rename/delete/type-change/submodule files and partial
+  Unstage without HEAD are unavailable; the UI shows the reason.
+- **Stash Apply/Pop require a clean working tree and index.** A conflict is displayed, the
+  saved entry remains; there is no visual conflict resolution.
+- **Repository cloning, comparing arbitrary commits, File History, Blame, worktrees and
+  submodules** are not implemented.
 - **Bare repositories are not supported** — the application reports this and does not open
-  them.
+  them (a bare repository is allowed only as a test remote).
 - **History is limited by the load limit** (3000 commits by default, settings range
   100–20 000). If the history does not fit the limit, the application says so and shows a
   "Load more" button that loads the next page of older commits (FR-HIST-07).
-- **Diff is not split into hunks**; very large diffs are truncated (200 000 characters)
-  with a message, and for binary files a text diff is unavailable.
-- **Discard Changes** (reverting uncommitted changes of the selected file) is an extra
-  feature beyond the basic MVP: it is irreversible, always asks for confirmation, and for
-  an untracked file it deletes the file from disk.
-- **UI theme and icons are not implemented** (deferred, decision 39): built-in styles and
-  text labels are used.
+- **`DiffView` remains read-only**; very large diffs are truncated (200 000 characters)
+  with a message, and for binary files a text diff is unavailable. Hunk selection is a
+  separate Partial Stage layer.
+- **UI theme and icons are not implemented** (decision 39): built-in styles and text labels
+  are used.
 - **The build is a portable folder, not a single `.exe`**; there is no installer and no
   custom icon. The single-file mode is not used because of the temporary-directory error
-  on some machines (decision 38).
-- **Manual checks completed successfully:** Fetch/Push authentication via Git Credential
-  Manager and SSH on Windows; operation on the minimum Git version 2.23, on a Git version
-  below 2.22, and without Git installed (the application shows a clear message instead of
-  crashing).
+  on some machines (decision 38). The 0.2.0 build was rebuilt on 2026-12-03
+  (decision 63); `git_visualizer.spec` and build settings were not changed.
 - **Authentication** is performed by Git's standard means; the application never asks for
-  or stores passwords, tokens or private keys.
+  or stores passwords, tokens or private keys. Real GCM/SSH authentication was not
+  re-checked specifically for 0.2.0; secret redaction in the local log is covered by tests.
+- **Visual GUI checks on a real screen/DPI were not performed** for 0.2.0; GUI scenarios
+  are covered by offscreen tests, and the new Git scenarios were run on real Git 2.23.0
+  and 2.56.1.
 
 ## Documentation
 
 - [User guide](USER_GUIDE.en.md) — how to open a repository, view history and diffs, work
-  with Changes, branches and remotes, which keyboard shortcuts exist and what error
-  messages mean.
+  with Changes, branches, tags, Stash, Git Identity and remotes, which keyboard shortcuts
+  exist and what error messages mean.
 - Russian versions: [README.md](README.md) and [USER_GUIDE.md](USER_GUIDE.md).
 - The README and user guide in the repository root are versioned.
-- Development working documents (`docs/TECH_SPEC.md`, `docs/PROJECT_STATUS.md`) are local:
-  they are intentionally not versioned and not shipped (decision 40).
+- Development working documents (`docs/specs/v0.1.0/TECH_SPEC.md`,
+  `docs/specs/v0.2.0/TECH_SPEC.md`, `docs/PROJECT_STATUS.md`, `docs/DECISIONS.md`,
+  `docs/VERIFICATION.md`, `docs/REFERENCE.md`) are local: they are intentionally not
+  versioned and not shipped (decision 40).
 
 ## Structure
 

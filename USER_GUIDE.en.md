@@ -2,9 +2,9 @@
 
 > Russian version: [USER_GUIDE.md](USER_GUIDE.md)
 
-This guide describes working with the finished application: the build from the release or
-running from source. Installation and launching are described in the
-[README](README.en.md); known limitations are listed there as well, in the "Known MVP
+This guide describes working with application version **0.2.0**: running from source or
+using the v0.2.0 ready-made build. Installation and launching are described in the
+[README](README.en.md); known limitations are listed there as well, in the "Known 0.2.0
 limitations" section.
 
 > Note: the application interface is currently in Russian. Interface element names in this
@@ -14,14 +14,15 @@ limitations" section.
 
 - The application runs on Windows 10/11 x64. Git 2.23 or newer is required in `PATH`; Python
   is not needed for the ready-made build.
-- Unpack the `.zip` archive downloaded from the release and run `GitVisualizer.exe` from the
-  `GitVisualizer` folder. No installer is needed; to move it to another machine, copy the
-  whole folder.
+- The v0.2.0 build was rebuilt on 2026-12-03 and contains the 0.2.0 features;
+  `git_visualizer.spec` was not changed (decisions 38, 63). The v0.1.0 build does not
+  include the 0.2.0 features.
 - On startup the application checks Git. If Git is not found or its version is lower than
   2.23, the start screen shows a message offering to install or update Git
   (<https://git-scm.com/downloads>). The application does not close in that case.
 - The application never asks for or stores passwords and tokens: authentication is
   performed by Git's standard means (SSH keys, Git Credential Manager, credential helpers).
+  Real GCM/SSH authentication was not re-checked specifically for 0.2.0.
 
 ### If you downloaded the whole repository
 
@@ -29,7 +30,7 @@ Running from source requires Python 3.12+ and Git 2.23+ in `PATH`. Install the d
 as described in the [README](README.en.md), section "Installation", then run
 `python -m git_visualizer.main` or the `git-visualizer` command.
 
-## 2. Opening a repository
+## 2. Opening and creating a repository
 
 1. On the start screen click **"Open repository"**.
 2. Select the project folder in the standard dialog.
@@ -46,6 +47,14 @@ screen:
 - the `.git` directory or a bare repository was selected (bare repositories are not
   supported).
 
+**Creating a new repository.** On the start screen click **"Create repository"**, select a
+folder and confirm. The application creates a regular non-bare repository without an
+initial commit. Existing files are not deleted or overwritten. A non-empty folder requires
+a separate confirmation showing the full path. You cannot create a repository inside or on
+top of an existing working tree. If opening a regular folder shows that it is not a
+repository, the error dialog offers **"Create a repository here"**, which runs the same
+Init scenario.
+
 To close the repository and return to the start screen, click **"Close"** in the top panel.
 The repository data is not changed by this.
 
@@ -53,16 +62,19 @@ The repository data is not changed by this.
 
 - **Top panel:** application name, repository name (full path in the tooltip), current
   branch (or `detached HEAD`, or a "no commits" mark), the list of configured remotes,
-  the **Fetch**, **Pull**, **Push**, **"Remote settings"**, **"Refresh"** and **"Close"**
-  buttons, and an operation progress indicator.
-- **Left panel "Branches and remotes":** local and remote-tracking branches, the current
-  branch is highlighted, the **"Checkout"** and **"Create"** buttons, and the disabled
-  placeholders **"Delete"** and **"Rename"**.
+  the **Fetch**, **Pull**, **Push** buttons, the **"Tags"** checkbox for Fetch Tags,
+  **"Remote settings"**, **"Git Identity"**, **"Refresh"** and **"Close"**, and an
+  operation progress indicator.
+- **Left panel "Branches and remotes":** local and remote-tracking branches, the tags
+  section, the highlighted current branch, the **"Create branch"** and **"Create tag"**
+  buttons; switching, upstream setup, rename, branch deletion and tag actions are in the
+  context menu (right click).
 - **Center:** the interactive history graph.
 - **Right panel "Commit details":** information about the selected commit and the list of
   changed files.
-- **Bottom panel "Changes":** Unstaged/Staged lists, the Diff, Stage/Unstage, Commit,
-  Discard Changes buttons and status refresh.
+- **Bottom panel "Changes":** Unstaged/Staged lists, the **"Changes"** and **"Stash"**
+  tabs, the Diff, Stage/Unstage, Partial Stage, Commit and Discard Changes buttons and
+  status refresh.
 
 Panels can be widened and narrowed with the mouse by dragging the splitters. If the
 "Changes" panel or the graph area is moved completely off the edge, a button to bring the
@@ -70,16 +82,16 @@ panel back appears in the freed space.
 
 ## 4. History and graph
 
-- The commit list is built from all local and remote-tracking branches and `HEAD`, in
+- The commit list is built from all local and remote-tracking branches, tags and `HEAD`, in
   topological order (children always appear above parents). Internal stash commits do not
   appear in the graph.
 - **Selecting a commit** — a single click on a node. The node is highlighted and the right
   panel shows the details. Hovering the cursor shows a short tooltip (hash, author,
   message, date).
-- **Branch labels** are displayed next to the nodes: local and remote-tracking. The
-  current branch is marked with a `HEAD → name` label, a fill and a ring on the node;
-  remote branches have a dashed border. The lane color helps to tell the lines apart but
-  is not the only indication of a branch.
+- **Labels** are displayed next to the nodes: local branches, remote-tracking branches and
+  tags. The current branch is marked with a `HEAD → name` label, a fill and a ring on the
+  node; remote branches have a dashed border; tags have their own appearance. The lane
+  color helps to tell the lines apart but is not the only indication.
 - **Zoom** — the mouse wheel: the zoom changes around the point under the cursor.
 - **Panning** — dragging with the mouse.
 - **"Fit graph"** (or `Ctrl+0`) — adjust zoom and position so that the entire loaded
@@ -89,7 +101,8 @@ panel back appears in the freed space.
   notice "Showing the last N commits — the repository has older history" and a **"Load
   more"** button appear below the graph: it adds the next page of older commits without
   resetting the selected commit or the graph position. While not all history is loaded the
-  notice remains; after the last page it disappears.
+  notice remains; after the last page it disappears. A tag on a commit outside the loaded
+  page does not expand the page by itself.
 - If there are no commits, the center shows the "History is empty" state and the details
   panel reports that there are no commits yet.
 
@@ -100,7 +113,8 @@ For the selected commit the right panel shows:
 - the full commit message;
 - what the changes are compared with: a root commit — with an empty tree, a merge commit —
   with its **first** parent, a regular commit — with its own parent;
-- short and full hash, author and author date, committer and commit date, refs;
+- short and full hash, author and author date, committer and commit date, refs (including
+  tags);
 - the list of changed files with statuses: added, modified, deleted, renamed, copied, type
   changed.
 
@@ -144,6 +158,41 @@ The status is updated automatically after stage/unstage, a commit, a branch swit
 network operations. If a file diff was open, after Stage/Unstage it switches to the new
 section.
 
+### Partial Stage / Unstage (selected hunk)
+
+For a tracked text file with an unambiguous diff you can select **whole hunks**:
+
+1. Open the file diff in the required section (unstaged for Stage, staged for Unstage).
+2. In the hunk selection panel choose one block from the list. Exactly one hunk is
+   applied per operation; selecting several hunks at once is not supported. Selecting
+   individual lines is out of scope for 0.2.0.
+3. Click **"Stage hunk"** or **"Unstage hunk"**. Only the index changes; the working
+   directory stays byte-for-byte the same.
+4. If the file changed after the diff was opened, the application refuses and asks you to
+   refresh the diff; it never silently stages the whole file.
+
+The mode is unavailable for binary, untracked, conflicting, deleted, renamed, type-change
+and submodule files, for a truncated diff, and for partial Unstage in a repository without
+HEAD. In these cases the UI shows the specific reason; regular full Stage/Unstage still
+works.
+
+### Stash
+
+The **"Stash"** tab in the "Changes" panel:
+
+- **Create:** enter a non-empty single-line message and create the stash. Tracked
+  staged/unstaged changes and untracked files are saved; ignored files stay in place. In a
+  repository without the first commit and during conflicts the action is unavailable.
+- **List:** newest entry first; selector, short hash, message and date are shown.
+- **View:** select an entry and open its diff in the existing diff panel. The untracked part
+  is shown through the third parent of the stash commit; binary files are shown as binary.
+- **Apply / Pop:** apply the selected entry and restore the index (`--index`). Apply keeps
+  the entry; Pop removes it only after Git succeeds. Both require a clean working tree and
+  index. On a conflict the entry stays and the conflicting files are shown normally; there
+  is no automatic Abort/Reset.
+- **Drop:** delete only the selected entry after confirmation showing its message and short
+  hash; the working directory and index are not changed.
+
 ## 7. Creating a commit
 
 1. Add the files that should go into the commit to the index (Stage / Stage All).
@@ -164,21 +213,80 @@ stays open with the typed text, and a clear message with technical details is sh
 
 - The branch list is in the left panel: local branches first, then remote-tracking ones.
   The current branch is highlighted; the tooltip of a local branch shows its upstream.
-- **Creating:** click **"Create"** — a separate "New branch" window opens. Type a name and
-  click "Create" in the window. The branch is created from the current `HEAD` and becomes
-  the current branch immediately. To create a branch from the commit selected in the graph,
-  tick "Create from commit <hash>" in the window.
-- **Switching:** select a local branch in the list and click **"Checkout"**. If the working
-  directory has uncommitted changes, the application warns about that; safety is ensured by
-  Git itself — on a conflict it refuses without deleting or overwriting anything.
-- Remote-tracking branches are displayed but cannot be checked out (creating a local
-  tracking branch is out of scope for the MVP).
-- The **"Delete"** and **"Rename"** buttons are still placeholders: they are disabled, and
-  branch deletion and renaming are not implemented in the MVP.
+  Ahead/Behind is shown only for the current branch in the top panel.
+- **Creating:** click **"Create branch"** — a separate "New branch" window opens. Type a
+  name and click "Create" in the window. The branch is created from the current `HEAD` and
+  becomes the current branch immediately. To create a branch from the commit selected in
+  the graph, tick "Create from commit <hash>" in the window.
+- **Switching:** select a local branch in the list and choose **"Checkout"** in the
+  context menu. If the working directory has uncommitted changes, the application warns
+  about that; safety is ensured by Git itself — on a conflict it refuses without deleting
+  or overwriting anything.
+- **Upstream:** select a local branch and set an existing remote-tracking branch as its
+  upstream, or unset the link. The operation does not depend on which branch is current and
+  does not require a detached HEAD; the network is not used. Ahead/Behind is then shown
+  relative to the last Fetch. If no upstream is configured, "Upstream is not configured" is
+  shown; if the remote-tracking ref disappeared, "Upstream is unavailable" is shown instead
+  of `0/0`.
+- **Tracking branch:** select a remote-tracking branch and run "Create local tracking
+  branch". The application suggests a name matching the short remote branch name; another
+  name can be entered. The branch is created from the remote-tracking ref, the upstream is
+  set and HEAD is switched. No automatic Fetch is performed. If a dirty/untracked file
+  conflicts, Git refuses and HEAD and the files stay unchanged.
+- **Renaming:** select a local branch and choose **"Rename"** in the context menu. The old
+  and new names are shown; confirmation is not required. The current branch can be
+  renamed — HEAD stays on it. Upstream is preserved according to Git behaviour.
+- **Deleting a local branch:** choose **"Delete"** in the context menu. Available only for
+  a merged and not current branch. The command is `git branch --delete`; forced `-D` is not
+  used. If Git considers the branch unmerged or in use, it refuses, the application shows
+  the reason and does not offer force-delete.
+- **Deleting a remote branch:** select a remote branch and run delete. The dialog shows the
+  exact `remote/branch` name and warns if local branches track it (their upstream is not
+  removed automatically). A local branch with the same name is not deleted. The local
+  tracking ref is cleaned up only after a successful server response.
 - Errors (invalid name, name already taken, branch not found, change conflict) are shown
   with a clear message.
 
-## 9. Remotes and synchronization
+## 9. Tags
+
+The tags section is in the left branch panel; no separate panel is created.
+
+- **List:** local tags are shown; annotated tags are marked with a suffix, while the full
+  type (lightweight/annotated) and the target commit are shown in the tooltip.
+  Tags are also shown in the graph and history. Internal stash refs do not appear in the
+  graph.
+- **Creating:** select a commit in the graph and create a tag. A lightweight tag points
+  directly to the commit. An annotated tag requires a non-empty message; multi-line text,
+  blank lines, `#` and Unicode are preserved verbatim. An existing tag with the same name
+  is never overwritten.
+- **Deleting a local tag:** requires confirmation; only the selected tag ref is deleted, the
+  commit and other tags are unchanged.
+- **Pushing one tag:** select a remote in the top panel and push the selected tag. Only that
+  tag is sent; `--tags` and `--force` are not used.
+- **Deleting a remote tag:** requires confirmation with the remote and tag name; only the
+  selected tag on the server is deleted, the local tag and other refs are unchanged.
+- **Fetch tags:** tick the **"Tags"** checkbox next to Fetch. A regular Fetch runs without
+  `--tags`. On a local/remote tag conflict Git refuses and the local tag is not overwritten.
+- **Going to a tag:** select a tag in the list and click "Show on graph", or click a tag
+  label in the graph. If the commit is not loaded yet, the history is loaded with the
+  regular "Load more" button.
+
+## 10. Git Identity
+
+The **"Git Identity"** button in the top panel opens a non-modal window with fields:
+
+- **Local** — `user.name`/`user.email` of the current repository;
+- **Global** — values of the user's Git configuration;
+- **Effective** — the actual values Git will use for a commit (read-only).
+
+A missing value is shown as "Not set", not as an error. Local and Global can be edited.
+Saving Global requires a separate confirmation: it affects other repositories of the user.
+System scope is neither read nor changed. Empty name and email are rejected; strict email
+format validation is not performed. After saving, the values are re-read from Git. If one
+write succeeded and the second failed, partial success is shown, the values are re-read and
+there is no automatic rollback.
+
+## 11. Remotes and synchronization
 
 ### Setting up remotes
 
@@ -191,11 +299,17 @@ stays open with the typed text, and a clear message with technical details is sh
 4. Deletion requires confirmation and affects only the local Git configuration: project
    files and the repository on the server are not changed.
 
+> Remote management works on Git 2.23 too: `git remote rename`/`remove` are called without
+> the `--` separator; remote names starting with a dash are rejected before Git
+> (decision 62).
+
 ### Fetch, Pull, Push
 
 - In the top panel select a remote from the list (for Fetch and the first Push).
 - **Fetch** retrieves changes from the selected remote; remote-tracking branches and the
-  graph are updated.
+  graph are updated. A regular Fetch does not include tags.
+- **Fetch Tags** is an explicit option: tick the **"Tags"** checkbox and click Fetch. All
+  tags of the selected remote are fetched, including tags unreachable from fetched branches.
 - **Pull** is available only in a repository with commits and with a regular (not
   `detached`) `HEAD`. It is executed as `git pull --ff-only`: if the branches have
   diverged, nothing changes and a message is shown that fast-forward is not possible;
@@ -209,9 +323,9 @@ stays open with the typed text, and a clear message with technical details is sh
   errors are shown with a clear message, and the full Git output is available in the
   tooltip or under "Details".
 
-## 10. Refreshing data and settings
+## 12. Refreshing data and settings
 
-- **"Refresh"** in the top panel reloads the history, branches, refs and remotes;
+- **"Refresh"** in the top panel reloads the history, branches, refs, tags and remotes;
   **"Refresh"** in the "Changes" panel reloads the working directory status.
 - **"Settings…"** on the start screen opens a dialog where you can change the commit load
   limit (from 100 to 20 000, step 100; 3000 by default). The new value applies to
@@ -228,7 +342,7 @@ stays open with the typed text, and a clear message with technical details is sh
 - The recent repository list is limited to 10 entries; a moved or deleted folder is removed
   from the list with a message, and the application stays on the start screen.
 
-## 11. Errors and technical details
+## 13. Errors and technical details
 
 - A Git or file system error does not close the application: a short message with an
   explanation is shown and, if available, a **"Details"** button/section with the command,
@@ -237,17 +351,22 @@ stays open with the typed text, and a clear message with technical details is sh
   displayed.
 - If Git is not found or its version is lower than 2.23, the application shows
   installation/update instructions on the start screen.
+- Passwords, tokens and URLs with credentials are not shown in the UI and are redacted in
+  the local Git log.
 
-## 12. Keyboard shortcuts
+## 14. Keyboard shortcuts
 
 - `Ctrl+0` — "Fit graph".
-- `Esc` — close the diff panel or the commit message window.
+- `Esc` — close the diff panel, the commit message window or a dialog.
 
-## 13. Limitations
+## 15. Limitations
 
-The full list of MVP limitations is given in the [README](README.en.md), section "Known MVP
-limitations". In short: no merge/rebase or conflict resolution, Pull is fast-forward only,
-no force push, branch deletion, tags, stash, cloning or single-file `.exe`, no theme or
-icons; history is limited by the load limit. Manual checks of GCM/SSH authentication and of
-operation on the minimum Git version 2.23 (including a version below 2.22 and without Git
-installed) were completed successfully.
+The full list of 0.2.0 limitations is given in the [README](README.en.md), section "Known
+0.2.0 limitations". In short: no merge/rebase or conflict resolution, Pull is
+fast-forward only, no force push or forced branch deletion, partial Stage is whole-hunk
+only for supported text files, no cloning, single-file `.exe`, theme or icons; history is
+limited by the load limit. Remote management, including rename and remove, works on
+Git 2.23. Real GCM/SSH authentication and visual GUI checks on a real screen/DPI were not
+performed for the 0.2.0 final verification; the new Git scenarios were checked on Git
+2.23.0 and 2.56.1, and GUI scenarios are covered by offscreen tests. The portable 0.2.0
+build was rebuilt on 2026-12-03 (decision 63).
