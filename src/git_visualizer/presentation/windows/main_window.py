@@ -52,7 +52,7 @@ from git_visualizer.application.services.remote_service import (
     RemoteOperationContext,
     RemoteOperationResult,
 )
-from git_visualizer.domain.enums import IdentityScope, PatchDirection
+from git_visualizer.domain.enums import IdentityScope
 from git_visualizer.domain.models import (
     Branch,
     ChangedFile,
@@ -1676,8 +1676,10 @@ class MainWindow(QMainWindow):
         """Показывает успех только после перечитывания status и обоих diff.
 
         Application вернул оба diff, поэтому повторный Git-запрос не нужен.
-        Открытая панель остаётся на том же файле: после Stage показывается
-        staged diff (или оставшийся unstaged), после Unstage — unstaged.
+        Панель остаётся в той секции, из которой пользователь выбирал hunk:
+        после Stage показываются оставшиеся unstaged hunks, после Unstage —
+        оставшиеся staged. На противоположную секцию панель переключается только
+        тогда, когда в текущей изменений больше нет.
         """
         selection = self._partial_operation
         self._partial_operation = None
@@ -1693,7 +1695,7 @@ class MainWindow(QMainWindow):
         ):
             return
 
-        target_staged = result.direction is PatchDirection.STAGE
+        target_staged = selection.staged
         diff = result.staged_diff if target_staged else result.unstaged_diff
         section = target_staged
         if diff is None:

@@ -141,6 +141,23 @@ def modify_two_hunks(path: Path) -> bytes:
     return content.encode()
 
 
+def write_three_hunks_base(path: Path) -> None:
+    lines = [f"line {number}" for number in range(1, 31)]
+    (path / "file0.txt").write_text(
+        "\n".join(lines) + "\n", encoding="utf-8", newline="\n"
+    )
+
+
+def modify_three_hunks(path: Path) -> bytes:
+    lines = [f"line {number}" for number in range(1, 31)]
+    lines[1] = "line 2 changed"
+    lines[13] = "line 14 changed"
+    lines[25] = "line 26 changed"
+    content = "\n".join(lines) + "\n"
+    (path / "file0.txt").write_text(content, encoding="utf-8", newline="\n")
+    return content.encode()
+
+
 def test_gui_stage_one_hunk_of_two_refreshes_state_and_keeps_worktree(
     qt_app, make_repo, git, monkeypatch, app_settings
 ) -> None:
@@ -176,21 +193,17 @@ def test_gui_stage_one_hunk_of_two_refreshes_state_and_keeps_worktree(
         assert "+line 2 changed" in staged
         assert "+line 17 changed" not in staged
         assert "+line 17 changed" in unstaged
-        # После Stage открыт staged diff того же файла, панель показывает успех.
-        assert "Staged diff" in window.diff_overlay.diff_view.base_label.text()
+        # Панель остаётся в исходной unstaged-секции: выбранный hunk исчез,
+        # оставшийся hunk виден сразу, без закрытия и повторного открытия diff.
+        assert "Unstaged diff" in window.diff_overlay.diff_view.base_label.text()
         assert hunk_panel.hunk_count == 1
+        assert "+line 17 changed" in window.diff_overlay.diff_view.text
         assert "Hunk 1 добавлен" in window.statusBar().currentMessage()
 
-        # Повторный Stage поверх обновлённого diff: оставшийся hunk уходит в index,
-        # рабочий файл по-прежнему не меняется.
-        panel.unstaged_tree.setCurrentItem(panel.unstaged_tree.topLevelItem(0))
-        panel.diff_button.click()
-        wait_until(
-            qt_app,
-            lambda: not window.hunk_panel.isHidden()
-            and window.hunk_panel.hunk_count == 1,
-        )
+        # Повторный Stage из той же обновлённой панели: оставшийся hunk уходит
+        # в index, рабочий файл по-прежнему не меняется.
         hunk_panel.combo.setCurrentIndex(0)
+        assert hunk_panel.is_action_enabled is True
         hunk_panel.action_button.click()
         wait_until(
             qt_app,
@@ -199,6 +212,62 @@ def test_gui_stage_one_hunk_of_two_refreshes_state_and_keeps_worktree(
         assert (path / "file0.txt").read_bytes() == worktree_before
         assert "+line 2 changed" in git(path, "diff", "--cached", "--", "file0.txt")
         assert "+line 17 changed" in git(path, "diff", "--cached", "--", "file0.txt")
+        # В текущей секции изменений не осталось — показывается staged diff.
+        wait_until(
+            qt_app,
+            lambda: "Staged diff" in window.diff_overlay.diff_view.base_label.text()
+            and hunk_panel.hunk_count == 2,
+        )
+    finally:
+        window.close()
+
+
+def test_gui_stage_last_of_three_hunks_keeps_remaining_hunks_visible(
+    qt_app, make_repo, git, monkeypatch, app_settings
+) -> None:
+    path, window = open_window(
+        qt_app, make_repo, git, monkeypatch, app_settings,
+        name="gui-partial-stage-third",
+    )
+    try:
+        write_three_hunks_base(path)
+        commit_all(git, path, "base")
+        worktree_before = modify_three_hunks(path)
+        panel = window.workspace_page.changes_panel
+        panel.refresh_button.click()
+        wait_until(qt_app, lambda: len(panel.unstaged_files) == 1)
+
+        open_diff(qt_app, window, staged=False, expected_hunks=3)
+        hunk_panel = window.hunk_panel
+
+        # Пользователь ставит в index третий (последний) hunk.
+        hunk_panel.combo.setCurrentIndex(2)
+        hunk_panel.action_button.click()
+
+        wait_until(
+            qt_app,
+            lambda: "Hunk 3 добавлен в индекс" in hunk_panel.status_text,
+        )
+        assert (path / "file0.txt").read_bytes() == worktree_before
+        staged = git(path, "diff", "--cached", "--", "file0.txt")
+        unstaged = git(path, "diff", "--", "file0.txt")
+        assert "+line 26 changed" in staged
+        assert "+line 2 changed" not in staged
+        assert "+line 14 changed" not in staged
+        assert "+line 2 changed" in unstaged
+        assert "+line 14 changed" in unstaged
+        assert "+line 26 changed" not in unstaged
+
+        # Панель не должна показывать уже staged hunk как будто он остался:
+        # в исходной unstaged-секции видны ровно два оставшихся hunks.
+        assert "Unstaged diff" in window.diff_overlay.diff_view.base_label.text()
+        assert hunk_panel.is_supported
+        assert hunk_panel.hunk_count == 2
+        assert "+line 2 changed" in window.diff_overlay.diff_view.text
+        assert "+line 14 changed" in window.diff_overlay.diff_view.text
+        assert "+line 26 changed" not in window.diff_overlay.diff_view.text
+        assert hunk_panel.selected_hunk_index is None
+        assert hunk_panel.is_action_enabled is False
     finally:
         window.close()
 
@@ -236,8 +305,26 @@ def test_gui_unstage_one_hunk_keeps_worktree_and_remaining_staged(
         assert "+line 2 changed" in staged
         assert "+line 17 changed" not in staged
         assert "+line 17 changed" in unstaged
+        # Панель остаётся в staged-секции: оставшийся staged hunk виден сразу.
+        assert "Staged diff" in window.diff_overlay.diff_view.base_label.text()
+        assert hunk_panel.hunk_count == 1
+        assert hunk_panel.action_text == "Unstage hunk"
+
+        # Unstage последнего staged hunk: секция становится пустой, панель
+        # переключается на оставшийся unstaged diff.
+        hunk_panel.combo.setCurrentIndex(0)
+        hunk_panel.action_button.click()
+        wait_until(
+            qt_app,
+            lambda: git(path, "diff", "--cached", "--", "file0.txt") == ""
+            and "Unstaged diff"
+            in window.diff_overlay.diff_view.base_label.text(),
+        )
+        assert (path / "file0.txt").read_bytes() == worktree_before
         assert "Unstaged diff" in window.diff_overlay.diff_view.base_label.text()
         assert hunk_panel.action_text == "Stage hunk"
+        assert "+line 2 changed" in window.diff_overlay.diff_view.text
+        assert "+line 17 changed" in window.diff_overlay.diff_view.text
     finally:
         window.close()
 
