@@ -46,13 +46,19 @@ def test_add_remote_arguments_trim_values() -> None:
 
 
 def test_rename_remote_arguments() -> None:
+    # Git 2.23 не принимает ``--`` в ``git remote rename`` (usage-ошибка),
+    # поэтому имена передаются без разделителя и проверяются на ведущий дефис.
     assert build_remote_rename_arguments("origin", "upstream") == [
         "remote",
         "rename",
-        "--",
         "origin",
         "upstream",
     ]
+
+
+def test_rename_and_remove_remote_arguments_do_not_use_separator() -> None:
+    assert "--" not in build_remote_rename_arguments("origin", "upstream")
+    assert "--" not in build_remote_remove_arguments("origin")
 
 
 def test_set_remote_url_arguments() -> None:
@@ -68,10 +74,10 @@ def test_set_remote_url_arguments() -> None:
 
 
 def test_remove_remote_arguments() -> None:
+    # См. комментарий в test_rename_remote_arguments: для Git 2.23 без ``--``.
     assert build_remote_remove_arguments("origin") == [
         "remote",
         "remove",
-        "--",
         "origin",
     ]
 
@@ -93,6 +99,20 @@ def test_remote_builders_reject_empty_values(builder, values) -> None:
         builder(*values)
 
 
+@pytest.mark.parametrize(
+    ("builder", "values"),
+    [
+        (build_remote_rename_arguments, ("-old", "new")),
+        (build_remote_rename_arguments, ("old", "-new")),
+        (build_remote_remove_arguments, ("-old",)),
+    ],
+)
+def test_remote_builders_reject_leading_dash_names(builder, values) -> None:
+    # Без ``--`` такое имя Git мог бы принять за опцию.
+    with pytest.raises(ValueError):
+        builder(*values)
+
+
 def test_repository_runs_remote_commands_without_shell_options() -> None:
     runner = FakeRunner()
     repository = GitRepository(runner, Path("repo"))  # type: ignore[arg-type]
@@ -104,8 +124,8 @@ def test_repository_runs_remote_commands_without_shell_options() -> None:
 
     assert [call[0] for call in runner.calls] == [
         ["remote", "add", "--", "origin", "https://example.com/r.git"],
-        ["remote", "rename", "--", "origin", "upstream"],
+        ["remote", "rename", "origin", "upstream"],
         ["remote", "set-url", "--", "upstream", "git@example.com:me/r.git"],
-        ["remote", "remove", "--", "upstream"],
+        ["remote", "remove", "upstream"],
     ]
     assert all(call[1] == {"cwd": Path("repo"), "check": True} for call in runner.calls)

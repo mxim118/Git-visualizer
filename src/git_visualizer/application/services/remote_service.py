@@ -224,6 +224,11 @@ class RemoteService:
             raise InvalidRemoteNameError(
                 "Remote name must not contain control characters"
             )
+        if remote_name.startswith("-"):
+            # ``git remote rename``/``remove`` в Git 2.23 не принимают ``--``,
+            # поэтому такое имя нельзя безопасно передать без риска, что Git
+            # примет его за опцию.
+            raise InvalidRemoteNameError("Remote name must not start with '-'")
         return remote_name
 
     @staticmethod

@@ -979,10 +979,16 @@ def build_remote_add_arguments(name: str, url: str) -> list[str]:
 
 
 def build_remote_rename_arguments(name: str, new_name: str) -> list[str]:
-    """Аргументы переименования remote: ``git remote rename -- <имя> <новое>``.
+    """Аргументы переименования remote: ``git remote rename <имя> <новое>``.
 
     Git сам обновляет ``branch.<имя>.remote`` у веток, отслеживающих этот remote,
     и переносит remote-tracking refs — приложение не дублирует эту логику.
+
+    Разделитель ``--`` здесь **не передаётся**: Git 2.23 (минимальная
+    поддерживаемая версия) не принимает его в ``git remote rename`` и завершается
+    с usage-ошибкой, тогда как ``git remote add``/``set-url`` его поддерживают.
+    Вместо ``--`` имена, начинающиеся с дефиса, отклоняются до запуска Git:
+    иначе Git мог бы принять имя за опцию.
     """
     remote = name.strip()
     renamed = new_name.strip()
@@ -990,7 +996,9 @@ def build_remote_rename_arguments(name: str, new_name: str) -> list[str]:
         raise ValueError("Remote name must not be empty")
     if not renamed:
         raise ValueError("New remote name must not be empty")
-    return ["remote", "rename", "--", remote, renamed]
+    if remote.startswith("-") or renamed.startswith("-"):
+        raise ValueError("Remote name must not start with '-'")
+    return ["remote", "rename", remote, renamed]
 
 
 def build_remote_set_url_arguments(name: str, url: str) -> list[str]:
@@ -1009,15 +1017,21 @@ def build_remote_set_url_arguments(name: str, url: str) -> list[str]:
 
 
 def build_remote_remove_arguments(name: str) -> list[str]:
-    """Аргументы удаления remote: ``git remote remove -- <имя>``.
+    """Аргументы удаления remote: ``git remote remove <имя>``.
 
     Удаляется только запись remote в локальной конфигурации Git; файлы рабочей
     директории и репозиторий на сервере не затрагиваются.
+
+    Разделитель ``--`` здесь **не передаётся**: Git 2.23 не принимает его в
+    ``git remote remove`` (usage-ошибка). Имя, начинающееся с дефиса, отклоняется
+    до запуска Git, чтобы не быть принятым за опцию.
     """
     remote = name.strip()
     if not remote:
         raise ValueError("Remote name must not be empty")
-    return ["remote", "remove", "--", remote]
+    if remote.startswith("-"):
+        raise ValueError("Remote name must not start with '-'")
+    return ["remote", "remove", remote]
 
 
 class GitRepository:

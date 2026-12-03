@@ -163,7 +163,7 @@ def test_add_remote_rejects_invalid_url_before_git(
     assert fake.calls == []
 
 
-@pytest.mark.parametrize("name", ["", "   ", "bad\x00name"])
+@pytest.mark.parametrize("name", ["", "   ", "bad\x00name", "-bad"])
 def test_add_remote_rejects_invalid_name_before_git(
     tmp_path: Path, name: str
 ) -> None:
@@ -380,11 +380,50 @@ def test_remove_remote_requires_configured_remote(tmp_path: Path) -> None:
     assert fake.calls == []
 
 
+def test_edit_remote_rejects_leading_dash_names_before_git(
+    tmp_path: Path,
+) -> None:
+    """Без ``--`` имена с ведущим дефисом нельзя передавать Git."""
+    fake = FakeGit(
+        remotes=(Remote(name="origin", fetch_url="https://example.com/r.git"),)
+    )
+    service = service_for(fake)
+    repository = make_repository(tmp_path)
+
+    with pytest.raises(InvalidRemoteNameError):
+        service.edit_remote(
+            repository,
+            "-origin",
+            new_name="upstream",
+            url="https://example.com/r.git",
+        )
+    with pytest.raises(InvalidRemoteNameError):
+        service.edit_remote(
+            repository,
+            "origin",
+            new_name="-upstream",
+            url="https://example.com/r.git",
+        )
+
+    assert fake.calls == []
+
+
 def test_remove_remote_rejects_empty_name(tmp_path: Path) -> None:
     fake = FakeGit()
 
     with pytest.raises(InvalidRemoteNameError):
         service_for(fake).remove_remote(make_repository(tmp_path), "  ")
+
+    assert fake.calls == []
+
+
+def test_remove_remote_rejects_leading_dash_name(tmp_path: Path) -> None:
+    fake = FakeGit(
+        remotes=(Remote(name="origin", fetch_url="https://example.com/r.git"),)
+    )
+
+    with pytest.raises(InvalidRemoteNameError):
+        service_for(fake).remove_remote(make_repository(tmp_path), "-origin")
 
     assert fake.calls == []
 
