@@ -7,7 +7,7 @@
 
 from pathlib import Path
 
-from git_visualizer.domain.enums import IdentityField, IdentityScope
+from git_visualizer.domain.enums import IdentityField, IdentityScope, PatchDirection
 from git_visualizer.domain.models import GitIdentity, StashEntry
 
 
@@ -558,3 +558,83 @@ class PartialPatchError(ValueError):
     def __init__(self, message: str, *, reason: str | None = None) -> None:
         super().__init__(message)
         self.reason = reason
+
+
+class PartialDiffStaleError(Exception):
+    """Снимок diff устарел: source_fingerprint не совпал перед применением patch.
+
+    Application заново читает diff непосредственно перед ``git apply`` и
+    сравнивает отпечаток с тем, из которого пользователь выбирал hunk. При
+    расхождении patch не применяется: Presentation обновляет diff и сообщает,
+    что файл изменился. Index и рабочая директория остаются прежними.
+    """
+
+    def __init__(self, *, path: str) -> None:
+        super().__init__(f"Diff source changed before applying patch: {path!r}")
+        self.path = path
+
+    def technical_details(self) -> str:
+        return _partial_technical_details(self, path=self.path)
+
+
+class PartialStageUnsupportedError(Exception):
+    """Partial Stage/Unstage недоступен для этого файла или состояния.
+
+    ``reason`` — стабильный код причины из ``domain.models.diff`` (binary,
+    untracked, unmerged, ...). Ошибка возникает до запуска применяющей команды;
+    полный Stage/Unstage остаётся доступен отдельно.
+    """
+
+    def __init__(self, *, path: str, reason: str) -> None:
+        super().__init__(
+            f"Partial stage is not supported for {path!r}: {reason}"
+        )
+        self.path = path
+        self.reason = reason
+
+    def technical_details(self) -> str:
+        return _partial_technical_details(
+            self, path=self.path, extra=(f"Reason: {self.reason}",)
+        )
+
+
+class PartialStageRefreshError(Exception):
+    """Patch применён, но перечитать status и оба diff не удалось.
+
+    Операция с индексом уже выполнена, поэтому повторять её автоматически
+    запрещено. Presentation показывает «Операция выполнена, но обновить интерфейс
+    не удалось» и предлагает перечитать изменения вручную (ТЗ 24).
+    """
+
+    def __init__(self, *, path: str, direction: PatchDirection) -> None:
+        super().__init__(
+            "Partial patch was applied, but status/diff refresh failed: "
+            f"{direction.value} {path!r}"
+        )
+        self.path = path
+        self.direction = direction
+
+    def technical_details(self) -> str:
+        return _partial_technical_details(
+            self,
+            path=self.path,
+            extra=(f"Direction: {self.direction.value}",),
+        )
+
+
+def _partial_technical_details(
+    error: BaseException, *, path: str, extra: tuple[str, ...] = ()
+) -> str:
+    """Технические подробности Partial Stage: путь, причина и исходный отказ Git."""
+    lines = [str(error), f"Path: {path}", *extra]
+    cause = error.__cause__
+    if cause is not None:
+        details = getattr(cause, "technical_details", None)
+        if callable(details):
+            try:
+                lines.append(str(details()))
+            except Exception:  # noqa: BLE001 - форматирование не должно скрывать сбой
+                pass
+        else:
+            lines.append(f"{type(cause).__name__}: {cause}")
+    return "\n".join(lines)

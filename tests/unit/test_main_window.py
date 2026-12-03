@@ -371,6 +371,12 @@ class FakeChangesService:
         assert self.diff is not None
         return self.diff
 
+    def get_partial_file_diff(
+        self, repository: Repository, changed_file: ChangedFile, *, staged: bool
+    ) -> Diff:
+        """Worktree diff грузится через partial-вариант: текст и hunks рядом."""
+        return self.get_file_diff(repository, changed_file, staged=staged)
+
     def _raise_operation_error(self) -> None:
         if self.operation_error is not None:
             raise self.operation_error

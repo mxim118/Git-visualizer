@@ -47,6 +47,8 @@ class GitErrorKind(Enum):
     NON_FAST_FORWARD = "non_fast_forward"  # fast-forward невозможен, ветки разошлись
     MERGE_CONFLICT = "merge_conflict"  # конфликт слияния, автоматически не разрешается
     NETWORK_ERROR = "network_error"  # сетевой сбой: хост, соединение, TLS
+    PATCH_CONTEXT_MISMATCH = "patch_context_mismatch"  # patch не совпал с index
+    PATCH_INVALID = "patch_invalid"  # Git не смог прочитать сформированный patch
 
 
 # (вид ошибки, фрагмент stderr в нижнем регистре); побеждает первое совпадение.
@@ -55,6 +57,17 @@ class GitErrorKind(Enum):
 # «permission denied (publickey)» — это ошибка авторизации, а не прав на remote.
 _STDERR_RULES: tuple[tuple[GitErrorKind, str], ...] = (
     (GitErrorKind.UNSAFE_REPOSITORY, "detected dubious ownership"),
+    # ``git apply --cached --check`` (Partial Stage, ТЗ 25.5). Реальные сообщения
+    # Git 2.56.1 (LC_ALL=C), проверены integration-тестом:
+    #   устаревший patch -> "error: patch failed: file.txt:1"
+    #                       "error: file.txt: patch does not apply"
+    #   мусор/битый patch -> "error: No valid patches in input ..."
+    #                       "error: corrupt patch at <stdin>:4"
+    (GitErrorKind.PATCH_CONTEXT_MISMATCH, "patch does not apply"),
+    (GitErrorKind.PATCH_CONTEXT_MISMATCH, "patch failed:"),
+    (GitErrorKind.PATCH_INVALID, "no valid patches in input"),
+    (GitErrorKind.PATCH_INVALID, "corrupt patch"),
+    (GitErrorKind.PATCH_INVALID, "patch with only garbage"),
     # Запись конфигурации (в том числе Git Identity): реальное сообщение Git —
     # «error: could not lock config file ...: Permission denied».
     (GitErrorKind.CONFIG_WRITE_FAILED, "could not lock config file"),

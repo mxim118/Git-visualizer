@@ -21,6 +21,10 @@ from git_visualizer.application.errors import (
     InvalidTagMessageError,
     InvalidTagNameError,
     NotAGitRepositoryError,
+    PartialDiffStaleError,
+    PartialPatchError,
+    PartialStageRefreshError,
+    PartialStageUnsupportedError,
     PathDoesNotExistError,
     PathIsNotDirectoryError,
     RemoteTrackingBranchNotFoundError,
@@ -42,6 +46,11 @@ from git_visualizer.infrastructure.git.git_errors import (
     GitNotFoundError,
     GitOutputParseError,
     GitTimeoutError,
+)
+from git_visualizer.presentation.partial_texts import (
+    refresh_after_success_error_text,
+    stale_diff_text,
+    unsupported_reason_text,
 )
 
 GIT_INSTALL_URL = "https://git-scm.com/downloads"
@@ -194,6 +203,21 @@ def user_message(error: BaseException) -> str:
             f"Недопустимое имя тега «{error.tag_name}». "
             f"{_TAG_NAME_RULES_TEXT}"
         )
+    if isinstance(error, PartialDiffStaleError):
+        return stale_diff_text()
+    if isinstance(error, PartialStageUnsupportedError):
+        return (
+            "Частичная индексация для этого изменения недоступна: "
+            f"{unsupported_reason_text(error.reason)}. Полный Stage/Unstage "
+            "по-прежнему доступен."
+        )
+    if isinstance(error, PartialStageRefreshError):
+        return refresh_after_success_error_text()
+    if isinstance(error, PartialPatchError):
+        return (
+            "Не удалось подготовить частичное изменение: выбранный hunk или "
+            "структура diff некорректны. Обновите diff и повторите выбор."
+        )
 
     if isinstance(error, GitNotFoundError):
         return _GIT_NOT_FOUND_TEXT
@@ -230,6 +254,14 @@ def user_message(error: BaseException) -> str:
                 "недоступен для записи или заблокирован другим процессом. "
                 "Проверьте права на файл конфигурации; технические подробности "
                 "доступны в разделе «Подробнее»."
+            )
+        if error.kind is GitErrorKind.PATCH_CONTEXT_MISMATCH:
+            return stale_diff_text()
+        if error.kind is GitErrorKind.PATCH_INVALID:
+            return (
+                "Не удалось подготовить частичное изменение: Git не смог "
+                "прочитать сформированный patch. Index не изменён; обновите diff "
+                "и повторите выбор."
             )
         return (
             f"Git завершился с ошибкой (код {error.returncode}). "

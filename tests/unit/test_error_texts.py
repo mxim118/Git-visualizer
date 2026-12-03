@@ -15,6 +15,10 @@ from git_visualizer.application.errors import (
     InvalidTagMessageError,
     InvalidTagNameError,
     NotAGitRepositoryError,
+    PartialDiffStaleError,
+    PartialPatchError,
+    PartialStageRefreshError,
+    PartialStageUnsupportedError,
     PathDoesNotExistError,
     PathIsNotDirectoryError,
     RemoteTrackingBranchNotFoundError,
@@ -25,7 +29,8 @@ from git_visualizer.application.errors import (
     UpstreamBranchNotFoundError,
     UpstreamNotConfiguredError,
 )
-from git_visualizer.domain.enums import IdentityField
+from git_visualizer.domain.enums import IdentityField, PatchDirection
+from git_visualizer.domain.models.diff import UNSUPPORTED_BINARY, UNSUPPORTED_UNBORN
 from git_visualizer.infrastructure.git.git_errors import (
     GitCommandError,
     GitErrorKind,
@@ -925,3 +930,72 @@ def test_tag_unknown_git_error_includes_git_output() -> None:
     assert "Git не смог создать тег" in message
     assert "something unexpected" in message
     assert "Подробнее" in message
+
+
+def test_partial_diff_stale_message_asks_to_refresh() -> None:
+    message = user_message(PartialDiffStaleError(path="file.txt"))
+
+    assert "измениться" in message
+    assert "Diff обновлён" in message
+    assert "hunk" in message
+
+
+def test_partial_unsupported_message_names_reason() -> None:
+    message = user_message(
+        PartialStageUnsupportedError(path="image.bin", reason=UNSUPPORTED_BINARY)
+    )
+
+    assert "бинарный файл" in message
+    assert "Полный Stage/Unstage" in message
+
+
+def test_partial_unstage_without_head_explains_full_unstage() -> None:
+    message = user_message(
+        PartialStageUnsupportedError(path="file.txt", reason=UNSUPPORTED_UNBORN)
+    )
+
+    assert "нет HEAD" in message
+    assert "обычный Unstage" in message
+
+
+def test_partial_patch_error_message() -> None:
+    message = user_message(PartialPatchError("bad patch"))
+
+    assert "подготовить частичное изменение" in message
+    assert "Обновите diff" in message
+
+
+def test_partial_refresh_error_reports_completed_operation() -> None:
+    message = user_message(
+        PartialStageRefreshError(
+            path="file.txt", direction=PatchDirection.STAGE
+        )
+    )
+
+    assert "Операция выполнена" in message
+    assert "обновить интерфейс" in message
+
+
+def test_patch_context_mismatch_git_error_uses_refresh_text() -> None:
+    error = GitCommandError(
+        1,
+        command=("git", "apply", "--cached", "--check", "--recount", "-"),
+        stderr=(
+            "error: patch failed: file.txt:1\n"
+            "error: file.txt: patch does not apply\n"
+        ),
+    )
+
+    assert error.kind is GitErrorKind.PATCH_CONTEXT_MISMATCH
+    assert "Diff обновлён" in user_message(error)
+
+
+def test_patch_invalid_git_error_is_explained() -> None:
+    error = GitCommandError(
+        128,
+        command=("git", "apply", "--cached", "--check", "--recount", "-"),
+        stderr="error: corrupt patch at <stdin>:4\n",
+    )
+
+    assert error.kind is GitErrorKind.PATCH_INVALID
+    assert "не смог прочитать сформированный patch" in user_message(error)

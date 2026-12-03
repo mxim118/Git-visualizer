@@ -17,6 +17,7 @@ from git_visualizer.application.errors import (
     UpstreamNotConfiguredError,
 )
 from git_visualizer.application.services.git_environment_service import GitEnvironment
+from git_visualizer.application.services.changes_service import PartialStageResult
 from git_visualizer.application.services.graph_service import GraphService
 from git_visualizer.application.services.history_service import (
     DEFAULT_HISTORY_LIMIT,
@@ -32,6 +33,7 @@ from git_visualizer.application.services.identity_service import (
 from git_visualizer.domain.enums import (
     FileChangeType,
     IdentityScope,
+    PatchDirection,
     RefKind,
 )
 from git_visualizer.domain.models import (
@@ -318,20 +320,27 @@ class FakeChangesService:
         changes_error: BaseException | None = None,
         diff_error: BaseException | None = None,
         operation_error: BaseException | None = None,
+        gate: threading.Event | None = None,
+        started: threading.Event | None = None,
     ) -> None:
         self.changes = changes
         self.diff = diff
         self.changes_error = changes_error
         self.diff_error = diff_error
         self.operation_error = operation_error
+        self._gate = gate
+        self._started = started
         self.after_discard: tuple[ChangedFile, ...] | None = None
         self.status_requests = 0
         self.diff_requests: list[tuple[str, bool]] = []
+        self.partial_diff_requests: list[tuple[str, bool]] = []
         self.stage_requests: list[ChangedFile] = []
         self.unstage_requests: list[ChangedFile] = []
         self.stage_all_requests = 0
         self.unstage_all_requests = 0
         self.discard_requests: list[ChangedFile] = []
+        self.hunk_requests: list[tuple[str, int, str]] = []
+        self.hunk_result: PartialStageResult | None = None
 
     def get_status(self, repository: Repository) -> tuple[ChangedFile, ...]:
         self.status_requests += 1
@@ -348,9 +357,50 @@ class FakeChangesService:
         assert self.diff is not None
         return self.diff
 
+    def get_partial_file_diff(
+        self, repository: Repository, changed_file: ChangedFile, *, staged: bool
+    ) -> Diff:
+        """Контроллер грузит worktree diff через partial-вариант сервиса."""
+        self.partial_diff_requests.append((changed_file.path, staged))
+        return self.get_file_diff(repository, changed_file, staged=staged)
+
     def _raise_operation_error(self) -> None:
+        if self._started is not None:
+            self._started.set()
+        if self._gate is not None:
+            assert self._gate.wait(5.0)
         if self.operation_error is not None:
             raise self.operation_error
+
+    def stage_hunk(
+        self,
+        repository: Repository,
+        changed_file: ChangedFile,
+        *,
+        hunk_index: int,
+        source_fingerprint: str,
+    ) -> PartialStageResult:
+        self.hunk_requests.append(
+            ("stage", hunk_index, source_fingerprint)
+        )
+        self._raise_operation_error()
+        assert self.hunk_result is not None
+        return self.hunk_result
+
+    def unstage_hunk(
+        self,
+        repository: Repository,
+        changed_file: ChangedFile,
+        *,
+        hunk_index: int,
+        source_fingerprint: str,
+    ) -> PartialStageResult:
+        self.hunk_requests.append(
+            ("unstage", hunk_index, source_fingerprint)
+        )
+        self._raise_operation_error()
+        assert self.hunk_result is not None
+        return self.hunk_result
 
     def stage_file(
         self, repository: Repository, changed_file: ChangedFile
@@ -1088,6 +1138,42 @@ def test_changes_and_worktree_diff_are_loaded_in_background(
     controller.wait_for_done()
 
 
+def test_worktree_diff_for_rename_keeps_two_path_diff(
+    qt_app, tmp_path: Path
+) -> None:
+    commit = make_commit("only")
+    renamed = ChangedFile(
+        path="new.txt",
+        old_path="old.txt",
+        staged_change=FileChangeType.RENAMED,
+    )
+    diff = Diff(path="new.txt", old_path="old.txt", text="rename")
+    changes_service = FakeChangesService((renamed,), diff)
+    controller, _, _, _ = build_controller(
+        repository=make_repository(tmp_path, head_commit=commit.hash),
+        commits=(commit,),
+        branches=(
+            Branch(name="main", is_remote=False, is_current=True, commit_hash=commit.hash),
+        ),
+        changes_service=changes_service,
+    )
+    diffs_loaded: list[Diff] = []
+    controller.worktree_diff_loaded.connect(
+        lambda path, staged, loaded: diffs_loaded.append(loaded)
+    )
+
+    controller.open_repository(str(tmp_path))
+    wait_until(qt_app, lambda: controller.workspace is not None)
+    assert controller.load_worktree_diff(renamed, staged=True) is True
+    wait_until(qt_app, lambda: bool(diffs_loaded))
+
+    # Для rename нужны оба пути, а структура hunks недоступна: используется
+    # прежний diff-путь, partial-вариант не вызывается.
+    assert changes_service.diff_requests == [("new.txt", True)]
+    assert changes_service.partial_diff_requests == []
+    controller.wait_for_done()
+
+
 def test_changes_failure_is_reported_as_task_failure(qt_app, tmp_path: Path) -> None:
     error = GitCommandError(128, command=("git", "status"), stderr="fatal")
     commit = make_commit("only")
@@ -1193,6 +1279,74 @@ def test_unstage_and_bulk_operations_are_submitted(
     wait_until(qt_app, lambda: len(succeeded) == 3)
     wait_until(qt_app, lambda: changes_service.status_requests == 3)
     assert changes_service.unstage_all_requests == 1
+    controller.wait_for_done()
+
+
+def test_partial_hunk_operation_publishes_fresh_status_and_diffs(
+    qt_app, tmp_path: Path
+) -> None:
+    changed = ChangedFile(
+        path="file.txt", unstaged_change=FileChangeType.MODIFIED
+    )
+    after = ChangedFile(
+        path="file.txt",
+        staged_change=FileChangeType.MODIFIED,
+        unstaged_change=FileChangeType.MODIFIED,
+    )
+    result = PartialStageResult(
+        path="file.txt",
+        direction=PatchDirection.STAGE,
+        hunk_index=1,
+        changes=(after,),
+        staged_diff=Diff(path="file.txt", text="staged"),
+        unstaged_diff=Diff(path="file.txt", text="unstaged"),
+    )
+    started = threading.Event()
+    gate = threading.Event()
+    changes_service = FakeChangesService(
+        (changed,), gate=gate, started=started
+    )
+    changes_service.hunk_result = result
+    commit = make_commit("only")
+    controller, _, _, _ = build_controller(
+        repository=make_repository(tmp_path, head_commit=commit.hash),
+        commits=(commit,),
+        changes_service=changes_service,
+    )
+    loaded: list[tuple[ChangedFile, ...]] = []
+    results: list[PartialStageResult] = []
+    succeeded: list[bool] = []
+    controller.changes_loaded.connect(loaded.append)
+    controller.partial_stage_succeeded.connect(results.append)
+    controller.changes_operation_succeeded.connect(lambda: succeeded.append(True))
+
+    controller.open_repository(str(tmp_path))
+    wait_until(qt_app, lambda: controller.workspace is not None)
+    assert (
+        controller.stage_hunk(
+            changed, hunk_index=1, source_fingerprint="fingerprint"
+        )
+        is True
+    )
+    wait_until(qt_app, started.is_set)
+    # Пока операция выполняется, вторая правка индекса не ставится в очередь.
+    assert (
+        controller.unstage_hunk(
+            changed, hunk_index=0, source_fingerprint="fingerprint"
+        )
+        is False
+    )
+    gate.set()
+
+    wait_until(qt_app, lambda: bool(succeeded))
+    assert results == [result]
+    assert loaded == [(after,)]
+    assert controller.changes == (after,)
+    # Application уже перечитал status; отдельный load_changes не запускается.
+    assert changes_service.status_requests == 0
+    assert changes_service.hunk_requests == [
+        ("stage", 1, "fingerprint")
+    ]
     controller.wait_for_done()
 
 

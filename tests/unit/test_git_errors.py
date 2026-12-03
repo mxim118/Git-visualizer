@@ -436,3 +436,41 @@ def test_tag_messages_without_tag_command_stay_unknown() -> None:
         )
         is GitErrorKind.UNKNOWN
     )
+
+
+# Реальные сообщения Git 2.56.1 (LC_ALL=C) для ``git apply --cached --check``.
+PATCH_MISMATCH_STDERR = (
+    "error: patch failed: file.txt:1\n"
+    "error: file.txt: patch does not apply\n"
+)
+PATCH_INVALID_STDERR = (
+    'error: No valid patches in input (allow with "--allow-empty")\n'
+)
+PATCH_CORRUPT_STDERR = "error: corrupt patch at <stdin>:4\n"
+PATCH_GARBAGE_STDERR = "error: patch with only garbage at <stdin>:4\n"
+
+
+@pytest.mark.parametrize(
+    "stderr", (PATCH_MISMATCH_STDERR, "error: file.txt: patch does not apply\n")
+)
+def test_stale_partial_patch_is_context_mismatch(stderr: str) -> None:
+    error = GitCommandError(
+        1,
+        command=("git", "apply", "--cached", "--check", "--recount", "-"),
+        stderr=stderr,
+    )
+
+    assert error.kind is GitErrorKind.PATCH_CONTEXT_MISMATCH
+
+
+@pytest.mark.parametrize(
+    "stderr", (PATCH_INVALID_STDERR, PATCH_CORRUPT_STDERR, PATCH_GARBAGE_STDERR)
+)
+def test_malformed_partial_patch_is_invalid(stderr: str) -> None:
+    error = GitCommandError(
+        128,
+        command=("git", "apply", "--cached", "--check", "--recount", "-"),
+        stderr=stderr,
+    )
+
+    assert error.kind is GitErrorKind.PATCH_INVALID

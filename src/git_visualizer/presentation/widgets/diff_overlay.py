@@ -88,8 +88,30 @@ class DiffOverlay(QWidget):
         layout.setSpacing(6)
         layout.addLayout(header)
         layout.addWidget(self.diff_view, 1)
+        self._layout = layout
+        # Дополнительный слой может быть вставлен между заголовком и diff
+        # (например, выбор hunk для Partial Stage). Сам overlay остаётся
+        # представлением: DiffView не редактируется и остаётся read-only.
+        self._accessory_widget: QWidget | None = None
 
         self.hide()
+
+    def set_accessory_widget(self, widget: QWidget | None) -> None:
+        """Задаёт дополнительный слой под заголовком панели diff.
+
+        Используется отдельным слоем выбора hunk: ``DiffOverlay`` не знает о его
+        содержимом и не запускает Git. ``None`` убирает слой.
+        """
+        if self._accessory_widget is not None:
+            self._layout.removeWidget(self._accessory_widget)
+            self._accessory_widget.hide()
+            self._accessory_widget.setParent(None)
+            self._accessory_widget = None
+        if widget is None:
+            return
+        # Индекс 1 — сразу после layout заголовка и перед текстом diff.
+        self._layout.insertWidget(1, widget)
+        self._accessory_widget = widget
 
     # --- файл коммита ---
 

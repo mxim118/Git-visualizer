@@ -32,6 +32,10 @@ from git_visualizer.application.errors import (
     STASH_UNSUPPORTED_UNBORN,
     STASH_UNSUPPORTED_UNMERGED,
     InvalidStashMessageError,
+    PartialDiffStaleError,
+    PartialPatchError,
+    PartialStageRefreshError,
+    PartialStageUnsupportedError,
     StashApplyConflictError,
     StashEmptyError,
     StashNotFoundError,
@@ -44,7 +48,8 @@ from git_visualizer.application.services.diff_service import (
     DEFAULT_MAX_DIFF_CHARS,
     truncate_diff_text,
 )
-from git_visualizer.domain.enums import FileChangeType
+from git_visualizer.application.services.patch_builder import build_partial_patch
+from git_visualizer.domain.enums import FileChangeType, PatchDirection
 from git_visualizer.domain.models import (
     ChangedFile,
     Diff,
@@ -52,8 +57,10 @@ from git_visualizer.domain.models import (
     StashEntry,
 )
 from git_visualizer.domain.models.diff import (
+    UNSUPPORTED_AMBIGUOUS,
     UNSUPPORTED_BINARY,
     UNSUPPORTED_DELETED,
+    UNSUPPORTED_EMPTY,
     UNSUPPORTED_RENAME_OR_COPY,
     UNSUPPORTED_SUBMODULE,
     UNSUPPORTED_TRUNCATED,
@@ -62,7 +69,7 @@ from git_visualizer.domain.models.diff import (
     UNSUPPORTED_UNMERGED,
     UNSUPPORTED_UNTRACKED,
 )
-from git_visualizer.infrastructure.git.git_errors import GitCommandError
+from git_visualizer.infrastructure.git.git_errors import GitCommandError, GitErrorKind
 
 # Паузы перед повтором ``git status`` после временного отказа чтения ``.git/config``.
 # На Windows ``git remote add/rename/set-url/remove`` переписывает конфигурацию через
@@ -100,6 +107,25 @@ class StashPopResult:
 
     entry: StashEntry
     entry_removed: bool
+
+
+@dataclass(frozen=True, kw_only=True)
+class PartialStageResult:
+    """Итог Partial Stage/Unstage: свежие status и оба diff после операции.
+
+    ``changes`` — полный status после применения patch; ``unstaged_diff`` и
+    ``staged_diff`` перечитаны для того же файла (``None``, если в этой секции
+    изменений больше нет). Presentation показывает один из diff и обязательно
+    обновляет список изменений, поэтому успех не показывается до перечитывания
+    состояния (ТЗ 24, 25.5).
+    """
+
+    path: str
+    direction: PatchDirection
+    hunk_index: int
+    changes: tuple[ChangedFile, ...]
+    unstaged_diff: Diff | None = None
+    staged_diff: Diff | None = None
 
 
 def normalize_stash_message(message: str) -> str:
@@ -282,6 +308,176 @@ class ChangesService:
                 ) from error
             return
         git.restore_files(_operation_paths(changed_file))
+
+    # --- Partial Stage / Unstage: только целые hunks (FR-CHANGES-08–10) ---
+
+    def stage_hunk(
+        self,
+        repository: Repository,
+        changed_file: ChangedFile,
+        *,
+        hunk_index: int,
+        source_fingerprint: str,
+    ) -> PartialStageResult:
+        """Добавляет в index один выбранный hunk, не меняя рабочую директорию.
+
+        Перед применением diff запрашивается заново, а ``source_fingerprint``
+        сверяется со снимком, из которого пользователь выбирал hunk. Если файл,
+        index или вывод Git изменились, patch не применяется и выбрасывается
+        ``PartialDiffStaleError``. Сформированный patch сначала проверяется через
+        ``git apply --cached --check --recount -`` и только затем применяется тем
+        же текстом. Fallback на Stage всего файла не выполняется.
+
+        :param repository: открытый репозиторий.
+        :param changed_file: файл и его изменение вне индекса.
+        :param hunk_index: индекс выбранного hunk в текущем unstaged diff.
+        :param source_fingerprint: отпечаток diff, показанного пользователю.
+        :raises PartialStageUnsupportedError: partial режим для файла недоступен.
+        :raises PartialDiffStaleError: источник diff изменился до применения.
+        :raises PartialPatchError: выбор hunk или структура diff некорректны,
+            либо Git отверг patch как некорректный.
+        :raises PartialStageRefreshError: patch применён, но перечитать состояние
+            не удалось (повторять операцию нельзя).
+        :raises GitError: другая ошибка Git (пробрасывается без изменений).
+        """
+        return self._apply_partial_hunk(
+            repository,
+            changed_file,
+            staged=False,
+            hunk_index=hunk_index,
+            source_fingerprint=source_fingerprint,
+            expected_direction=PatchDirection.STAGE,
+        )
+
+    def unstage_hunk(
+        self,
+        repository: Repository,
+        changed_file: ChangedFile,
+        *,
+        hunk_index: int,
+        source_fingerprint: str,
+    ) -> PartialStageResult:
+        """Убирает из index один выбранный staged hunk, сохраняя рабочую директорию.
+
+        Diff строится из staged-снимка и применяется с ``--reverse``. В
+        репозитории без HEAD partial Unstage запрещён: обычный полный Unstage по
+        FR-CHANGES-04 остаётся доступен. Порядок проверки и обновления состояния
+        такой же, как у ``stage_hunk``.
+
+        :raises PartialStageUnsupportedError: partial Unstage недоступен, включая
+            репозиторий без HEAD.
+        :raises PartialDiffStaleError: источник diff изменился до применения.
+        :raises PartialPatchError: выбор hunk или структура diff некорректны,
+            либо Git отверг patch как некорректный.
+        :raises PartialStageRefreshError: patch применён, но перечитать состояние
+            не удалось (повторять операцию нельзя).
+        :raises GitError: другая ошибка Git (пробрасывается без изменений).
+        """
+        return self._apply_partial_hunk(
+            repository,
+            changed_file,
+            staged=True,
+            hunk_index=hunk_index,
+            source_fingerprint=source_fingerprint,
+            expected_direction=PatchDirection.UNSTAGE,
+        )
+
+    def _apply_partial_hunk(
+        self,
+        repository: Repository,
+        changed_file: ChangedFile,
+        *,
+        staged: bool,
+        hunk_index: int,
+        source_fingerprint: str,
+        expected_direction: PatchDirection,
+    ) -> PartialStageResult:
+        """Общий путь Stage/Unstage: свежий diff → fingerprint → check → apply."""
+        _check_partial_section(changed_file, staged=staged)
+        if staged and repository.is_unborn:
+            raise PartialStageUnsupportedError(
+                path=changed_file.path, reason=UNSUPPORTED_UNBORN
+            )
+
+        fresh_diff = self.get_partial_file_diff(
+            repository, changed_file, staged=staged
+        )
+        partial = fresh_diff.partial
+        if partial is None:
+            raise PartialStageUnsupportedError(
+                path=changed_file.path, reason=UNSUPPORTED_EMPTY
+            )
+        if not partial.is_supported_for_partial:
+            raise PartialStageUnsupportedError(
+                path=changed_file.path,
+                reason=partial.unsupported_reason or UNSUPPORTED_AMBIGUOUS,
+            )
+        if partial.source_fingerprint != source_fingerprint:
+            raise PartialDiffStaleError(path=changed_file.path)
+
+        patch = build_partial_patch(partial, [hunk_index])
+        if patch.direction is not expected_direction:
+            raise PartialPatchError(
+                "Patch direction does not match the requested operation",
+                reason=partial.unsupported_reason,
+            )
+
+        git = self._git_repository_factory(repository.path)
+        reverse = patch.direction is PatchDirection.UNSTAGE
+        try:
+            # Проверка обязательна: при отказе реальный patch не применяется.
+            git.apply_patch_to_index(patch.patch_text, reverse=reverse, check=True)
+        except GitCommandError as error:
+            _raise_partial_git_error(error, path=changed_file.path)
+        try:
+            git.apply_patch_to_index(patch.patch_text, reverse=reverse, check=False)
+        except GitCommandError as error:
+            _raise_partial_git_error(error, path=changed_file.path)
+
+        return self._read_partial_result(
+            repository,
+            path=changed_file.path,
+            direction=patch.direction,
+            hunk_index=hunk_index,
+        )
+
+    def _read_partial_result(
+        self,
+        repository: Repository,
+        *,
+        path: str,
+        direction: PatchDirection,
+        hunk_index: int,
+    ) -> PartialStageResult:
+        """Перечитывает status и оба diff; ошибка чтения не откатывает patch."""
+        try:
+            changes = self.get_status(repository)
+            changed_file = next(
+                (change for change in changes if change.path == path), None
+            )
+            unstaged_diff = (
+                self.get_partial_file_diff(repository, changed_file, staged=False)
+                if changed_file is not None
+                and (changed_file.is_unstaged or changed_file.is_conflicted)
+                else None
+            )
+            staged_diff = (
+                self.get_partial_file_diff(repository, changed_file, staged=True)
+                if changed_file is not None and changed_file.is_staged
+                else None
+            )
+        except Exception as error:  # noqa: BLE001 - операция уже выполнена
+            raise PartialStageRefreshError(
+                path=path, direction=direction
+            ) from error
+        return PartialStageResult(
+            path=path,
+            direction=direction,
+            hunk_index=hunk_index,
+            changes=changes,
+            unstaged_diff=unstaged_diff,
+            staged_diff=staged_diff,
+        )
 
     # --- Stash (FR-STASH-01–06) ---
 
@@ -540,6 +736,24 @@ class ChangesService:
             staged=staged,
             max_chars=self._max_diff_chars,
         )
+
+
+def _raise_partial_git_error(error: GitCommandError, *, path: str) -> None:
+    """Переводит отказ ``git apply`` в типизированную ошибку Application.
+
+    Проверка и применение используют один и тот же patch, поэтому
+    ``PATCH_CONTEXT_MISMATCH`` означает, что index изменился между снимком diff и
+    применением: Presentation обновляет diff. ``PATCH_INVALID`` — сформированный
+    patch не читается Git. Остальные отказы не подменяются: они приходят как
+    ``GitCommandError`` с полным техническим контекстом.
+    """
+    if error.kind is GitErrorKind.PATCH_CONTEXT_MISMATCH:
+        raise PartialDiffStaleError(path=path) from error
+    if error.kind is GitErrorKind.PATCH_INVALID:
+        raise PartialPatchError(
+            f"Git rejected the partial patch for {path!r}"
+        ) from error
+    raise error
 
 
 def _stash_content_text(

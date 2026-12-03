@@ -39,7 +39,10 @@ from git_visualizer.application.errors import (
     RemoteBranchCleanupError,
     StashApplyConflictError,
 )
-from git_visualizer.application.services.changes_service import ChangesService
+from git_visualizer.application.services.changes_service import (
+    ChangesService,
+    PartialStageResult,
+)
 from git_visualizer.application.services.identity_service import (
     IdentityUpdateResult,
 )
@@ -49,7 +52,7 @@ from git_visualizer.application.services.remote_service import (
     RemoteOperationContext,
     RemoteOperationResult,
 )
-from git_visualizer.domain.enums import IdentityScope
+from git_visualizer.domain.enums import IdentityScope, PatchDirection
 from git_visualizer.domain.models import (
     Branch,
     ChangedFile,
@@ -60,6 +63,10 @@ from git_visualizer.domain.models import (
     Repository,
     StashEntry,
     Tag,
+)
+from git_visualizer.presentation.controllers.partial_stage import (
+    HunkSelection,
+    PartialStageController,
 )
 from git_visualizer.presentation.controllers.repository_controller import (
     RepositoryController,
@@ -84,6 +91,7 @@ from git_visualizer.presentation.identity_texts import (
     identity_update_result_text,
     identity_write_error_message,
 )
+from git_visualizer.presentation.partial_texts import partial_success_text
 from git_visualizer.presentation.remote_texts import (
     remote_configuration_error_title,
     remote_configuration_progress_text,
@@ -114,6 +122,9 @@ from git_visualizer.presentation.widgets.changes_panel import (
 from git_visualizer.presentation.widgets.commit_overlay import CommitOverlay
 from git_visualizer.presentation.widgets.diff_overlay import DiffOverlay
 from git_visualizer.presentation.widgets.graph_view import GraphViewState
+from git_visualizer.presentation.widgets.hunk_selection_panel import (
+    HunkSelectionPanel,
+)
 from git_visualizer.presentation.widgets.start_screen import StartScreen
 from git_visualizer.presentation.widgets.workspace_page import WorkspacePage
 from git_visualizer.presentation.workers.task_runner import TaskFailure
@@ -126,6 +137,8 @@ _OPERATION_PROGRESS: dict[str, str] = {
     "stage-all": "Добавление всех изменений в индекс…",
     "unstage-all": "Удаление всех изменений из индекса…",
     "discard-file": "Отмена изменений файла…",
+    "stage-hunk": "Добавление hunk в индекс…",
+    "unstage-hunk": "Удаление hunk из индекса…",
 }
 _OPERATION_ERROR_TITLES: dict[str, str] = {
     "stage-file": "Не удалось добавить файл в индекс",
@@ -133,6 +146,8 @@ _OPERATION_ERROR_TITLES: dict[str, str] = {
     "stage-all": "Не удалось добавить изменения в индекс",
     "unstage-all": "Не удалось убрать изменения из индекса",
     "discard-file": "Не удалось отменить изменения файла",
+    "stage-hunk": "Не удалось добавить hunk в индекс",
+    "unstage-hunk": "Не удалось убрать hunk из индекса",
 }
 _BRANCH_PROGRESS: dict[str, str] = {
     "create": "Создание ветки…",
@@ -281,13 +296,27 @@ class MainWindow(QMainWindow):
 
         self.diff_overlay = DiffOverlay(self)
         self.diff_overlay.hide()
+        # Слой выбора hunk живёт отдельно от read-only DiffView (решение 58):
+        # сама панель не запускает Git, а снимок diff запоминает контроллер.
+        self.hunk_panel = HunkSelectionPanel(self.diff_overlay)
+        self.diff_overlay.set_accessory_widget(self.hunk_panel)
+        self.partial_stage = PartialStageController(self.hunk_panel, self)
         self.commit_overlay = CommitOverlay(self)
         self.commit_overlay.hide()
         # Какая секция открыла панель: "commit" или "worktree".
         self._diff_overlay_kind: str | None = None
+        # Какой worktree diff открыт: (путь, секция). Нужен, чтобы результат
+        # фоновой операции не подменял diff другого файла, выбранного позже.
+        self._open_worktree_diff: tuple[str, bool] | None = None
         # Текущая операция с индексом: "stage-file"/"unstage-file"/"stage-all"/
-        # "unstage-all"/"discard-file". Нужна для заголовка ошибки и статусной строки.
+        # "unstage-all"/"discard-file"/"stage-hunk"/"unstage-hunk". Нужна для
+        # заголовка ошибки и статусной строки.
         self._changes_operation: str | None = None
+        # Выбор hunk, для которого запущена операция: нужен, чтобы вернуть diff
+        # и панель к тому же файлу после ошибки.
+        self._partial_operation: HunkSelection | None = None
+        # Сообщение панели hunk, которое нужно показать после перечитывания diff.
+        self._pending_partial_message: tuple[str, str] | None = None
         # Diff какого файла обновить после операции: (путь, секция после операции).
         self._pending_worktree_diff_refresh: tuple[str, bool] | None = None
         # Итог операции Stash показывается после перечитывания списка: успех нельзя
@@ -613,6 +642,9 @@ class MainWindow(QMainWindow):
         )
         self.commit_overlay.submitted.connect(self._on_commit_submitted)
         self.diff_overlay.close_requested.connect(self._close_file_diff)
+        self.partial_stage.hunk_action_requested.connect(
+            self._on_hunk_action_requested
+        )
 
         self._controller.git_environment_ready.connect(self._on_git_environment_ready)
         self._controller.git_environment_failed.connect(self._on_git_environment_failed)
@@ -656,6 +688,9 @@ class MainWindow(QMainWindow):
         )
         self._controller.changes_operation_failed.connect(
             self._on_changes_operation_failed
+        )
+        self._controller.partial_stage_succeeded.connect(
+            self._on_partial_stage_succeeded
         )
         self._controller.stash_loading.connect(self._on_stash_loading)
         self._controller.stash_loaded.connect(self._on_stash_loaded)
@@ -1158,6 +1193,7 @@ class MainWindow(QMainWindow):
         self._close_identity_dialog()
         self._pending_worktree_diff_refresh = None
         self._changes_operation = None
+        self._partial_operation = None
         self._pending_stash_success = None
         self._pending_stash_partial = None
         self._reset_branch_operation()
@@ -1268,6 +1304,7 @@ class MainWindow(QMainWindow):
         self._close_identity_dialog()
         self._pending_worktree_diff_refresh = None
         self._changes_operation = None
+        self._partial_operation = None
         self._pending_stash_success = None
         self._pending_stash_partial = None
         self._reset_branch_operation()
@@ -1481,6 +1518,7 @@ class MainWindow(QMainWindow):
             return
         commit, file_change = context
         self._diff_overlay_kind = "commit"
+        self.partial_stage.clear()
         self.diff_overlay.show_commit_loading(commit, file_change)
 
     def _on_file_diff_loaded(self, commit_hash: str, path: str, diff: Diff) -> None:
@@ -1520,6 +1558,9 @@ class MainWindow(QMainWindow):
 
     def _hide_diff_overlay(self) -> None:
         self._diff_overlay_kind = None
+        self._open_worktree_diff = None
+        self._pending_partial_message = None
+        self.partial_stage.clear()
         self.diff_overlay.hide_overlay()
 
     def _find_commit(self, commit_hash: str) -> Commit | None:
@@ -1575,6 +1616,7 @@ class MainWindow(QMainWindow):
 
     def _on_changes_failed(self, failure: TaskFailure) -> None:
         self._pending_worktree_diff_refresh = None
+        self._partial_operation = None
         self._hide_diff_overlay()
         self.workspace_page.changes_panel.set_error(
             "Не удалось загрузить изменения."
@@ -1590,6 +1632,93 @@ class MainWindow(QMainWindow):
 
     def _on_unstage_requested(self, changed_file: ChangedFile) -> None:
         self._start_file_operation("unstage", changed_file)
+
+    # --- Partial Stage/Unstage: выбранный hunk ---
+
+    def _on_hunk_action_requested(self, selection: HunkSelection) -> None:
+        """Запускает Stage/Unstage выбранного hunk в фоновой задаче.
+
+        Панель выбора hunk не запускает Git: снимок diff и индекс hunk приходят
+        отдельным слоем, а здесь выполняется та же сериализация, что у полного
+        Stage/Unstage (общий ключ ``changes-operation``).
+        """
+        if not self._is_current_worktree_file(
+            selection.changed_file.path, selection.staged
+        ):
+            return
+        operation = "unstage-hunk" if selection.staged else "stage-hunk"
+        self._partial_operation = selection
+        self._changes_operation = operation
+        self._pending_worktree_diff_refresh = None
+        self._pending_partial_message = None
+        self.partial_stage.set_running()
+
+        submit = (
+            self._controller.unstage_hunk
+            if selection.staged
+            else self._controller.stage_hunk
+        )
+        if not submit(
+            selection.changed_file,
+            hunk_index=selection.hunk_index,
+            source_fingerprint=selection.source_fingerprint,
+        ):
+            self._changes_operation = None
+            self._partial_operation = None
+            self.partial_stage.set_error(
+                "Другая операция с индексом уже выполняется."
+            )
+            self.statusBar().showMessage(
+                "Другая операция с индексом уже выполняется…"
+            )
+
+    def _on_partial_stage_succeeded(self, result: PartialStageResult) -> None:
+        """Показывает успех только после перечитывания status и обоих diff.
+
+        Application вернул оба diff, поэтому повторный Git-запрос не нужен.
+        Открытая панель остаётся на том же файле: после Stage показывается
+        staged diff (или оставшийся unstaged), после Unstage — unstaged.
+        """
+        selection = self._partial_operation
+        self._partial_operation = None
+        message = partial_success_text(
+            result.direction, hunk_index=result.hunk_index
+        )
+        self.statusBar().showMessage(message)
+        if selection is None or self._diff_overlay_kind != "worktree":
+            return
+        if self._open_worktree_diff != (
+            selection.changed_file.path,
+            selection.staged,
+        ):
+            return
+
+        target_staged = result.direction is PatchDirection.STAGE
+        diff = result.staged_diff if target_staged else result.unstaged_diff
+        section = target_staged
+        if diff is None:
+            diff = result.unstaged_diff if target_staged else result.staged_diff
+            section = not target_staged
+        panel = self.workspace_page.changes_panel
+        if diff is None:
+            panel.clear_selection()
+            self._hide_diff_overlay()
+            self.statusBar().showMessage(
+                f"{message} Изменений в файле больше нет."
+            )
+            return
+        if not panel.select_file(result.path, staged=section):
+            self._hide_diff_overlay()
+            return
+        changed_file = panel.selected_file
+        if changed_file is None:
+            self._hide_diff_overlay()
+            return
+        self._diff_overlay_kind = "worktree"
+        self._open_worktree_diff = (result.path, section)
+        self.diff_overlay.show_worktree_diff(changed_file, section, diff)
+        self.partial_stage.show_diff(changed_file, section, diff)
+        self.partial_stage.set_success(message)
 
     def _start_file_operation(
         self, operation: str, changed_file: ChangedFile
@@ -1758,13 +1887,38 @@ class MainWindow(QMainWindow):
     def _on_changes_operation_failed(self, failure: TaskFailure) -> None:
         operation = self._changes_operation
         self._changes_operation = None
+        title = _OPERATION_ERROR_TITLES.get(
+            operation, "Не удалось изменить индекс"
+        )
+        if operation in ("stage-hunk", "unstage-hunk"):
+            selection = self._partial_operation
+            self._partial_operation = None
+            message = user_message(failure.exception)
+            self.partial_stage.set_error(message)
+            self.workspace_page.changes_panel.set_busy(False)
+            # Diff устарел или patch отклонён: возвращаем тот же файл и
+            # перечитываем diff, чтобы выбор hunk опирался на свежий снимок.
+            if (
+                selection is not None
+                and self._diff_overlay_kind == "worktree"
+                and self._open_worktree_diff
+                == (selection.changed_file.path, selection.staged)
+            ):
+                self._pending_worktree_diff_refresh = (
+                    selection.changed_file.path,
+                    selection.staged,
+                )
+                self._pending_partial_message = ("error", message)
+            else:
+                self._hide_diff_overlay()
+            self.statusBar().showMessage("Не удалось изменить индекс.")
+            self._show_error(title, failure.exception)
+            return
+
         self._pending_worktree_diff_refresh = None
         self.workspace_page.changes_panel.set_busy(False)
         # Панель diff показывала состояние до операции: не оставляем устаревший diff.
         self._hide_diff_overlay()
-        title = _OPERATION_ERROR_TITLES.get(
-            operation, "Не удалось изменить индекс"
-        )
         self._show_error(title, failure.exception)
 
     # --- Stash: вкладка панели Changes ---
@@ -2003,6 +2157,7 @@ class MainWindow(QMainWindow):
         if not self._is_selected_stash(entry):
             return
         self._diff_overlay_kind = "stash"
+        self.partial_stage.clear()
         self.diff_overlay.show_stash_loading(entry)
 
     def _on_stash_content_loaded(self, entry: StashEntry, diff: Diff) -> None:
@@ -2989,6 +3144,7 @@ class MainWindow(QMainWindow):
         self.commit_overlay.hide_overlay()
         self._pending_worktree_diff_refresh = None
         self._changes_operation = None
+        self._partial_operation = None
         text = remote_progress_text(context)
         short_text = remote_progress_short_text(context)
         # Ход операции показывает отдельная метка remote_status_label; общий
@@ -3112,6 +3268,10 @@ class MainWindow(QMainWindow):
         self._pending_worktree_diff_refresh = None
         if pending is None:
             return
+        # Выбор файла программно закрывает прежний diff и очищает отложенное
+        # сообщение панели hunk; для ошибки Partial Stage его нужно вернуть.
+        partial_message = self._pending_partial_message
+        self._pending_partial_message = None
         path, staged = pending
         if not self.workspace_page.changes_panel.select_file(path, staged=staged):
             self._hide_diff_overlay()
@@ -3122,6 +3282,7 @@ class MainWindow(QMainWindow):
         if changed_file is None:
             self._hide_diff_overlay()
             return
+        self._pending_partial_message = partial_message
         self._on_worktree_diff_requested(changed_file, staged)
 
     def _on_worktree_file_selected(
@@ -3140,6 +3301,9 @@ class MainWindow(QMainWindow):
     ) -> None:
         """Открывает diff выбранного файла по отдельной кнопке."""
         self._diff_overlay_kind = "worktree"
+        self._open_worktree_diff = None
+        # Пока новый diff не загружен, панель hunks не должна показывать старый.
+        self.partial_stage.clear()
         # У неотслеживаемого файла diff нет: Git не знает о нём до `git add`.
         if changed_file.is_untracked:
             self.diff_overlay.show_untracked(changed_file, staged)
@@ -3154,6 +3318,8 @@ class MainWindow(QMainWindow):
         if changed_file is None:
             return
         self._diff_overlay_kind = "worktree"
+        self._open_worktree_diff = None
+        self.partial_stage.clear()
         self.diff_overlay.show_worktree_loading(changed_file, staged)
 
     def _on_worktree_diff_loaded(self, path: str, staged: bool, diff: Diff) -> None:
@@ -3163,13 +3329,18 @@ class MainWindow(QMainWindow):
         if changed_file is None:
             return
         self._diff_overlay_kind = "worktree"
+        self._open_worktree_diff = (path, staged)
         self.diff_overlay.show_worktree_diff(changed_file, staged, diff)
+        self.partial_stage.show_diff(changed_file, staged, diff)
+        self._apply_pending_partial_message()
 
     def _on_worktree_diff_failed(
         self, path: str, staged: bool, failure: TaskFailure
     ) -> None:
         if not self._is_current_worktree_file(path, staged):
             return
+        self._pending_partial_message = None
+        self.partial_stage.clear()
         changed_file = self.workspace_page.changes_panel.selected_file
         if changed_file is not None:
             self._diff_overlay_kind = "worktree"
@@ -3177,6 +3348,18 @@ class MainWindow(QMainWindow):
                 changed_file, staged, "Не удалось загрузить diff файла."
             )
         self._show_error("Не удалось загрузить diff", failure.exception)
+
+    def _apply_pending_partial_message(self) -> None:
+        """Показывает итог Partial Stage после перечитывания diff."""
+        pending = self._pending_partial_message
+        self._pending_partial_message = None
+        if pending is None:
+            return
+        kind, message = pending
+        if kind == "success":
+            self.partial_stage.set_success(message)
+        else:
+            self.partial_stage.set_error(message)
 
     def _is_current_worktree_file(self, path: str, staged: bool) -> bool:
         panel = self.workspace_page.changes_panel

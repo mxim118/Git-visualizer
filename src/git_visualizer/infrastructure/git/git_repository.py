@@ -371,6 +371,28 @@ def build_restore_arguments(*, paths: Sequence[str], has_head: bool) -> list[str
     return ["--literal-pathspecs", "rm", "--cached", "--force", "-q", "--", *paths]
 
 
+def build_apply_patch_arguments(
+    *, reverse: bool = False, check: bool = False
+) -> list[str]:
+    """Аргументы применения частичного patch к индексу (ТЗ 25.5).
+
+    Stage выбранного hunk: ``git apply --cached [--check] --recount -``.
+    Частичный Unstage: та же команда с ``--reverse``. ``--cached`` меняет только
+    index, ``-`` означает чтение patch из stdin. ``--recount`` пересчитывает
+    заголовки hunk после отбора целых блоков; ``--unidiff-zero`` не используется,
+    потому что patch строится с контекстом ``--unified=3``. ``--reject``,
+    ``--3way`` и ``--unsafe-paths`` не добавляются: частичное применение и обход
+    пути запрещены (решение 50).
+    """
+    arguments = ["apply", "--cached"]
+    if reverse:
+        arguments.append("--reverse")
+    if check:
+        arguments.append("--check")
+    arguments += ["--recount", "-"]
+    return arguments
+
+
 def build_commit_arguments() -> list[str]:
     """Аргументы создания коммита из индекса: ``git commit -F -``.
 
@@ -1909,6 +1931,28 @@ class GitRepository:
         :raises GitError: команда Git завершилась с ошибкой.
         """
         self._run(build_unstage_all_arguments(has_head=self.has_head()))
+
+    def apply_patch_to_index(
+        self, patch: str, *, reverse: bool, check: bool
+    ) -> None:
+        """Применяет ограниченный patch к индексу через stdin (ТЗ 25.5).
+
+        ``check=True`` — только проверка: Git не меняет index. Вызывающий обязан
+        сначала выполнить проверку, затем применить тот же patch. ``reverse=True``
+        убирает выбранный hunk из индекса, сохраняя рабочую директорию. Patch
+        передаётся через stdin, поэтому не создаёт временных файлов и не зависит
+        от длины командной строки Windows.
+
+        :raises ValueError: patch пуст.
+        :raises GitError: Git не смог прочитать или применить patch; отказ
+            классифицируется в ``GitCommandError.kind``.
+        """
+        if not patch:
+            raise ValueError("Partial patch text must not be empty")
+        self._run(
+            build_apply_patch_arguments(reverse=reverse, check=check),
+            stdin_data=patch,
+        )
 
     def restore_files(self, paths: Sequence[str]) -> None:
         """Восстанавливает выбранные пути к ``HEAD`` в индексе и рабочей директории.

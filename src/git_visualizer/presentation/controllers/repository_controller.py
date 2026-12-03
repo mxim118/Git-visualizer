@@ -17,7 +17,10 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Signal
 
 from git_visualizer.application.services.branch_service import BranchService, build_ref_labels
-from git_visualizer.application.services.changes_service import ChangesService
+from git_visualizer.application.services.changes_service import (
+    ChangesService,
+    PartialStageResult,
+)
 from git_visualizer.application.services.commit_service import CommitService
 from git_visualizer.application.services.diff_service import DiffService
 from git_visualizer.application.services.git_environment_service import (
@@ -141,6 +144,7 @@ class RepositoryController(QObject):
     changes_operation_started = Signal()
     changes_operation_succeeded = Signal()
     changes_operation_failed = Signal(object)  # TaskFailure
+    partial_stage_succeeded = Signal(object)  # PartialStageResult
 
     stash_loading = Signal()
     stash_loaded = Signal(object)  # tuple[StashEntry, ...]
@@ -629,6 +633,46 @@ class RepositoryController(QObject):
         """
         return self._submit_changes_operation(
             "discard-file", self._changes_service.discard_file, changed_file
+        )
+
+    def stage_hunk(
+        self,
+        changed_file: ChangedFile,
+        *,
+        hunk_index: int,
+        source_fingerprint: str,
+    ) -> bool:
+        """Добавляет выбранный hunk в индекс в фоновой задаче (FR-CHANGES-09).
+
+        Используется общий ключ ``changes-operation:<session>``: правки index не
+        выполняются параллельно. Application заново сверяет fingerprint и только
+        затем проверяет и применяет patch.
+
+        :return: ``True``, если задача поставлена; ``False`` — репозиторий не
+            открыт или другая операция с индексом уже выполняется.
+        """
+        return self._submit_partial_hunk_operation(
+            "stage-hunk",
+            self._changes_service.stage_hunk,
+            changed_file,
+            hunk_index=hunk_index,
+            source_fingerprint=source_fingerprint,
+        )
+
+    def unstage_hunk(
+        self,
+        changed_file: ChangedFile,
+        *,
+        hunk_index: int,
+        source_fingerprint: str,
+    ) -> bool:
+        """Убирает выбранный staged hunk из индекса в фоновой задаче."""
+        return self._submit_partial_hunk_operation(
+            "unstage-hunk",
+            self._changes_service.unstage_hunk,
+            changed_file,
+            hunk_index=hunk_index,
+            source_fingerprint=source_fingerprint,
         )
 
     def commit(self, message: str) -> bool:
@@ -1425,10 +1469,60 @@ class RepositoryController(QObject):
         )
         return True
 
+    def _submit_partial_hunk_operation(
+        self,
+        name: str,
+        operation: Callable[..., object],
+        changed_file: ChangedFile,
+        *,
+        hunk_index: int,
+        source_fingerprint: str,
+    ) -> bool:
+        """Запускает Partial Stage/Unstage; успех несёт свежие status и оба diff.
+
+        В отличие от полного Stage/Unstage, Application уже перечитал состояние
+        после ``git apply``, поэтому контроллер не запрашивает status повторно:
+        результат приходит сигналом ``partial_stage_succeeded``. При ошибке
+        действует общий путь с перечитыванием статуса.
+        """
+        repository = self._repository
+        if repository is None:
+            return False
+
+        session = self._session
+        task = self._runner.submit(
+            partial(
+                operation,
+                repository,
+                changed_file,
+                hunk_index=hunk_index,
+                source_fingerprint=source_fingerprint,
+            ),
+            name=name,
+            key=f"changes-operation:{session}",
+        )
+        if task is None:
+            return False
+        self.changes_operation_started.emit()
+        task.succeeded.connect(
+            partial(self._handle_partial_hunk_succeeded, session)
+        )
+        task.failed.connect(
+            partial(self._handle_changes_operation_failed, session)
+        )
+        return True
+
     def load_worktree_diff(
         self, changed_file: ChangedFile, *, staged: bool
     ) -> bool:
         """Запускает фоновую загрузку diff файла рабочей директории или индекса.
+
+        Для обычных изменений используется partial-вариант Application-сервиса:
+        текст и структура hunks приходят из одного вывода Git, поэтому панель diff
+        может дополнительно показать выбор hunk, не отменяя read-only режим
+        ``DiffView``. Для переименования/копирования остаётся прежний путь с двумя
+        путями: частичный режим там недоступен, а diff должен по-прежнему
+        показывать rename.
 
         :param staged: ``True`` — diff индекса (``git diff --cached``), ``False`` —
             diff рабочей директории (``git diff``).
@@ -1440,9 +1534,17 @@ class RepositoryController(QObject):
             return False
 
         session = self._session
+        # Переименование/копирование требуют обоих путей для прежнего вида diff;
+        # частичный режим для них всё равно отключён. Остальные состояния
+        # используют partial-вариант: текст и hunks приходят из одного вывода.
+        load_diff = (
+            self._changes_service.get_file_diff
+            if changed_file.old_path is not None
+            else self._changes_service.get_partial_file_diff
+        )
         task = self._runner.submit(
             partial(
-                self._changes_service.get_file_diff,
+                load_diff,
                 repository,
                 changed_file,
                 staged=staged,
@@ -1663,6 +1765,25 @@ class RepositoryController(QObject):
         # Даже если Git ничего не изменил, показываем фактическое состояние:
         # файл могли изменить снаружи между status и операцией.
         self.load_changes()
+
+    def _handle_partial_hunk_succeeded(
+        self, session: int, result: object = None
+    ) -> None:
+        """Публикует результат Partial Stage/Unstage после перечитывания состояния.
+
+        Application вернул свежий status и оба diff; отдельный ``load_changes`` не
+        нужен и создал бы лишний Git-процесс. Сначала обновляется список
+        изменений, затем сигнал с diff — успех не показывается раньше состояния.
+        """
+        if session != self._session:
+            return
+        if not isinstance(result, PartialStageResult):
+            self._handle_changes_operation_succeeded(session, result)
+            return
+        self._changes = result.changes
+        self.changes_loaded.emit(result.changes)
+        self.changes_operation_succeeded.emit()
+        self.partial_stage_succeeded.emit(result)
 
     def _handle_changes_operation_failed(
         self, session: int, failure: TaskFailure
