@@ -9,12 +9,11 @@ The application opens a local Git repository and shows the history of all local 
 remote-tracking branches, commit details, diffs and the working directory state, and lets
 you perform the main everyday operations without a terminal.
 
-> Status: version **0.2.0** is implemented and verified; it runs from source and from
-> the rebuilt portable Windows build. The build was rebuilt on 2026-12-03 (decision 63):
-> `.exe` is 2,795,101 bytes, `dist\GitVisualizer` contains 158 files; `git_visualizer.spec`
-> was not changed, theme and icons were not touched (decisions 38, 39). Manual 0.2.0
-> scenarios were run on Git 2.23.0 and 2.56.1; real GCM/SSH authentication was not
-> re-checked specifically for 0.2.0.
+> Status: version **0.3.0** is implemented and verified from source (Python 3.14.5,
+> pytest 9.2.0, PySide6 6.12.0, Git 2.56.1 and Git 2.23.0). Commit search, two-commit
+> comparison and file history were added. The portable 0.3.0 build was not built for this
+> task: the user performs that separately; the last built portable release is 0.2.0
+> (decision 63). `git_visualizer.spec`, theme and icons were not changed (decisions 38, 39).
 
 ## Features
 
@@ -23,6 +22,9 @@ you perform the main everyday operations without a terminal.
 - history of all local and remote-tracking branches, tags and `HEAD` in topological order, configurable load limit with loading of older history;
 - interactive graph: root, regular and merge commits, local/remote branch and tag labels, current branch highlight, wheel zoom, panning, "Fit graph"; large histories are built in chunks without blocking the window;
 - commit details (full and short hash, author, dates, message, refs) and a list of changed files with statuses;
+- commit search by literal substring, case-insensitive, across all available local/remote branch, tag and `HEAD` history, with pagination and "show on graph" navigation;
+- comparison of two commits A → B: changed files with statistics and a separate diff of the selected file; point A is selected from the graph context menu;
+- history of a specific file from the selected commit: rename chain, merge entries and a historical diff;
 - diff of a file in a commit and of a working-directory file (staged/unstaged) with highlighted added and removed lines, a message for binary files and a size limit;
 - Changes panel: staged, unstaged, untracked and conflicting files; Stage/Unstage per file and per selected hunk, Stage All/Unstage All, Discard Changes;
 - commit creation from the index only, with the message entered in a separate window;
@@ -41,8 +43,13 @@ Detailed usage is described in the [user guide](USER_GUIDE.en.md).
 
 ### Ready-made build (portable folder)
 
-The easiest way is to download the ready-made build: no installer and no Python are
-needed, only Git 2.23 or newer in `PATH`. The build runs on Windows 10/11 x64.
+> A ready-made **0.3.0** build was not produced for this delivery: under the spec (§46)
+> the user performs the PyInstaller build, tag and release publication separately. The
+> section below describes the last published 0.2.0 build; for 0.3.0 run the application
+> from source.
+
+For 0.2.0 the easiest way is to download the ready-made build: no installer and no Python
+are needed, only Git 2.23 or newer in `PATH`. The build runs on Windows 10/11 x64.
 
 - open the repository's releases page
   (<https://github.com/mxim118/Git-visualizer/releases>) and select the release tagged `v0.2.0`;
@@ -52,7 +59,8 @@ needed, only Git 2.23 or newer in `PATH`. The build runs on Windows 10/11 x64.
 
 The **0.2.0** build was rebuilt on 2026-12-03 and contains the 0.2.0 features;
 `git_visualizer.spec` was not changed (decisions 38, 63). The build from the `v0.1.0`
-release does not contain the 0.2.0 features.
+release does not contain the 0.2.0 features. The 0.2.0 build does not contain the 0.3.0
+features.
 
 ### From source
 
@@ -101,10 +109,12 @@ The tests use the Qt `offscreen` platform, so no windows open during the run.
   conflicts, partial Stage/Unstage, Stash, Git Identity, Init Repository, as well as
   Fetch/Pull/Push and tags against a local bare remote.
 
-The full run at 0.2.0 preparation time (performed by the user outside the DSH
-sandbox): **1956 passed, 4 skipped**. After the Remote management fix 7 unit
-tests were added (full unit run — **1613 passed**); the full suite was not rerun.
-Additional manual 0.2.0 scenarios were checked on Git 2.23.0 and Git 2.56.1.
+The full 0.3.0 run (performed by the user outside the DSH sandbox): **2214 passed,
+7 skipped** in 734.83 s. The skips are environment conditions (portable Git 2.23 not
+connected in that run, symlinks on Windows). Separate R030-04 checks (AST, unit,
+integration, GUI/offscreen, regressions and Git 2.23 compatibility) and exact commands are
+in `docs/VERIFICATION.md`. The new Git scenarios were additionally checked on Git 2.23.0
+and Git 2.56.1.
 
 ## Building the Windows application
 
@@ -131,7 +141,7 @@ writes outside its own working folder (for example, an agent sandbox), Git canno
 the application. To rebuild after changes, just repeat the same command; the `build\` and
 `dist\` directories are in `.gitignore`.
 
-## Known 0.2.0 limitations
+## Known 0.3.0 limitations
 
 - **Merge, rebase, cherry-pick, amend, revert and conflict resolution are not implemented.**
   Conflicting (unmerged) files are only displayed: Stage/Discard are unavailable for them,
@@ -145,8 +155,19 @@ the application. To rebuild after changes, just repeat the same command; the `bu
   Unstage without HEAD are unavailable; the UI shows the reason.
 - **Stash Apply/Pop require a clean working tree and index.** A conflict is displayed, the
   saved entry remains; there is no visual conflict resolution.
-- **Repository cloning, comparing arbitrary commits, File History, Blame, worktrees and
-  submodules** are not implemented.
+- **Commit search is literal-substring only**, case-insensitive, with no regular
+  expressions and no search in diffs or files. For non-ASCII queries on Git 2.23 the
+  application uses a PCRE literal (`--perl-regexp` with `\Q…\E`), because
+  `--fixed-strings --regexp-ignore-case` does not match Cyrillic in the other case there.
+- **A/B commit comparison** reads trees rather than patches and does not compute a
+  merge-base: it shows exactly the difference between the selected commits in the A → B
+  direction. `--find-copies-harder` can noticeably slow down comparison of large trees
+  (spec §49.4); disabling copy would require a separate user decision.
+- **File history** follows the rename chain (`--follow`) and is limited to the selected
+  commit's ancestry; copies (`C`) do not continue the chain, history does not fetch and
+  sees only objects in the local store. When there is no merge change against the first
+  parent, the entry is shown as "change during merge" without a diff.
+- **Repository cloning, Blame, worktrees and submodules** are not implemented.
 - **Bare repositories are not supported** — the application reports this and does not open
   them (a bare repository is allowed only as a test remote).
 - **History is limited by the load limit** (3000 commits by default, settings range
@@ -159,26 +180,29 @@ the application. To rebuild after changes, just repeat the same command; the `bu
   are used.
 - **The build is a portable folder, not a single `.exe`**; there is no installer and no
   custom icon. The single-file mode is not used because of the temporary-directory error
-  on some machines (decision 38). The 0.2.0 build was rebuilt on 2026-12-03
-  (decision 63); `git_visualizer.spec` and build settings were not changed.
+  on some machines (decision 38). No build was produced for 0.3.0:
+  `git_visualizer.spec` and build settings were not changed; the last built portable
+  release is 0.2.0 (2026-12-03, decision 63).
 - **Authentication** is performed by Git's standard means; the application never asks for
   or stores passwords, tokens or private keys. Real GCM/SSH authentication was not
-  re-checked specifically for 0.2.0; secret redaction in the local log is covered by tests.
-- **Visual GUI checks on a real screen/DPI were not performed** for 0.2.0; GUI scenarios
-  are covered by offscreen tests, and the new Git scenarios were run on real Git 2.23.0
-  and 2.56.1.
+  re-checked specifically for 0.2.0 or R030-04; secret redaction in the local log is
+  covered by tests.
+- **Visual GUI checks on a real screen/DPI were not performed** for 0.2.0 or R030-04; GUI
+  scenarios, including search, comparison and file history, are covered by offscreen tests,
+  and the new Git scenarios were run on real Git 2.23.0 and 2.56.1.
 
 ## Documentation
 
-- [User guide](USER_GUIDE.en.md) — how to open a repository, view history and diffs, work
-  with Changes, branches, tags, Stash, Git Identity and remotes, which keyboard shortcuts
-  exist and what error messages mean.
+- [User guide](USER_GUIDE.en.md) — how to open a repository, search commits, compare
+  commits, view file history and diffs, work with Changes, branches, tags, Stash,
+  Git Identity and remotes, which keyboard shortcuts exist and what error messages mean.
 - Russian versions: [README.md](README.md) and [USER_GUIDE.md](USER_GUIDE.md).
 - The README and user guide in the repository root are versioned.
 - Development working documents (`docs/specs/v0.1.0/TECH_SPEC.md`,
-  `docs/specs/v0.2.0/TECH_SPEC.md`, `docs/PROJECT_STATUS.md`, `docs/DECISIONS.md`,
-  `docs/VERIFICATION.md`, `docs/REFERENCE.md`) are local: they are intentionally not
-  versioned and not shipped (decision 40).
+  `docs/specs/v0.2.0/TECH_SPEC.md`, `docs/specs/v0.3.0/TECH_SPEC.md`,
+  `docs/PROJECT_STATUS.md`, `docs/DECISIONS.md`, `docs/VERIFICATION.md`,
+  `docs/REFERENCE.md`) live in a separate `docs/` repository (decision 64): the `docs/`
+  directory is excluded from the main repository and is not shipped.
 
 ## Structure
 

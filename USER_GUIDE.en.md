@@ -2,9 +2,10 @@
 
 > Russian version: [USER_GUIDE.md](USER_GUIDE.md)
 
-This guide describes working with application version **0.2.0**: running from source or
-using the v0.2.0 ready-made build. Installation and launching are described in the
-[README](README.en.md); known limitations are listed there as well, in the "Known 0.2.0
+This guide describes working with application version **0.3.0**: running from source. A
+ready-made 0.3.0 build was not produced for this delivery; the last published portable
+build is 0.2.0. Installation and launching are described in the
+[README](README.en.md); known limitations are listed there as well, in the "Known 0.3.0
 limitations" section.
 
 > Note: the application interface is currently in Russian. Interface element names in this
@@ -15,14 +16,14 @@ limitations" section.
 - The application runs on Windows 10/11 x64. Git 2.23 or newer is required in `PATH`; Python
   is not needed for the ready-made build.
 - The v0.2.0 build was rebuilt on 2026-12-03 and contains the 0.2.0 features;
-  `git_visualizer.spec` was not changed (decisions 38, 63). The v0.1.0 build does not
-  include the 0.2.0 features.
+  `git_visualizer.spec` was not changed (decisions 38, 63). The 0.2.0 build does not
+  include the 0.3.0 features; for 0.3.0 run the application from source.
 - On startup the application checks Git. If Git is not found or its version is lower than
   2.23, the start screen shows a message offering to install or update Git
   (<https://git-scm.com/downloads>). The application does not close in that case.
 - The application never asks for or stores passwords and tokens: authentication is
   performed by Git's standard means (SSH keys, Git Credential Manager, credential helpers).
-  Real GCM/SSH authentication was not re-checked specifically for 0.2.0.
+  Real GCM/SSH authentication was not re-checked specifically for 0.2.0 or R030-04.
 
 ### If you downloaded the whole repository
 
@@ -63,15 +64,16 @@ The repository data is not changed by this.
 - **Top panel:** application name, repository name (full path in the tooltip), current
   branch (or `detached HEAD`, or a "no commits" mark), the list of configured remotes,
   the **Fetch**, **Pull**, **Push** buttons, the **"Tags"** checkbox for Fetch Tags,
-  **"Remote settings"**, **"Git Identity"**, **"Refresh"** and **"Close"**, and an
-  operation progress indicator.
+  **"Remote settings"**, **"Git Identity"**, **"Refresh"** and **"Close"**, an operation
+  progress indicator and, when comparison point A is selected, a compact `A: <hash>` label
+  with a reset button.
 - **Left panel "Branches and remotes":** local and remote-tracking branches, the tags
   section, the highlighted current branch, the **"Create branch"** and **"Create tag"**
   buttons; switching, upstream setup, rename, branch deletion and tag actions are in the
   context menu (right click).
 - **Center:** the interactive history graph.
-- **Right panel "Commit details":** information about the selected commit and the list of
-  changed files.
+- **Right panel "Commit details":** the **"Search commits"** button at the top,
+  information about the selected commit and the list of changed files.
 - **Bottom panel "Changes":** Unstaged/Staged lists, the **"Changes"** and **"Stash"**
   tabs, the Diff, Stage/Unstage, Partial Stage, Commit and Discard Changes buttons and
   status refresh.
@@ -124,7 +126,63 @@ compared with (for a merge — the first parent). Added and removed lines are hi
 different colors. For a binary file a message is shown that a text diff is unavailable; a
 too large diff is truncated with a message about it.
 
-## 6. Working directory: the "Changes" panel
+## 6. Commit search
+
+The **"Search commits"** button is at the top of the right panel, above the commit details.
+It opens a non-modal search window over the workspace; `Esc` closes it.
+
+- The search covers the full commit message (subject and body) across all available local
+  and remote-tracking branch, tag and `HEAD` history, not only the loaded graph. Internal
+  stash commits are not searched.
+- The query is a literal substring, case-insensitive. Regular expressions and wildcards are
+  not supported; leading and trailing spaces are trimmed and inner spaces are kept. An empty
+  query, line breaks and a length over 256 characters are rejected before Git runs.
+- Results are paginated by 100; **"Load more"** adds the next page. If the match is in the
+  body, a matching fragment is shown in the result row.
+- **"Show on graph"** closes the window and navigates to the commit. If the commit is older
+  than the loaded history, the application loads pages sequentially, shows progress in the
+  status bar and does not duplicate pages. A new search, a new navigation or a repository
+  change cancels the previous navigation.
+- The last query is kept until the repository changes and is restored when the window is
+  reopened.
+- Cyrillic in the other case is found on the minimum Git 2.23 as well: for non-ASCII queries
+  the application uses a PCRE literal, so case-insensitivity does not depend on the
+  `--fixed-strings` limitation in Git 2.23.
+
+## 7. Comparing two commits
+
+1. In the graph node context menu choose **"Select as A"**. A compact `A: <hash>` label
+   appears in the top panel; the button next to it clears the selection.
+2. On another node choose **"Compare with A"**. Comparing a commit with itself is not
+   allowed — the item is unavailable for the selected point A.
+3. The **"Commit comparison A → B"** window opens: points A and B, a summary (files, added
+   and removed lines, binary), the list of changed files with statuses and statistics.
+4. **"Open diff"** shows the selected file's diff in the existing diff panel. The title and
+   base explicitly refer to the A → B comparison, not to the commit's parent.
+
+This compares two selected trees rather than computing a merge-base: it shows exactly the
+difference between A and B in the A → B direction. An empty result means the trees are
+identical. Point A is not persisted between repository sessions and is reset when the
+repository is closed or changed.
+
+## 8. File history
+
+1. Select a commit and right-click a file in the list.
+2. In the context menu choose **"File history"** (the **"Diff"** item there opens the file
+   diff without a left click).
+3. The history window shows the path, the start commit and entries: date, author, short
+   hash, subject, status and the path in that version. For a rename the path is shown as
+   "old → new".
+4. **"Load more"** adds the next page. Close the window with the **✕** button or `Esc`.
+5. Selecting an entry opens the historical diff in the existing diff panel. For a merge
+   entry without a definite change against the first parent, "change during merge" is shown
+   and no diff is available.
+
+History is limited to the selected commit's ancestry, does not include working-directory
+changes and does not fetch: only objects in the local store are visible. The rename chain is
+followed (`--follow`); copies (`C`) do not continue the chain.
+
+## 9. Working directory: the "Changes" panel
 
 The panel shows two lists:
 
@@ -165,7 +223,7 @@ For a tracked text file with an unambiguous diff you can select **whole hunks**:
 1. Open the file diff in the required section (unstaged for Stage, staged for Unstage).
 2. In the hunk selection panel choose one block from the list. Exactly one hunk is
    applied per operation; selecting several hunks at once is not supported. Selecting
-   individual lines is out of scope for 0.2.0.
+   individual lines is out of scope for 0.3.0.
 3. Click **"Stage hunk"** or **"Unstage hunk"**. Only the index changes; the working
    directory stays byte-for-byte the same.
 4. If the file changed after the diff was opened, the application refuses and asks you to
@@ -193,7 +251,7 @@ The **"Stash"** tab in the "Changes" panel:
 - **Drop:** delete only the selected entry after confirmation showing its message and short
   hash; the working directory and index are not changed.
 
-## 7. Creating a commit
+## 10. Creating a commit
 
 1. Add the files that should go into the commit to the index (Stage / Stage All).
 2. Click **"Commit"** in the header of the "Changes" panel. The button is available only
@@ -209,7 +267,7 @@ history, graph, branches and status are reloaded. If Git refuses (for example, t
 author is not configured, a hook failed, or there are unresolved conflicts), the window
 stays open with the typed text, and a clear message with technical details is shown.
 
-## 8. Branches
+## 11. Branches
 
 - The branch list is in the left panel: local branches first, then remote-tracking ones.
   The current branch is highlighted; the tooltip of a local branch shows its upstream.
@@ -247,7 +305,7 @@ stays open with the typed text, and a clear message with technical details is sh
 - Errors (invalid name, name already taken, branch not found, change conflict) are shown
   with a clear message.
 
-## 9. Tags
+## 12. Tags
 
 The tags section is in the left branch panel; no separate panel is created.
 
@@ -271,7 +329,7 @@ The tags section is in the left branch panel; no separate panel is created.
   label in the graph. If the commit is not loaded yet, the history is loaded with the
   regular "Load more" button.
 
-## 10. Git Identity
+## 13. Git Identity
 
 The **"Git Identity"** button in the top panel opens a non-modal window with fields:
 
@@ -286,7 +344,7 @@ format validation is not performed. After saving, the values are re-read from Gi
 write succeeded and the second failed, partial success is shown, the values are re-read and
 there is no automatic rollback.
 
-## 11. Remotes and synchronization
+## 14. Remotes and synchronization
 
 ### Setting up remotes
 
@@ -323,7 +381,7 @@ there is no automatic rollback.
   errors are shown with a clear message, and the full Git output is available in the
   tooltip or under "Details".
 
-## 12. Refreshing data and settings
+## 15. Refreshing data and settings
 
 - **"Refresh"** in the top panel reloads the history, branches, refs, tags and remotes;
   **"Refresh"** in the "Changes" panel reloads the working directory status.
@@ -342,7 +400,7 @@ there is no automatic rollback.
 - The recent repository list is limited to 10 entries; a moved or deleted folder is removed
   from the list with a message, and the application stays on the start screen.
 
-## 13. Errors and technical details
+## 16. Errors and technical details
 
 - A Git or file system error does not close the application: a short message with an
   explanation is shown and, if available, a **"Details"** button/section with the command,
@@ -354,19 +412,22 @@ there is no automatic rollback.
 - Passwords, tokens and URLs with credentials are not shown in the UI and are redacted in
   the local Git log.
 
-## 14. Keyboard shortcuts
+## 17. Keyboard shortcuts
 
 - `Ctrl+0` — "Fit graph".
-- `Esc` — close the diff panel, the commit message window or a dialog.
+- `Esc` — close the diff panel, the search window, the comparison window, the file history
+  window, the commit message window or a dialog.
 
-## 15. Limitations
+## 18. Limitations
 
-The full list of 0.2.0 limitations is given in the [README](README.en.md), section "Known
-0.2.0 limitations". In short: no merge/rebase or conflict resolution, Pull is
+The full list of 0.3.0 limitations is given in the [README](README.en.md), section "Known
+0.3.0 limitations". In short: no merge/rebase or conflict resolution, Pull is
 fast-forward only, no force push or forced branch deletion, partial Stage is whole-hunk
 only for supported text files, no cloning, single-file `.exe`, theme or icons; history is
-limited by the load limit. Remote management, including rename and remove, works on
-Git 2.23. Real GCM/SSH authentication and visual GUI checks on a real screen/DPI were not
-performed for the 0.2.0 final verification; the new Git scenarios were checked on Git
-2.23.0 and 2.56.1, and GUI scenarios are covered by offscreen tests. The portable 0.2.0
-build was rebuilt on 2026-12-03 (decision 63).
+limited by the load limit. Search is literal-substring only; A/B comparison does not
+compute a merge-base; file history is limited to the ancestry and does not fetch. Remote
+management, including rename and remove, works on Git 2.23. Real GCM/SSH authentication and
+visual GUI checks on a real screen/DPI were not performed for the 0.2.0 final verification
+or R030-04; the new Git scenarios were checked on Git 2.23.0 and 2.56.1, and GUI scenarios
+are covered by offscreen tests. No 0.3.0 build was produced; the last built portable release
+is 0.2.0 (2026-12-03, decision 63).
