@@ -1165,6 +1165,26 @@ def test_selection_survives_switching_to_overview(qt_app) -> None:
     view.close()
 
 
+def test_selection_survives_overview_round_trip(qt_app) -> None:
+    """Выделение остаётся и после возврата из обзорного режима."""
+    view = show_view(make_narrow_layout())
+    target = h("narrow2")
+    assert view.select_commit(target, emit_signal=True)
+
+    zoom_out_to_overview(view)
+    qt_app.processEvents()
+    assert view.selected_commit_hash == target
+
+    while view._overview_active:
+        view.zoom_in()
+    qt_app.processEvents()
+
+    assert view.selected_commit_hash == target
+    assert view._node_items[target].isSelected()
+    assert view.scene().selectedItems() == [view._node_items[target]]
+    view.close()
+
+
 def test_ref_label_fill_is_not_taken_from_the_node_color(qt_app) -> None:
     """Заливка подписи не перекрашивается цветом узла — текст остаётся читаемым.
 

@@ -987,6 +987,20 @@ class GraphView(QGraphicsView):
             item.setVisible(visible)
         for item in self._node_items.values():
             item.setVisible(visible)
+        if visible:
+            # Qt снимает отметку выбора с элемента, который был скрыт. Без этого
+            # выделение пропадало после возврата из обзорного режима.
+            self._restore_selected_item()
+
+    def _restore_selected_item(self) -> None:
+        """Возвращает выделение выбранному узлу после показа detail-элементов."""
+        if self._selected_hash is None:
+            return
+        item = self._node_items.get(self._selected_hash)
+        if item is None or item.isSelected():
+            return
+        self._scene.clearSelection()
+        item.setSelected(True)
 
     def _set_labels_visible(self, visible: bool) -> None:
         """Скрывает подписи ref, когда их текст на экране неразборчив."""
