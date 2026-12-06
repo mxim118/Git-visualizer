@@ -17,6 +17,7 @@ from git_visualizer.domain.models import (
     FileChange,
     GitIdentity,
     Remote,
+    SearchQuery,
     StashEntry,
     Tag,
 )
@@ -173,6 +174,21 @@ class GitRepositoryPort(Protocol):
     ) -> None: ...
 
     def get_history(self, *, limit: int, skip: int = 0) -> tuple[Commit, ...]: ...
+
+    def search_commits(
+        self, *, query: SearchQuery, limit: int, skip: int, timeout: float
+    ) -> tuple[Commit, ...]:
+        """Коммиты, сообщение которых содержит запрос (FR-HIST-09).
+
+        Поиск идёт по всей доступной истории локальных веток, remote-tracking
+        веток, тегов и ``HEAD``, не ограничиваясь загруженной страницей графа.
+        ``query`` уже проверен и подготовлен Application: буквальный текст и
+        готовый шаблон для ``--grep``; Infrastructure не толкует ввод как
+        выражение. Возвращается не больше ``limit`` коммитов после ``skip`` в том
+        же топологическом порядке, что и ``get_history``; чтение выполняется с
+        таймаутом ``timeout``.
+        """
+        ...
 
     def get_commit_files(
         self, *, commit_hash: str, parent_hash: str | None

@@ -6,12 +6,23 @@
 считается здесь, без дополнительных команд Git: у Infrastructure запрашивается
 на один коммит больше лимита, и лишний коммит означает, что страница не
 последняя. ``len == limit`` такой однозначности не даёт.
+
+Поиск коммитов по сообщениям (FR-HIST-09) использует тот же ``HistoryPage`` и
+тот же механизм страниц. Здесь же проверяется пользовательский запрос и
+формируется безопасный шаблон для ``--grep``: пользовательский ввод никогда не
+передаётся как произвольное регулярное выражение.
 """
 
 from dataclasses import dataclass
 
+from git_visualizer.application.errors import (
+    SEARCH_QUERY_EMPTY,
+    SEARCH_QUERY_MULTILINE,
+    SEARCH_QUERY_TOO_LONG,
+    InvalidSearchQueryError,
+)
 from git_visualizer.application.ports import GitRepositoryFactory
-from git_visualizer.domain.models import Commit, Repository
+from git_visualizer.domain.models import Commit, Repository, SearchQuery
 
 # Сколько коммитов загружается при первоначальном открытии и — такой же
 # страницей — при каждом «Загрузить ещё» (ТЗ FR-HIST-07: 2 000–5 000).
@@ -19,6 +30,69 @@ from git_visualizer.domain.models import Commit, Repository
 # настройкой (итерация 8), и менять придётся только здесь.
 # Infrastructure значения по умолчанию не имеет.
 DEFAULT_HISTORY_LIMIT = 3000
+
+# Размер страницы результатов поиска (ТЗ 39.1 п. 9). Пользовательская настройка
+# ``history/limit`` к поиску не применяется: поиск идёт по всей истории и не
+# должен зависеть от того, сколько коммитов загружено в граф.
+SEARCH_RESULT_LIMIT = 100
+
+# Максимальная длина запроса поиска в символах (ТЗ 39.1 п. 6). Более длинный
+# запрос отклоняется до запуска Git.
+MAX_SEARCH_QUERY_LENGTH = 256
+
+# Поиск проходит по всей доступной истории и может быть долгим; отдельный
+# таймаут передаётся в порт явно (ТЗ 37.4).
+DEFAULT_SEARCH_TIMEOUT_SECONDS = 120.0
+
+# PCRE-литерал открывается и закрывается этими последовательностями. Внутри
+# \Q...\E PCRE не понимает \E как литерал, поэтому вхождение приходится
+# закрывать и открывать литерал заново (см. ``_pcre_literal``).
+_PCRE_QUOTE_START = "\\Q"
+_PCRE_QUOTE_END = "\\E"
+
+
+def prepare_search_query(query: str) -> SearchQuery:
+    """Проверяет запрос поиска и готовит литеральный шаблон для ``--grep``.
+
+    Правила ТЗ 39.1:
+
+    * CR/LF запрещены: запрос сопоставляется в пределах одной строки сообщения;
+    * ведущие и завершающие пробелы удаляются, внутренние сохраняются;
+    * пустой или пробельный запрос отклоняется до запуска Git;
+    * длина больше ``MAX_SEARCH_QUERY_LENGTH`` отклоняется до запуска Git;
+    * ASCII-запрос ищется литерально (``--fixed-strings``), а запрос с не-ASCII
+      символами — PCRE-литералом ``\\Q...\\E`` (``--perl-regexp``), потому что на
+      Git 2.23 ``--fixed-strings --regexp-ignore-case`` не находит кириллицу в
+      другом регистре (решение 66).
+
+    Пользовательский текст ни в одной ветке не становится произвольным
+    регулярным выражением: в PCRE он попадает только между ``\\Q`` и ``\\E``.
+
+    :raises InvalidSearchQueryError: запрос пуст, содержит CR/LF или слишком длинный.
+    """
+    if "\r" in query or "\n" in query:
+        raise InvalidSearchQueryError(SEARCH_QUERY_MULTILINE)
+    text = query.strip()
+    if not text:
+        raise InvalidSearchQueryError(SEARCH_QUERY_EMPTY)
+    if len(text) > MAX_SEARCH_QUERY_LENGTH:
+        raise InvalidSearchQueryError(
+            SEARCH_QUERY_TOO_LONG, max_length=MAX_SEARCH_QUERY_LENGTH
+        )
+    if text.isascii():
+        return SearchQuery(text=text, pattern=text, is_regexp=False)
+    return SearchQuery(text=text, pattern=_pcre_literal(text), is_regexp=True)
+
+
+def _pcre_literal(text: str) -> str:
+    """Возвращает ``\\Q<text>\\E``; вхождение ``\\E`` не завершает литерал раньше.
+
+    PCRE не экранирует ``\\E`` внутри литерала, поэтому каждое вхождение
+    закрывается (``\\E``), добавляется буквальная последовательность ``\\E``
+    (``\\\\E``) и литерал открывается заново (``\\Q``).
+    """
+    escaped = text.replace(_PCRE_QUOTE_END, f"{_PCRE_QUOTE_END}\\\\E{_PCRE_QUOTE_START}")
+    return f"{_PCRE_QUOTE_START}{escaped}{_PCRE_QUOTE_END}"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -68,6 +142,51 @@ class HistoryService:
         # На один коммит больше лимита: так видно, что страница не последняя.
         requested = self._git_repository_factory(repository.path).get_history(
             limit=limit + 1, skip=skip
+        )
+        return HistoryPage(
+            commits=tuple(requested[:limit]),
+            has_more=len(requested) > limit,
+        )
+
+    def search_commits(
+        self,
+        repository: Repository,
+        *,
+        query: str,
+        limit: int = SEARCH_RESULT_LIMIT,
+        skip: int = 0,
+        timeout: float = DEFAULT_SEARCH_TIMEOUT_SECONDS,
+    ) -> HistoryPage:
+        """Страница коммитов, сообщение которых содержит ``query`` (FR-HIST-09).
+
+        Поиск идёт по полному сообщению (subject и body), без учёта регистра и по
+        буквальной подстроке, во всей доступной истории локальных веток,
+        remote-tracking веток, тегов и ``HEAD`` — не только по загруженному графу.
+        ``skip`` пропускает уже показанные результаты, поэтому следующая страница
+        продолжает выдачу без пропусков и повторов. ``has_more`` считается тем же
+        способом, что и у истории: у порта запрашивается ``limit + 1`` коммит.
+
+        Размер страницы задаётся ``SEARCH_RESULT_LIMIT`` и не зависит от
+        пользовательской настройки ``history/limit``. Пустая страница — совпадений
+        нет, в том числе в репозитории без коммитов.
+
+        :param query: пользовательский ввод; проверяется до запуска Git.
+        :param timeout: таймаут запроса, передаётся в порт явно (ТЗ 37.4).
+        :raises InvalidSearchQueryError: запрос пуст, содержит CR/LF или слишком длинный.
+        :raises ValueError: ``limit`` меньше 1 или ``skip`` отрицателен.
+        :raises GitError: ошибка запуска или выполнения Git (пробрасывается без изменений).
+        """
+        if limit < 1:
+            raise ValueError(f"Search limit must be positive, got {limit}")
+        if skip < 0:
+            raise ValueError(f"Search skip must not be negative, got {skip}")
+        prepared = prepare_search_query(query)
+        # На один коммит больше лимита: так видно, что страница не последняя.
+        requested = self._git_repository_factory(repository.path).search_commits(
+            query=prepared,
+            limit=limit + 1,
+            skip=skip,
+            timeout=timeout,
         )
         return HistoryPage(
             commits=tuple(requested[:limit]),

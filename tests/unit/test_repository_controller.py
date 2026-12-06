@@ -51,6 +51,7 @@ from git_visualizer.domain.models import (
 )
 from git_visualizer.infrastructure.git.git_errors import GitCommandError, GitNotFoundError
 from git_visualizer.presentation.controllers.repository_controller import (
+    CommitSearchResults,
     RepositoryController,
     WorkspaceData,
 )
@@ -161,13 +162,22 @@ class FakeHistoryService:
         error: BaseException | None = None,
         gate: threading.Event | None = None,
         started: threading.Event | None = None,
+        search_commits: tuple[Commit, ...] = (),
+        search_error: BaseException | None = None,
+        search_gate: threading.Event | None = None,
+        search_started: threading.Event | None = None,
     ) -> None:
         self.commits = commits
         self.error = error
         self._gate = gate
         self._started = started
+        self.search_results = search_commits
+        self.search_error = search_error
+        self._search_gate = search_gate
+        self._search_started = search_started
         self.limits: list[int] = []
         self.skips: list[int] = []
+        self.search_requests: list[tuple[str, int, int]] = []
 
     def get_history(
         self, repository: Repository, *, limit: int, skip: int = 0
@@ -184,6 +194,28 @@ class FakeHistoryService:
             commits=self.commits[skip : skip + limit],
             has_more=len(self.commits) > skip + limit,
         )
+
+    def search_commits(
+        self,
+        repository: Repository,
+        *,
+        query: str,
+        limit: int = 100,
+        skip: int = 0,
+        timeout: float = 120.0,
+    ) -> HistoryPage:
+        self.search_requests.append((query, limit, skip))
+        if self._search_started is not None:
+            self._search_started.set()
+        if self._search_gate is not None:
+            assert self._search_gate.wait(5.0)
+        if self.search_error is not None:
+            raise self.search_error
+        return HistoryPage(
+            commits=self.search_results[skip : skip + limit],
+            has_more=len(self.search_results) > skip + limit,
+        )
+
 
 
 class FakeBranchService:
@@ -2666,3 +2698,185 @@ def test_remote_tag_operations_use_shared_remote_key(
     operations = [getattr(context, "operation", None) for context in contexts]
     assert operations == ["push-tag"]
     controller.wait_for_done()
+
+
+# --- поиск коммитов (FR-HIST-09) ---
+
+
+def open_search_workspace(
+    qt_app, tmp_path: Path, history: FakeHistoryService, *, commits=()
+) -> RepositoryController:
+    head = commits[0].hash if commits else None
+    controller, _, _, _ = build_controller(
+        repository=make_repository(tmp_path, head_commit=head),
+        commits=commits,
+        history=history,
+    )
+    controller.open_repository(str(tmp_path))
+    wait_until(qt_app, lambda: controller.workspace is not None)
+    return controller
+
+
+def test_search_runs_in_background_and_reports_normalized_results(
+    qt_app, tmp_path: Path
+) -> None:
+    loaded = make_commit("loaded")
+    found = make_commit("found", subject="payment bug")
+    history = FakeHistoryService((loaded,), search_commits=(found,))
+    controller = open_search_workspace(
+        qt_app, tmp_path, history, commits=(loaded,)
+    )
+    results: list[CommitSearchResults] = []
+    controller.search_loaded.connect(results.append)
+
+    assert controller.search_commits("  payment  ")
+
+    wait_until(qt_app, lambda: bool(results))
+    (result,) = results
+    assert result.query == "payment", "внешние пробелы не попадают в фрагмент"
+    assert result.commits == (found,)
+    assert result.has_more is False
+    assert result.skip == 0
+    assert result.append is False
+    assert history.search_requests == [("  payment  ", 100, 0)]
+    controller.wait_for_done()
+
+
+def test_search_page_size_ignores_history_limit(qt_app, tmp_path: Path) -> None:
+    loaded = make_commit("loaded")
+    history = FakeHistoryService((loaded,), search_commits=(loaded,))
+    controller, _, _, _ = build_controller(
+        repository=make_repository(tmp_path, head_commit=loaded.hash),
+        commits=(loaded,),
+        history=history,
+        history_limit=7,
+    )
+    controller.open_repository(str(tmp_path))
+    wait_until(qt_app, lambda: controller.workspace is not None)
+    results: list[CommitSearchResults] = []
+    controller.search_loaded.connect(results.append)
+
+    controller.search_commits("payment")
+
+    wait_until(qt_app, lambda: bool(results))
+    assert history.search_requests == [("payment", 100, 0)]
+    controller.wait_for_done()
+
+
+def test_next_search_page_passes_skip_and_append(qt_app, tmp_path: Path) -> None:
+    loaded = make_commit("loaded")
+    found = make_commit("found")
+    history = FakeHistoryService((loaded,), search_commits=(found,))
+    controller = open_search_workspace(
+        qt_app, tmp_path, history, commits=(loaded,)
+    )
+    results: list[CommitSearchResults] = []
+    controller.search_loaded.connect(results.append)
+
+    assert controller.search_commits("payment", skip=100, append=True)
+
+    wait_until(qt_app, lambda: bool(results))
+    assert history.search_requests == [("payment", 100, 100)]
+    assert results[0].skip == 100
+    assert results[0].append is True
+    controller.wait_for_done()
+
+
+def test_newer_search_discards_older_result(qt_app, tmp_path: Path) -> None:
+    loaded = make_commit("loaded")
+    found = make_commit("found")
+    gate = threading.Event()
+    started = threading.Event()
+    history = FakeHistoryService(
+        (loaded,),
+        search_commits=(found,),
+        search_gate=gate,
+        search_started=started,
+    )
+    controller = open_search_workspace(
+        qt_app, tmp_path, history, commits=(loaded,)
+    )
+    results: list[CommitSearchResults] = []
+    controller.search_loaded.connect(results.append)
+
+    try:
+        assert controller.search_commits("first")
+        wait_until(qt_app, started.is_set)
+        started.clear()
+        assert controller.search_commits("second")
+        wait_until(qt_app, started.is_set)
+    finally:
+        gate.set()
+
+    wait_until(qt_app, lambda: bool(results))
+    controller.wait_for_done()
+    qt_app.processEvents()
+
+    assert [result.query for result in results] == ["second"]
+    assert history.search_requests[0][0] == "first"
+    assert history.search_requests[1][0] == "second"
+
+
+def test_repository_close_discards_search_result(
+    qt_app, tmp_path: Path
+) -> None:
+    loaded = make_commit("loaded")
+    gate = threading.Event()
+    started = threading.Event()
+    history = FakeHistoryService(
+        (loaded,),
+        search_commits=(make_commit("found"),),
+        search_gate=gate,
+        search_started=started,
+    )
+    controller = open_search_workspace(
+        qt_app, tmp_path, history, commits=(loaded,)
+    )
+    results: list[CommitSearchResults] = []
+    controller.search_loaded.connect(results.append)
+
+    try:
+        assert controller.search_commits("payment")
+        wait_until(qt_app, started.is_set)
+        controller.close_repository()
+    finally:
+        gate.set()
+
+    controller.wait_for_done()
+    qt_app.processEvents()
+
+    assert results == []
+    assert controller.repository is None
+
+
+def test_search_failure_is_reported(qt_app, tmp_path: Path) -> None:
+    loaded = make_commit("loaded")
+    error = GitCommandError(
+        128, command=("git", "log"), stdout="", stderr="fatal: bad object"
+    )
+    history = FakeHistoryService((loaded,), search_error=error)
+    controller = open_search_workspace(
+        qt_app, tmp_path, history, commits=(loaded,)
+    )
+    failures: list[TaskFailure] = []
+    controller.search_failed.connect(failures.append)
+
+    assert controller.search_commits("payment")
+
+    wait_until(qt_app, lambda: bool(failures))
+    assert failures[0].exception is error
+    controller.wait_for_done()
+
+
+def test_search_requires_an_open_repository(qt_app, tmp_path: Path) -> None:
+    controller, _, _, _ = build_controller(
+        repository=make_repository(tmp_path, head_commit=None)
+    )
+    results: list[CommitSearchResults] = []
+    controller.search_loaded.connect(results.append)
+
+    assert controller.search_commits("payment") is False
+
+    controller.wait_for_done()
+    assert results == []
+

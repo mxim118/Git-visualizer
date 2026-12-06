@@ -327,6 +327,28 @@ class InvalidTagMessageError(ValueError):
         self.tag_name = tag_name
 
 
+# Причины отклонения запроса поиска коммитов до запуска Git (FR-HIST-09).
+SEARCH_QUERY_EMPTY = "empty"
+SEARCH_QUERY_MULTILINE = "multiline"
+SEARCH_QUERY_TOO_LONG = "too_long"
+
+
+class InvalidSearchQueryError(ValueError):
+    """Запрос поиска коммитов отклонён до запуска Git (FR-HIST-09, ТЗ 39.1 п. 5–6).
+
+    Проверка выполняется в Application: пустой или пробельный запрос, ввод с CR/LF
+    и длина больше ``MAX_SEARCH_QUERY_LENGTH`` не доходят до Git, поэтому процесс
+    не запускается и состояние репозитория не меняется. ``reason`` — один из
+    ``SEARCH_QUERY_*``; ``max_length`` заполнен для ``SEARCH_QUERY_TOO_LONG``.
+    """
+
+    def __init__(self, reason: str, *, max_length: int | None = None) -> None:
+        super().__init__(f"Search query is not acceptable: {reason}")
+        self.reason = reason
+        self.max_length = max_length
+
+
+
 # Причины недоступности создания Stash (FR-STASH-01).
 STASH_UNSUPPORTED_UNBORN = "unborn"
 STASH_UNSUPPORTED_UNMERGED = "unmerged"

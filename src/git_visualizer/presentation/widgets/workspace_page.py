@@ -106,6 +106,7 @@ class WorkspacePage(QWidget):
     tag_push_requested = Signal(str)  # имя тега
     tag_delete_remote_requested = Signal(str)  # имя тега на remote
     tag_show_on_graph_requested = Signal(str)  # полный refs/tags/<name>
+    search_commits_requested = Signal()  # открыть окно поиска коммитов
     older_history_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -281,6 +282,9 @@ class WorkspacePage(QWidget):
         self.branches_panel.show_tag_on_graph_requested.connect(
             self.tag_show_on_graph_requested
         )
+        self.details_panel.search_commits_requested.connect(
+            self.search_commits_requested
+        )
         self.history_notice.load_more_requested.connect(
             self.older_history_requested.emit
         )
@@ -339,6 +343,7 @@ class WorkspacePage(QWidget):
             self.graph_view.select_commit(self._selected_commit_hash)
         self.branches_panel.set_branches(data.branches, data.remotes, data.tags)
         self.branches_panel.set_selected_commit(selected_commit)
+        self.details_panel.set_search_enabled(True)
 
         if selected_commit is None:
             if data.commits:
@@ -372,6 +377,7 @@ class WorkspacePage(QWidget):
         self.history_notice.hide()
         self.branches_panel.clear()
         self.details_panel.clear()
+        self.details_panel.set_search_enabled(False)
         self.changes_panel.clear()
 
     @property

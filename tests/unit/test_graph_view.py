@@ -24,6 +24,7 @@ from git_visualizer.presentation.widgets.graph_view import (
     MIN_ZOOM,
     OVERVIEW_EXIT_ZOOM,
     OVERVIEW_MAX_ZOOM,
+    REVEAL_MIN_ZOOM,
     ZOOM_STEP,
     GraphView,
     GraphViewState,
@@ -335,6 +336,45 @@ def test_reveal_tag_makes_hidden_labels_readable_without_fit(qt_app) -> None:
     view.close()
 
 
+def test_center_on_commit_raises_tiny_zoom_only_on_request(qt_app) -> None:
+    view = show_view(make_layout(), ref_labels=make_ref_labels())
+    while view.zoom_factor > 0.02:
+        view._zoom_by(0.5)
+    qt_app.processEvents()
+    zoom_before = view.zoom_factor
+    assert zoom_before < REVEAL_MIN_ZOOM
+
+    # Обычный вызов масштаб не меняет: он сохраняет вид пользователя.
+    assert view.center_on_commit(ROOT)
+    assert abs(view.zoom_factor - zoom_before) < 1e-9
+
+    # Переход «Показать на графе» доводит масштаб до читаемого и центрирует узел.
+    assert view.center_on_commit(ROOT, ensure_visible=True)
+    assert view.zoom_factor >= REVEAL_MIN_ZOOM
+    assert view._detail_visible
+    center = view.viewport().rect().center()
+    node_position = view.mapFromScene(QPointF(0.0, 80.0))
+    assert abs(node_position.x() - center.x()) <= 1
+    assert abs(node_position.y() - center.y()) <= 1
+    view.close()
+
+
+def test_reveal_tag_raises_tiny_zoom_without_ref_labels(qt_app) -> None:
+    # У коммита может не быть подписей ref: масштаб всё равно должен стать читаемым.
+    view = show_view(make_layout(), ref_labels={})
+    while view.zoom_factor > 0.02:
+        view._zoom_by(0.5)
+    qt_app.processEvents()
+    assert view.zoom_factor < REVEAL_MIN_ZOOM
+
+    assert view.reveal_tag(ROOT, "refs/tags/v1")
+
+    assert view.zoom_factor >= REVEAL_MIN_ZOOM
+    assert view._detail_visible
+    view.close()
+
+
+
 
 def test_zoom_is_clamped(qt_app) -> None:
     view = make_view(qt_app)
@@ -580,6 +620,17 @@ def test_refs_fallback_marks_current_branch_and_skips_remote_head(qt_app) -> Non
     view.close()
 
 
+def _empty_point(view: GraphView) -> QPoint:
+    """Точка окна, где нет ни узла, ни метки ref."""
+    rect = view.viewport().rect()
+    for y in range(rect.top() + 4, rect.bottom(), 16):
+        for x in range(rect.left() + 4, rect.right(), 16):
+            point = QPoint(x, y)
+            if view._node_at(point) is None and view._tag_label_at(point) is None:
+                return point
+    raise AssertionError("в окне графа нет пустой точки")
+
+
 def test_dragging_empty_space_pans_view(qt_app) -> None:
     view = make_view(qt_app)
     view.scale(4.0, 4.0)
@@ -599,6 +650,38 @@ def test_dragging_empty_space_pans_view(qt_app) -> None:
         view.horizontalScrollBar().value() != horizontal_before
         or view.verticalScrollBar().value() != vertical_before
     )
+    view.close()
+
+
+def test_dragging_empty_space_keeps_selected_commit(qt_app) -> None:
+    view = make_view(qt_app)
+    view.select_commit(MERGE, emit_signal=True)
+    start = _empty_point(view)
+    end = start + QPoint(50, 30)
+    horizontal_before = view.horizontalScrollBar().value()
+    vertical_before = view.verticalScrollBar().value()
+
+    QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, pos=start)
+    QTest.mouseMove(view.viewport(), end)
+    QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, pos=end)
+
+    assert (
+        view.horizontalScrollBar().value() != horizontal_before
+        or view.verticalScrollBar().value() != vertical_before
+    )
+    assert view.selected_commit_hash == MERGE, "панорамирование не снимает выбор"
+    view.close()
+
+
+def test_click_on_empty_space_still_clears_selection(qt_app) -> None:
+    view = make_view(qt_app)
+    view.select_commit(MERGE, emit_signal=True)
+
+    QTest.mouseClick(
+        view.viewport(), Qt.MouseButton.LeftButton, pos=_empty_point(view)
+    )
+
+    assert view.selected_commit_hash is None
     view.close()
 
 

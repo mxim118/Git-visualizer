@@ -17,6 +17,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
+    QPushButton,
     QTextBrowser,
     QTreeWidget,
     QTreeWidgetItem,
@@ -45,6 +46,7 @@ class CommitDetailsPanel(QWidget):
     """Сведения о коммите и изменённые файлы; выбор файла сообщается сигналом."""
 
     file_selected = Signal(object)  # FileChange
+    search_commits_requested = Signal()  # открыть окно поиска коммитов
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -58,6 +60,17 @@ class CommitDetailsPanel(QWidget):
         title = QLabel("Детали коммита")
         title.setObjectName("commit_details_title")
         title.setStyleSheet("font-weight: 600;")
+
+        # Поиск коммитов — в правой панели, в её верхней части. Панель только
+        # сообщает запрос: окно поиска и Git-чтение выполняет MainWindow.
+        self.search_button = QPushButton("Поиск коммитов", self)
+        self.search_button.setObjectName("commit_details_search_button")
+        self.search_button.setToolTip(
+            "Найти коммиты по тексту сообщения (subject и body) во всей "
+            "доступной истории: ветки, remote-tracking ветки, теги и HEAD."
+        )
+        self.search_button.clicked.connect(self._request_search)
+        self.search_button.setEnabled(False)
 
         self.metadata_view = QTextBrowser(self)
         self.metadata_view.setObjectName("commit_metadata")
@@ -88,6 +101,7 @@ class CommitDetailsPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
+        layout.addWidget(self.search_button)
         layout.addWidget(title)
         layout.addWidget(self.metadata_view, 1)
         layout.addWidget(files_title)
@@ -170,6 +184,20 @@ class CommitDetailsPanel(QWidget):
         self._replace_files_placeholder(_FILES_NOT_LOADED_TEXT)
         self.files_status_label.setText(_FILES_NOT_LOADED_TEXT)
 
+    def set_search_enabled(self, enabled: bool) -> None:
+        """Разрешает поиск, когда открыт репозиторий с загруженной историей.
+
+        Поиск ничего не меняет в Git, поэтому занятость операцией его не
+        блокирует: кнопка доступна всегда, пока открыт репозиторий.
+        """
+        self.search_button.setEnabled(enabled)
+        self.search_button.setToolTip(
+            "Найти коммиты по тексту сообщения (subject и body) во всей "
+            "доступной истории: ветки, remote-tracking ветки, теги и HEAD."
+            if enabled
+            else "Репозиторий ещё не загружен."
+        )
+
     @property
     def current_commit(self) -> Commit | None:
         return self._current_commit
@@ -187,6 +215,12 @@ class CommitDetailsPanel(QWidget):
         return self._placeholder_text
 
     # --- внутренняя реализация ---
+
+    def _request_search(self, _checked: bool = False) -> None:
+        """Сообщает запрос поиска; окно и Git-чтение выполняет MainWindow."""
+        if not self.search_button.isEnabled():
+            return
+        self.search_commits_requested.emit()
 
     def _replace_files_placeholder(self, text: str | None) -> None:
         self.files_tree.blockSignals(True)

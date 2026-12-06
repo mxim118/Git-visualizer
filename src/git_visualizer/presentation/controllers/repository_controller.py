@@ -29,6 +29,7 @@ from git_visualizer.application.services.git_environment_service import (
 from git_visualizer.application.services.graph_service import GraphService
 from git_visualizer.application.services.history_service import (
     DEFAULT_HISTORY_LIMIT,
+    HistoryPage,
     HistoryService,
 )
 from git_visualizer.application.services.identity_service import (
@@ -89,6 +90,22 @@ class WorkspaceData:
 
 
 @dataclass(frozen=True, kw_only=True)
+class CommitSearchResults:
+    """Страница результатов поиска коммитов (FR-HIST-09).
+
+    ``query`` — нормализованный запрос (без внешних пробелов): по нему окно
+    поиска показывает фрагмент совпадения. ``append`` — страница дописана к уже
+    показанным результатам, а не заменяет их. ``has_more`` — есть ещё страницы.
+    """
+
+    query: str
+    commits: tuple[Commit, ...]
+    has_more: bool
+    skip: int
+    append: bool
+
+
+@dataclass(frozen=True, kw_only=True)
 class StashOperationContext:
     """Параметры запущенной операции Stash для сообщений и подтверждений.
 
@@ -128,6 +145,10 @@ class RepositoryController(QObject):
     older_history_loading = Signal()
     older_history_loaded = Signal(object)  # WorkspaceData
     older_history_failed = Signal(object)  # TaskFailure
+
+    search_started = Signal()
+    search_loaded = Signal(object)  # CommitSearchResults
+    search_failed = Signal(object)  # TaskFailure
 
     commit_files_loading = Signal(str)  # commit hash
     commit_files_loaded = Signal(str, object)  # commit hash, tuple[FileChange, ...]
@@ -228,6 +249,9 @@ class RepositoryController(QObject):
         self._runner = task_runner or TaskRunner(self)
 
         self._session = 0
+        # Идентификатор поиска: новый запрос отменяет прежний, а его результат
+        # (даже пришедший позже) не перезаписывает актуальную выдачу.
+        self._search_id = 0
         self._repository: Repository | None = None
         self._workspace: WorkspaceData | None = None
         self._changes: tuple[ChangedFile, ...] = ()
@@ -372,6 +396,54 @@ class RepositoryController(QObject):
         self.older_history_loading.emit()
         task.succeeded.connect(partial(self._handle_older_history_loaded, session))
         task.failed.connect(partial(self._handle_older_history_failed, session))
+        return True
+
+    def search_commits(
+        self, query: str, *, skip: int = 0, append: bool = False
+    ) -> bool:
+        """Запускает поиск коммитов по сообщениям в фоновой задаче (FR-HIST-09).
+
+        Новый запрос увеличивает ``_search_id``: результат прежнего поиска
+        отбрасывается, даже если придёт позже. Каждая страница идёт отдельной
+        задачей с уникальным ключом, поэтому новый поиск не блокируется
+        незавершённой страницей прежнего, а повтор той же страницы блокируется.
+
+        ``skip`` — число уже показанных результатов; ``append=True`` дописывает
+        следующую страницу к ним. Размер страницы задаёт Application
+        (``SEARCH_RESULT_LIMIT``), настройка ``history/limit`` не применяется.
+
+        :return: ``True``, если задача поставлена; ``False`` — репозиторий не
+            открыт или запрос этой страницы уже выполняется.
+        """
+        repository = self._repository
+        if repository is None:
+            return False
+        if not append:
+            self._search_id += 1
+        search_id = self._search_id
+        session = self._session
+        # Запрос как есть: проверку и нормализацию выполняет Application до Git.
+        task = self._runner.submit(
+            partial(self._search_commits, repository, query, skip),
+            name="search-commits",
+            key=f"search-commits:{session}:{search_id}:{skip}",
+        )
+        if task is None:
+            return False
+        self.search_started.emit()
+        task.succeeded.connect(
+            partial(
+                self._handle_search_loaded,
+                session,
+                search_id,
+                query,
+                skip,
+                append,
+            )
+        )
+        task.failed.connect(
+            partial(self._handle_search_failed, session, search_id)
+        )
         return True
 
     def close_repository(self) -> None:
@@ -1644,6 +1716,43 @@ class RepositoryController(QObject):
             has_more_history=page.has_more,
             tracking_statuses=workspace.tracking_statuses,
         )
+
+    def _search_commits(
+        self, repository: Repository, query: str, skip: int
+    ) -> HistoryPage:
+        """Worker-функция поиска: без обращения к Qt-виджетам (FR-HIST-09)."""
+        return self._history_service.search_commits(
+            repository, query=query, skip=skip
+        )
+
+    def _handle_search_loaded(
+        self,
+        session: int,
+        search_id: int,
+        query: str,
+        skip: int,
+        append: bool,
+        page: HistoryPage,
+    ) -> None:
+        # Новый поиск или другой репозиторий: результат устарел и не применяется.
+        if session != self._session or search_id != self._search_id:
+            return
+        self.search_loaded.emit(
+            CommitSearchResults(
+                query=query.strip(),
+                commits=page.commits,
+                has_more=page.has_more,
+                skip=skip,
+                append=append,
+            )
+        )
+
+    def _handle_search_failed(
+        self, session: int, search_id: int, failure: TaskFailure
+    ) -> None:
+        if session != self._session or search_id != self._search_id:
+            return
+        self.search_failed.emit(failure)
 
     def _handle_repository_opened(
         self, session: int, repository: Repository

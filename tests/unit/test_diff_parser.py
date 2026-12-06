@@ -139,9 +139,10 @@ def test_commit_diff_arguments_for_regular_commit() -> None:
         paths=["old name.txt", "new name.txt"],
     )
 
-    assert arguments[:8] == [
+    assert arguments[:9] == [
         "-c",
         "core.quotePath=false",
+        "--literal-pathspecs",
         "diff",
         "--no-ext-diff",
         "--no-color",
@@ -157,7 +158,12 @@ def test_commit_diff_arguments_for_root_commit_use_diff_tree() -> None:
         commit_hash=H1, parent_hash=None, paths=["file.txt"]
     )
 
-    assert arguments[:3] == ["-c", "core.quotePath=false", "diff-tree"]
+    assert arguments[:4] == [
+        "-c",
+        "core.quotePath=false",
+        "--literal-pathspecs",
+        "diff-tree",
+    ]
     assert "--root" in arguments
     assert arguments[-3:] == [H1, "--", "file.txt"]
 

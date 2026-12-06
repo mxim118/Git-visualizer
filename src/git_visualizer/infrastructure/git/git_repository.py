@@ -31,6 +31,7 @@ from git_visualizer.domain.models import (
     GitIdentity,
     GitIdentityValue,
     Remote,
+    SearchQuery,
     StashEntry,
     Tag,
 )
@@ -65,7 +66,12 @@ from git_visualizer.infrastructure.git.git_runner import GitResult, GitRunner
 
 
 def build_history_arguments(
-    *, include_head: bool, limit: int, skip: int = 0, separator: str
+    *,
+    include_head: bool,
+    limit: int,
+    skip: int = 0,
+    separator: str,
+    search: SearchQuery | None = None,
 ) -> list[str]:
     """Аргументы ``git log`` для получения истории (ТЗ 5.2, FR-HIST-01, FR-HIST-07, FR-HIST-08).
 
@@ -80,6 +86,10 @@ def build_history_arguments(
     * ``--skip``/``--max-count`` применяются к уже отсортированному списку, поэтому
       ``--skip=N`` продолжает историю ровно с того места, где закончилась страница из
       ``N`` коммитов: страницы не пересекаются и не теряют коммитов (FR-HIST-07).
+    * ``--grep``, ``--fixed-strings``/``--perl-regexp`` и ``--regexp-ignore-case``
+      добавляются только при ``search``: поиск по сообщению коммита идёт по той же
+      области refs и тому же порядку, что и история (FR-HIST-09). Шаблон уже
+      подготовлен Application — пользовательский ввод не становится выражением.
     * ``--decorate-refs`` — явный список декорируемых refs (``HEAD``, ветки,
       remote-tracking ветки, теги): настройка пользователя ``log.excludeDecoration``
       иначе молча скрывала бы ветки и теги в ``%D``; ``refs/stash`` отсекается тут
@@ -89,7 +99,8 @@ def build_history_arguments(
       ``i18n.logOutputEncoding``; ``--no-show-signature`` и ``--no-color`` — вывод Git не
       засоряется настройками пользователя; ``-z`` — записи разделены NUL.
     * Завершающий ``--``: без него файл с именем ``HEAD`` в рабочей директории делает
-      ``git log HEAD`` неоднозначным и приводит к ошибке.
+      ``git log HEAD`` неоднозначным и приводит к ошибке. Все опции, включая опции
+      поиска, добавляются до него: после ``--`` они стали бы pathspec.
     """
     if limit < 1:
         raise ValueError(f"History limit must be positive, got {limit}")
@@ -99,6 +110,11 @@ def build_history_arguments(
     if include_head:
         arguments.append("HEAD")
     arguments += ["--topo-order"]
+    if search is not None:
+        # Один argv-элемент: пользовательский текст не собирается в shell-строку.
+        arguments.append(f"--grep={search.pattern}")
+        arguments.append("--perl-regexp" if search.is_regexp else "--fixed-strings")
+        arguments.append("--regexp-ignore-case")
     if skip:
         # Нулевой --skip не передаём: аргумент ничего не меняет и только шумит в логах.
         arguments.append(f"--skip={skip}")
@@ -166,7 +182,9 @@ def build_commit_diff_arguments(
         raise ValueError("At least one path is required for a file diff")
     # core.quotePath=false: иначе Git печатает не-ASCII пути в заголовках diff
     # octal-escape-последовательностями, и интерфейс не покажет реальный путь.
-    unicode_paths = ["-c", "core.quotePath=false"]
+    # --literal-pathspecs: путь из FileChange — это имя файла, а не glob/pathspec
+    # magic; иначе «[ab].txt» совпал бы с a.txt и b.txt (ТЗ 37.3, 39.4).
+    unicode_paths = ["-c", "core.quotePath=false", "--literal-pathspecs"]
     if parent_hash is None:
         return [
             *unicode_paths,
@@ -1136,6 +1154,48 @@ class GitRepository:
             separator=separator,
         )
         result = self._run(arguments)
+        return parse_history(result.stdout, separator=separator, command=result.command)
+
+    def search_commits(
+        self, *, query: SearchQuery, limit: int, skip: int, timeout: float
+    ) -> tuple[Commit, ...]:
+        """Коммиты, сообщение которых содержит запрос (FR-HIST-09).
+
+        Используется тот же ``build_history_arguments`` и тот же ``parse_history``,
+        что и у основной истории: набор refs (``--branches --remotes --tags`` и
+        ``HEAD`` только при ``has_head()``), ``--topo-order``, декорации, NUL и
+        случайный разделитель полей не меняются. Опции поиска
+        (``--grep``/``--fixed-strings`` или ``--perl-regexp``/``--regexp-ignore-case``)
+        добавляются до завершающего ``--``. ``--all`` не используется, поэтому
+        ``refs/stash`` и служебные коммиты в выдачу не попадают. Повреждённая запись
+        — ``GitOutputParseError``, а не молчаливый пропуск.
+
+        Не более ``limit`` коммитов после пропуска первых ``skip``: страницы поиска
+        продолжают друг друга в том же топологическом порядке, что и история.
+        Пустой кортеж — совпадений нет (в том числе в репозитории без коммитов).
+
+        Запускает два процесса Git: проверку ``HEAD`` и ``git log``.
+
+        :param query: проверенный Application запрос с готовым шаблоном ``--grep``.
+        :param timeout: таймаут запроса; передаётся в ``GitRunner`` явно.
+        :raises ValueError: ``limit`` меньше 1 или ``skip`` отрицателен.
+        :raises GitCommandError: команда Git завершилась с ошибкой.
+        :raises GitTimeoutError: поиск не уложился в ``timeout``.
+        :raises GitOutputParseError: вывод Git не соответствует ожидаемому формату.
+        """
+        if limit < 1:
+            raise ValueError(f"Search limit must be positive, got {limit}")
+        if skip < 0:
+            raise ValueError(f"Search skip must not be negative, got {skip}")
+        separator = new_history_separator()
+        arguments = build_history_arguments(
+            include_head=self.has_head(),
+            limit=limit,
+            skip=skip,
+            separator=separator,
+            search=query,
+        )
+        result = self._run(arguments, timeout=timeout)
         return parse_history(result.stdout, separator=separator, command=result.command)
 
     def get_branches(self) -> tuple[Branch, ...]:

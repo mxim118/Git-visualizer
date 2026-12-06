@@ -17,6 +17,7 @@ MainWindow не содержит бизнес-логики: открытие р�
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QEventLoop, Qt, QTimer, Signal
@@ -35,6 +36,7 @@ from git_visualizer.application.errors import (
     IdentityRefreshError,
     IdentityWriteError,
     InitConfirmationRequiredError,
+    InvalidSearchQueryError,
     NotAGitRepositoryError,
     RemoteBranchCleanupError,
     StashApplyConflictError,
@@ -69,6 +71,7 @@ from git_visualizer.presentation.controllers.partial_stage import (
     PartialStageController,
 )
 from git_visualizer.presentation.controllers.repository_controller import (
+    CommitSearchResults,
     RepositoryController,
     StashOperationContext,
     WorkspaceData,
@@ -105,6 +108,14 @@ from git_visualizer.presentation.remote_texts import (
     remote_result_text,
     remote_user_message,
 )
+from git_visualizer.presentation.search_texts import (
+    search_query_error_text,
+    search_reveal_exhausted_text,
+    search_reveal_failed_text,
+    search_reveal_progress_text,
+    search_reveal_stale_text,
+    search_reveal_success_text,
+)
 from git_visualizer.presentation.settings import AppSettings
 from git_visualizer.presentation.stash_texts import (
     stash_drop_confirmation,
@@ -125,6 +136,7 @@ from git_visualizer.presentation.widgets.graph_view import GraphViewState
 from git_visualizer.presentation.widgets.hunk_selection_panel import (
     HunkSelectionPanel,
 )
+from git_visualizer.presentation.widgets.search_overlay import SearchOverlay
 from git_visualizer.presentation.widgets.start_screen import StartScreen
 from git_visualizer.presentation.widgets.workspace_page import WorkspacePage
 from git_visualizer.presentation.workers.task_runner import TaskFailure
@@ -225,6 +237,7 @@ _CLOSE_TASK_LABELS: dict[str, str] = {
     "identity-load": "чтение Git Identity",
     "identity-update-local": "сохранение Local Git Identity",
     "identity-update-global": "сохранение Global Git Identity",
+    "search-commits": "поиск по сообщениям коммитов",
 }
 _UNKNOWN_TASK_LABEL = "операция Git"
 # Период проверки завершения задач при закрытии окна: событийный цикл остаётся
@@ -247,6 +260,25 @@ def describe_active_tasks(names: Sequence[str]) -> str:
         if label not in labels:
             labels.append(label)
     return ", ".join(labels)
+
+
+@dataclass(frozen=True, kw_only=True)
+class _PendingReveal:
+    """Целевой коммит отложенного перехода на графе.
+
+    Один механизм для тега и результата поиска (FR-GRAPH-13): целевой hash
+    запоминается, пока коммит не загружен, и применяется после ``graph_ready``.
+    ``tag_ref`` заполнен только для перехода к тегу: тогда после выбора коммита
+    выделяется метка тега. Для результата поиска метка не нужна.
+    """
+
+    commit_hash: str
+    tag_ref: str | None = None
+
+    @property
+    def is_tag(self) -> bool:
+        return self.tag_ref is not None
+
 
 
 class MainWindow(QMainWindow):
@@ -303,6 +335,10 @@ class MainWindow(QMainWindow):
         self.partial_stage = PartialStageController(self.hunk_panel, self)
         self.commit_overlay = CommitOverlay(self)
         self.commit_overlay.hide()
+        # Немодальное окно поиска коммитов поверх рабочего пространства
+        # (ТЗ 39.1, 40.2): кнопка в левой панели, TopBar не меняется.
+        self.search_overlay = SearchOverlay(self)
+        self.search_overlay.hide()
         # Какая секция открыла панель: "commit" или "worktree".
         self._diff_overlay_kind: str | None = None
         # Какой worktree diff открыт: (путь, секция). Нужен, чтобы результат
@@ -337,9 +373,14 @@ class MainWindow(QMainWindow):
         # Целевой коммит создаваемого тега: нужен для текста ошибки, пока задача
         # выполняется в фоне.
         self._tag_commit_hash: str | None = None
-        # Тег, который нужно показать на графе: (полный ref, hash коммита).
-        # Пока коммит не загружен, продолжение выполняется после страницы истории.
-        self._pending_tag_reveal: tuple[str, str] | None = None
+        # Тег или коммит из поиска, который нужно показать на графе: hash цели и,
+        # для тега, его полный ref. Пока коммит не загружен, продолжение
+        # выполняется после страницы истории (FR-GRAPH-13).
+        self._pending_reveal: _PendingReveal | None = None
+        # Последний запрос поиска и признак наличия следующих страниц: запрос
+        # сохраняется до смены репозитория (ТЗ 38.1 п. 8–9).
+        self._search_query: str | None = None
+        self._search_has_more = False
         # Идёт обновление данных рабочей области: graph_ready может испускаться
         # синхронно внутри set_workspace_data, до восстановления положения графа.
         # Отложенное раскрытие тега в этот момент не применяется.
@@ -523,7 +564,7 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event) -> None:  # noqa: N802 (Qt API)
         super().resizeEvent(event)
-        for name in ("diff_overlay", "commit_overlay"):
+        for name in ("diff_overlay", "commit_overlay", "search_overlay"):
             overlay = getattr(self, name, None)
             if overlay is not None and overlay.isVisible():
                 overlay.setGeometry(self.rect())
@@ -636,12 +677,22 @@ class MainWindow(QMainWindow):
         self.workspace_page.tag_show_on_graph_requested.connect(
             self._on_tag_show_on_graph_requested
         )
+        self.workspace_page.search_commits_requested.connect(
+            self._open_search_overlay
+        )
         self.workspace_page.graph_view.graph_ready.connect(self._on_graph_ready)
         self.workspace_page.older_history_requested.connect(
             self._on_load_older_history
         )
         self.commit_overlay.submitted.connect(self._on_commit_submitted)
         self.diff_overlay.close_requested.connect(self._close_file_diff)
+        self.search_overlay.search_requested.connect(self._on_search_requested)
+        self.search_overlay.load_more_requested.connect(
+            self._on_search_load_more_requested
+        )
+        self.search_overlay.show_on_graph_requested.connect(
+            self._on_search_show_on_graph_requested
+        )
         self.partial_stage.hunk_action_requested.connect(
             self._on_hunk_action_requested
         )
@@ -670,6 +721,9 @@ class MainWindow(QMainWindow):
         self._controller.older_history_failed.connect(
             self._on_older_history_failed
         )
+        self._controller.search_started.connect(self._on_search_started)
+        self._controller.search_loaded.connect(self._on_search_loaded)
+        self._controller.search_failed.connect(self._on_search_failed)
         self._controller.repository_closed.connect(self._on_repository_closed)
         self._controller.commit_files_loading.connect(self._on_commit_files_loading)
         self._controller.commit_files_loaded.connect(self._on_commit_files_loaded)
@@ -1198,7 +1252,8 @@ class MainWindow(QMainWindow):
         self._pending_stash_partial = None
         self._reset_branch_operation()
         self._pending_workspace_status = None
-        self._pending_tag_reveal = None
+        self._pending_reveal = None
+        self._reset_search()
         self._workspace_update_in_progress = False
         self._reset_remote_operation()
         # Запоминаем вид до очистки: пользователь мог закрыть/сменить репозиторий,
@@ -1309,7 +1364,8 @@ class MainWindow(QMainWindow):
         self._pending_stash_partial = None
         self._reset_branch_operation()
         self._pending_workspace_status = None
-        self._pending_tag_reveal = None
+        self._pending_reveal = None
+        self._reset_search()
         self._workspace_update_in_progress = False
         self._reset_remote_operation()
         # Закрытие репозитория не должно стирать положение графа: при следующем
@@ -1376,11 +1432,13 @@ class MainWindow(QMainWindow):
                 "затем обновите историю."
             )
         self._apply_pending_remote_result()
-        self._continue_pending_tag_reveal()
+        # Переход продолжается на следующей итерации цикла: текущая задача
+        # загрузки ещё держит ключ TaskRunner до сигнала finished.
+        QTimer.singleShot(0, self._continue_pending_reveal)
 
     def _on_load_failed(self, failure: TaskFailure) -> None:
         self._pending_workspace_status = None
-        self._pending_tag_reveal = None
+        self._pending_reveal = None
         self._reset_branch_operation()
         if self._pending_remote_configuration_refresh:
             self._pending_remote_configuration_refresh = False
@@ -1406,6 +1464,13 @@ class MainWindow(QMainWindow):
 
     def _on_older_history_loading(self) -> None:
         self.workspace_page.set_history_loading(True)
+        pending = self._pending_reveal
+        if pending is not None and not pending.is_tag:
+            # Прогресс перехода к коммиту из поиска (FR-GRAPH-13 п. 9).
+            message = search_reveal_progress_text(self._loaded_commit_count())
+            self.statusBar().showMessage(message)
+            self.search_overlay.show_status(message)
+            return
         self.statusBar().showMessage("Загрузка более старой истории…")
 
     def _on_older_history_loaded(self, data: WorkspaceData) -> None:
@@ -1424,15 +1489,21 @@ class MainWindow(QMainWindow):
         finally:
             self._workspace_update_in_progress = False
         added = len(data.commits) - loaded_before
+        pending = self._pending_reveal
         if added == 0:
             # Вся страница уже была в графе: история изменилась снаружи, и окно
             # skip сдвинулось. Догружать нечего — нужен refresh.
-            if self._pending_tag_reveal is not None:
-                self._pending_tag_reveal = None
-                message = (
-                    "Не удалось найти тег: история изменилась снаружи. "
-                    "Обновите историю."
-                )
+            if pending is not None:
+                self._pending_reveal = None
+                if pending.is_tag:
+                    message = (
+                        "Не удалось найти тег: история изменилась снаружи. "
+                        "Обновите историю."
+                    )
+                else:
+                    short = pending.commit_hash[:12]
+                    message = search_reveal_stale_text(short)
+                    self.search_overlay.set_error(message)
             else:
                 message = (
                     "Новых коммитов не загружено: история изменилась снаружи. "
@@ -1448,17 +1519,25 @@ class MainWindow(QMainWindow):
                 f"История загружена полностью: {len(data.commits)} коммитов."
             )
         self.statusBar().showMessage(message)
-        self._continue_pending_tag_reveal()
+        # Следующая страница запрашивается после завершения текущей задачи:
+        # её ключ освобождается сразу после этого обработчика.
+        QTimer.singleShot(0, self._continue_pending_reveal)
 
     def _on_older_history_failed(self, failure: TaskFailure) -> None:
         self.workspace_page.set_history_loading(False)
-        pending = self._pending_tag_reveal
-        self._pending_tag_reveal = None
+        pending = self._pending_reveal
+        self._pending_reveal = None
         if pending is not None:
-            message = (
-                f"Не удалось загрузить историю до коммита тега "
-                f"«{self._tag_display_name(pending[0])}». Тег не показан."
-            )
+            if pending.is_tag:
+                message = (
+                    f"Не удалось загрузить историю до коммита тега "
+                    f"«{self._tag_display_name(pending.tag_ref or '')}». "
+                    "Тег не показан."
+                )
+            else:
+                short = pending.commit_hash[:12]
+                message = search_reveal_failed_text(short)
+                self.search_overlay.set_error(message)
             self.statusBar().showMessage(message)
             self._show_error(
                 "Не удалось загрузить более старую историю",
@@ -2835,8 +2914,10 @@ class MainWindow(QMainWindow):
             )
             return
         self._show_graph_screen()
-        self._pending_tag_reveal = (tag.ref_name, tag.target_commit_hash)
-        self._continue_pending_tag_reveal()
+        self._pending_reveal = _PendingReveal(
+            commit_hash=tag.target_commit_hash, tag_ref=tag.ref_name
+        )
+        self._continue_pending_reveal()
 
     def _show_graph_screen(self) -> None:
         """Переключает на экран с графом, если открыт другой экран."""
@@ -2844,16 +2925,30 @@ class MainWindow(QMainWindow):
             self.stack.setCurrentWidget(self.workspace_page)
         self.workspace_page.graph_view.setFocus()
 
-    def _continue_pending_tag_reveal(self) -> None:
-        """Продолжает переход к тегу после загрузки данных или сцены графа."""
-        pending = self._pending_tag_reveal
+    def _continue_pending_reveal(self) -> None:
+        """Продолжает отложенный переход к коммиту после загрузки данных/сцены.
+
+        Механизм общий для тега и результата поиска (FR-GRAPH-13): целевой hash
+        уже запомнен в ``_pending_reveal``, а коммит либо есть в загруженной части
+        графа, либо страницы основной истории догружаются существующим
+        механизмом. Второго механизма перехода не создаётся.
+        """
+        pending = self._pending_reveal
         if pending is None or self._workspace_update_in_progress:
             return
-        full_ref, commit_hash = pending
         data = self.workspace_page.workspace_data
         if data is None:
-            self._pending_tag_reveal = None
+            self._pending_reveal = None
             return
+        if pending.is_tag:
+            self._continue_tag_reveal(pending)
+        else:
+            self._continue_search_reveal(pending)
+
+    def _continue_tag_reveal(self, pending: _PendingReveal) -> None:
+        """Продолжает переход к тегу (сообщения и выделение метки — как раньше)."""
+        full_ref = pending.tag_ref or ""
+        data = self.workspace_page.workspace_data
         tag = self._find_tag_ref(full_ref)
         if tag is None:
             self._report_unavailable_tag(
@@ -2871,6 +2966,9 @@ class MainWindow(QMainWindow):
             return
         # Целевой коммит мог измениться только вместе с самим тегом; берём
         # актуальное значение из загруженного списка.
+        self._pending_reveal = _PendingReveal(
+            commit_hash=tag.target_commit_hash, tag_ref=tag.ref_name
+        )
         commit_hash = tag.target_commit_hash
         graph = self.workspace_page.graph_view
         loaded = any(commit.hash == commit_hash for commit in data.commits)
@@ -2880,7 +2978,7 @@ class MainWindow(QMainWindow):
                 # сборки перезапишет его автоматическим вписыванием.
                 return
             if graph.reveal_tag(commit_hash, full_ref):
-                self._pending_tag_reveal = None
+                self._pending_reveal = None
                 graph.select_commit(commit_hash, emit_signal=True)
                 self.statusBar().showMessage(
                     f"Тег «{tag.name}» показан на графе."
@@ -2905,13 +3003,51 @@ class MainWindow(QMainWindow):
             if self.workspace_page.workspace_data is data:
                 return
 
+    def _continue_search_reveal(self, pending: _PendingReveal) -> None:
+        """Продолжает переход к результату поиска, не создавая узлов вручную."""
+        data = self.workspace_page.workspace_data
+        if data is None:
+            return
+        commit_hash = pending.commit_hash
+        short = commit_hash[:12]
+        graph = self.workspace_page.graph_view
+        if any(commit.hash == commit_hash for commit in data.commits):
+            if graph.is_building:
+                # Выбор и центрирование применим после graph_ready.
+                return
+            self._pending_reveal = None
+            graph.select_commit(commit_hash, emit_signal=True)
+            graph.center_on_commit(commit_hash, ensure_visible=True)
+            self.search_overlay.hide_overlay()
+            message = search_reveal_success_text(short)
+            self.statusBar().showMessage(message)
+            return
+        if not data.has_more_history:
+            self._finish_search_reveal(
+                search_reveal_exhausted_text(short)
+            )
+            return
+        workspace = self._controller.workspace
+        if workspace is None or not workspace.has_more_history:
+            # Данные окна и контроллера разошлись: догружать нечего.
+            self._finish_search_reveal(search_reveal_exhausted_text(short))
+            return
+        # Страница уже загружается: догрузка продолжается по её сигналу.
+        self._controller.load_more_history()
+
+    def _finish_search_reveal(self, message: str) -> None:
+        """Сообщает, почему переход не удался, не создавая искусственный узел."""
+        self._pending_reveal = None
+        self.statusBar().showMessage(message)
+        self.search_overlay.set_error(message)
+
     def _on_graph_ready(self) -> None:
-        """Возобновляет отложенный переход к тегу после сборки сцены."""
-        self._continue_pending_tag_reveal()
+        """Возобновляет отложенный переход к тегу или коммиту из поиска."""
+        self._continue_pending_reveal()
 
     def _report_unavailable_tag(self, full_ref: str, message: str) -> None:
         """Сообщает, почему тег нельзя показать, вместо перехода к графу."""
-        self._pending_tag_reveal = None
+        self._pending_reveal = None
         self.statusBar().showMessage(message)
         self._show_notice(
             "Не удалось показать тег",
@@ -2921,6 +3057,98 @@ class MainWindow(QMainWindow):
     @staticmethod
     def _tag_display_name(full_ref: str) -> str:
         return full_ref.removeprefix("refs/tags/") or full_ref
+
+    # --- поиск коммитов (FR-HIST-09) ---
+
+    def _open_search_overlay(self) -> None:
+        """Открывает немодальное окно поиска в верхней части левой панели."""
+        if self._controller.repository is None:
+            self.statusBar().showMessage("Сначала откройте репозиторий.")
+            return
+        if self.workspace_page.workspace_data is None:
+            self.statusBar().showMessage(
+                "Данные репозитория ещё загружаются: повторите через мгновение."
+            )
+            return
+        self.search_overlay.show_overlay()
+
+    def _reset_search(self) -> None:
+        """Сбрасывает запрос и результаты поиска при смене/закрытии репозитория."""
+        self._search_query = None
+        self._search_has_more = False
+        self.search_overlay.reset()
+
+    def _on_search_requested(self, query: str) -> None:
+        """Запускает новый поиск; прежний переход и его результаты отменяются."""
+        # Новый поиск отменяет отложенный переход (ТЗ 39.2 п. 6).
+        self._pending_reveal = None
+        self._search_query = query
+        self._search_has_more = False
+        self.search_overlay.set_searching()
+        if not self._controller.search_commits(query):
+            message = "Не удалось начать поиск: репозиторий закрыт."
+            self.search_overlay.set_error(message)
+            self.statusBar().showMessage(message)
+
+    def _on_search_started(self) -> None:
+        self.statusBar().showMessage("Поиск по сообщениям коммитов…")
+
+    def _on_search_loaded(self, results: CommitSearchResults) -> None:
+        self._search_query = results.query
+        self._search_has_more = results.has_more
+        self.search_overlay.set_results(
+            results.commits,
+            query=results.query,
+            has_more=results.has_more,
+            append=results.append,
+        )
+        if results.append:
+            message = f"Найдено коммитов: {self.search_overlay.result_count}."
+        elif results.commits:
+            suffix = " Есть ещё результаты." if results.has_more else ""
+            message = f"Найдено коммитов: {len(results.commits)}.{suffix}"
+        else:
+            message = f"По запросу «{results.query}» ничего не найдено."
+        self.statusBar().showMessage(message)
+
+    def _on_search_failed(self, failure: TaskFailure) -> None:
+        error = failure.exception
+        if isinstance(error, InvalidSearchQueryError):
+            # Ошибка ввода видна прямо в окне поиска: Git не запускался.
+            message = search_query_error_text(error)
+            self.search_overlay.set_error(message)
+            self.statusBar().showMessage(message)
+            return
+        message = user_message(error)
+        self.search_overlay.set_error(message)
+        self.statusBar().showMessage("Не удалось выполнить поиск.")
+        self._show_error("Не удалось выполнить поиск", error)
+
+    def _on_search_load_more_requested(self) -> None:
+        """Догружает следующую страницу результатов, добавляя её к показанным."""
+        query = self._search_query
+        if query is None or not self._search_has_more:
+            return
+        skip = self.search_overlay.result_count
+        self.search_overlay.set_loading_more(True)
+        if not self._controller.search_commits(query, skip=skip, append=True):
+            self.search_overlay.set_loading_more(False)
+            self.statusBar().showMessage("Поиск уже выполняется…")
+
+    def _on_search_show_on_graph_requested(self, commit_hash: str) -> None:
+        """Переходит к найденному коммиту через общий отложенный механизм."""
+        if self.workspace_page.workspace_data is None:
+            self.statusBar().showMessage(
+                "Данные репозитория ещё загружаются: повторите через мгновение."
+            )
+            return
+        self._show_graph_screen()
+        # Новый переход отменяет прежний: цель заменяется (ТЗ 39.2 п. 6).
+        self._pending_reveal = _PendingReveal(commit_hash=commit_hash)
+        self.search_overlay.set_revealing()
+        message = search_reveal_progress_text(self._loaded_commit_count())
+        self.statusBar().showMessage(message)
+        self._continue_pending_reveal()
 
     def _confirm_delete_tag(self, tag: Tag) -> bool:
         """Подтверждает удаление локального тега с его точным именем."""

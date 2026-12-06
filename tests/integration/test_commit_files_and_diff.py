@@ -90,6 +90,32 @@ def test_regular_commit_compares_with_parent_and_shows_changes(
     assert "+changed" in diff.text
 
 
+def test_file_diff_treats_the_path_as_literal(
+    make_repo: MakeRepo, git: Git
+) -> None:
+    """Путь ``[ab].txt`` — имя файла, а не pathspec-шаблон a.txt/b.txt."""
+    path = make_repo("literal-diff", commits=1)
+    (path / "a.txt").write_text("a\n", encoding="utf-8")
+    (path / "b.txt").write_text("b\n", encoding="utf-8")
+    (path / "[ab].txt").write_text("literal\n", encoding="utf-8")
+    commit_all(git, path, "add pathspec-like file")
+
+    (path / "a.txt").write_text("a changed\n", encoding="utf-8")
+    (path / "[ab].txt").write_text("literal changed\n", encoding="utf-8")
+    commit_all(git, path, "modify literal file and a.txt")
+
+    repository, commits, diff_service = load_repository(path)
+    latest = by_subject(commits, "modify literal file and a.txt")
+    files = diff_service.get_commit_files(repository, latest)
+    bracket = next(change for change in files if change.path == "[ab].txt")
+
+    diff = diff_service.get_file_diff(repository, latest, bracket)
+
+    assert "+literal changed" in diff.text
+    assert "diff --git a/a.txt b/a.txt" not in diff.text
+    assert "diff --git a/b.txt b/b.txt" not in diff.text
+
+
 def test_rename_and_delete_with_unicode_and_spaces(
     make_repo: MakeRepo, git: Git
 ) -> None:

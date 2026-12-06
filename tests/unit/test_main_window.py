@@ -24,10 +24,12 @@ from PySide6.QtWidgets import (
 from git_visualizer import __version__
 from git_visualizer.application.errors import (
     INIT_CONFIRMATION_DIRECTORY_NOT_EMPTY,
+    SEARCH_QUERY_EMPTY,
     IdentityWriteError,
     InitConfirmationRequiredError,
     InitFailedError,
     InitPermissionDeniedError,
+    InvalidSearchQueryError,
     NotAGitRepositoryError,
 )
 from git_visualizer.application.services.identity_service import (
@@ -71,7 +73,10 @@ from git_visualizer.presentation.widgets.diff_view import (
     DiffView,
     classify_diff_line,
 )
-from git_visualizer.presentation.widgets.graph_view import GraphViewState
+from git_visualizer.presentation.widgets.graph_view import (
+    REVEAL_MIN_ZOOM,
+    GraphViewState,
+)
 from git_visualizer.presentation.windows.main_window import (
     MainWindow,
     describe_active_tasks,
@@ -199,13 +204,29 @@ class FakeHistoryService:
     """История постранично: тот же срез, что ``git log --skip --max-count``."""
 
     def __init__(
-        self, commits: tuple[Commit, ...], *, error: BaseException | None = None
+        self,
+        commits: tuple[Commit, ...],
+        *,
+        error: BaseException | None = None,
+        gate: threading.Event | None = None,
+        started: threading.Event | None = None,
+        search_commits: tuple[Commit, ...] = (),
+        search_error: BaseException | None = None,
+        search_gate: threading.Event | None = None,
+        search_started: threading.Event | None = None,
     ) -> None:
         self.commits = commits
         self.error = error
+        self._gate = gate
+        self._started = started
+        self.search_results = search_commits
+        self.search_error = search_error
+        self._search_gate = search_gate
+        self._search_started = search_started
         self.requests = 0
         self.limits: list[int] = []
         self.skips: list[int] = []
+        self.search_requests: list[tuple[str, int, int]] = []
 
     def get_history(
         self, repository: Repository, *, limit: int, skip: int = 0
@@ -213,12 +234,38 @@ class FakeHistoryService:
         self.requests += 1
         self.limits.append(limit)
         self.skips.append(skip)
+        if self._started is not None:
+            self._started.set()
+        if self._gate is not None:
+            assert self._gate.wait(5.0)
         if self.error is not None:
             raise self.error
         return HistoryPage(
             commits=self.commits[skip : skip + limit],
             has_more=len(self.commits) > skip + limit,
         )
+
+    def search_commits(
+        self,
+        repository: Repository,
+        *,
+        query: str,
+        limit: int = 100,
+        skip: int = 0,
+        timeout: float = 120.0,
+    ) -> HistoryPage:
+        self.search_requests.append((query, limit, skip))
+        if self._search_started is not None:
+            self._search_started.set()
+        if self._search_gate is not None:
+            assert self._search_gate.wait(5.0)
+        if self.search_error is not None:
+            raise self.search_error
+        return HistoryPage(
+            commits=self.search_results[skip : skip + limit],
+            has_more=len(self.search_results) > skip + limit,
+        )
+
 
 
 class FakeTagService:
@@ -640,8 +687,9 @@ def build_controller(
     environment_service: FakeEnvironmentService | None = None,
     branch_service: FakeBranchService | None = None,
     tag_service: FakeTagService | None = None,
+    history: FakeHistoryService | None = None,
 ) -> tuple[RepositoryController, FakeHistoryService]:
-    history = FakeHistoryService(commits, error=history_error)
+    history = history or FakeHistoryService(commits, error=history_error)
     controller = RepositoryController(
         repository_service=FakeRepositoryService(
             repository,
@@ -4752,7 +4800,7 @@ def test_show_tag_on_graph_reports_missing_tag_without_switching(
         window._on_tag_show_on_graph_requested("refs/tags/missing")
 
         assert window.stack.currentWidget() is window.start_screen
-        assert window._pending_tag_reveal is None
+        assert window._pending_reveal is None
         assert notices and notices[0][0] == "Не удалось показать тег"
         assert "отсутствует" in notices[0][1]
         assert "refs/tags/missing" in notices[0][1]
@@ -4782,7 +4830,7 @@ def test_show_tag_on_graph_reports_tag_without_commit(
         window._on_tag_show_on_graph_requested(tag.ref_name)
 
         assert window.stack.currentWidget() is window.start_screen
-        assert window._pending_tag_reveal is None
+        assert window._pending_reveal is None
         assert notices and "не указывает на коммит" in notices[0][1]
     finally:
         window.close()
@@ -4808,9 +4856,507 @@ def test_show_tag_on_graph_reports_commit_outside_loaded_history(
     try:
         window._on_tag_show_on_graph_requested(tag.ref_name)
 
-        assert window._pending_tag_reveal is None
+        assert window._pending_reveal is None
         assert notices and notices[0][0] == "Не удалось показать тег"
         assert "недоступен в загруженной истории" in notices[0][1]
         assert window.workspace_page.graph_view.highlighted_tag_ref is None
+    finally:
+        window.close()
+
+
+# --- поиск коммитов и переход на граф (FR-HIST-09, FR-GRAPH-13) ---
+
+
+def make_search_history(count: int) -> tuple[Commit, ...]:
+    """Линейная история, где самый новый коммит совпадает только по body."""
+    oldest_first: list[Commit] = []
+    for index in range(count):
+        label = f"m{index}"
+        parents = (oldest_first[-1].hash,) if oldest_first else ()
+        if index == count - 1:
+            commit = make_commit(
+                label,
+                parents=parents,
+                subject="Unrelated newest",
+                body="first line\nthe NEEDLE is in the body",
+            )
+        else:
+            commit = make_commit(label, parents=parents, subject=f"needle {index}")
+        oldest_first.append(commit)
+    return tuple(reversed(oldest_first))
+
+
+def open_search_window(
+    qt_app,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    commits: tuple[Commit, ...],
+    history_limit: int = 2,
+    history: FakeHistoryService | None = None,
+) -> tuple[MainWindow, FakeHistoryService]:
+    newest = commits[0]
+    controller, history_service = build_controller(
+        repository=make_repository(tmp_path, head_commit=newest.hash),
+        commits=commits,
+        branches=(
+            Branch(
+                name="main",
+                is_remote=False,
+                is_current=True,
+                commit_hash=newest.hash,
+            ),
+        ),
+        history=history,
+    )
+    patch_folder_dialog(monkeypatch, tmp_path)
+    window = MainWindow(controller, memory_settings())
+    window.resize(1280, 800)
+    window.show()
+    window.controller.set_history_limit(history_limit)
+    changes_loaded: list[object] = []
+    controller.changes_loaded.connect(changes_loaded.append)
+    window.start_screen.open_button.click()
+    expected = min(history_limit, len(commits))
+    wait_until(
+        qt_app,
+        lambda: window.workspace_page.workspace_data is not None
+        and window.workspace_page.graph_view.commit_count == expected,
+    )
+    # Статус Changes приходит отдельной задачей и иначе затирает сообщения поиска.
+    wait_until(qt_app, lambda: bool(changes_loaded))
+    return window, history_service
+
+
+def test_search_button_opens_overlay_and_restores_query(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commits = make_linear_history("a", "b", "c")
+    window, _ = open_search_window(
+        qt_app, tmp_path, monkeypatch, commits=commits, history_limit=3
+    )
+    try:
+        panel = window.workspace_page.details_panel
+        overlay = window.search_overlay
+        assert panel.search_button.text() == "Поиск коммитов"
+        assert panel.search_button.isEnabled()
+        assert panel.search_button.parentWidget() is panel
+        assert not hasattr(window.workspace_page.branches_panel, "search_button")
+
+        panel.search_button.click()
+        qt_app.processEvents()
+
+        assert overlay.isVisible()
+        overlay.query_edit.setText("payment")
+
+        overlay.close_button.click()
+        qt_app.processEvents()
+        assert overlay.isHidden()
+
+        panel.search_button.click()
+        qt_app.processEvents()
+        assert overlay.isVisible()
+        assert overlay.query == "payment"
+        assert "восстановлен" in overlay.status_label.text()
+
+        QTest.keyClick(overlay.query_edit, Qt.Key.Key_Escape)
+        qt_app.processEvents()
+        assert overlay.isHidden()
+
+        window.controller.close_repository()
+        qt_app.processEvents()
+        assert not panel.search_button.isEnabled(), "без репозитория поиск недоступен"
+    finally:
+        window.close()
+
+
+def test_search_results_show_body_preview_and_load_next_page(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commits = make_search_history(101)
+    history = FakeHistoryService(commits, search_commits=commits)
+    window, _ = open_search_window(
+        qt_app,
+        tmp_path,
+        monkeypatch,
+        commits=commits,
+        history_limit=2,
+        history=history,
+    )
+    overlay = window.search_overlay
+    try:
+        window._open_search_overlay()
+        qt_app.processEvents()
+        window._on_search_requested("needle")
+        wait_until(qt_app, lambda: overlay.result_count == 100)
+
+        assert overlay.results_tree.topLevelItemCount() == 100
+        first = overlay.results_tree.topLevelItem(0)
+        assert first.text(1) == "Unrelated newest"
+        assert first.text(5) == "the NEEDLE is in the body"
+        assert overlay.load_more_button.isVisible()
+
+        overlay.load_more_button.click()
+        wait_until(qt_app, lambda: overlay.result_count == 101)
+
+        assert overlay.results_tree.topLevelItemCount() == 101
+        assert overlay.load_more_button.isHidden()
+        assert "Найдено коммитов: 101" in overlay.status_label.text()
+    finally:
+        window.close()
+
+
+def test_show_on_graph_for_loaded_commit_does_not_reload_history(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    newest, middle, oldest = make_linear_history("a", "b", "c")
+    commits = (newest, middle, oldest)
+    history = FakeHistoryService(commits, search_commits=(middle,))
+    window, _ = open_search_window(
+        qt_app,
+        tmp_path,
+        monkeypatch,
+        commits=commits,
+        history_limit=3,
+        history=history,
+    )
+    overlay = window.search_overlay
+    view = window.workspace_page.graph_view
+    try:
+        window._on_search_requested("needle")
+        wait_until(qt_app, lambda: overlay.result_count == 1)
+        skips_before = list(history.skips)
+        requests_before = history.requests
+
+        overlay.results_tree.setCurrentItem(overlay.results_tree.topLevelItem(0))
+        overlay.show_on_graph_button.click()
+
+        wait_until(qt_app, lambda: window.selected_commit_hash == middle.hash)
+        qt_app.processEvents()
+
+        assert history.skips == skips_before, "загруженный коммит не требует истории"
+        assert history.requests == requests_before
+        assert view.selected_commit_hash == middle.hash
+        assert_commit_is_centered(window, middle.hash)
+        assert overlay.isHidden()
+        assert window._pending_reveal is None
+        assert "показан на графе" in window.statusBar().currentMessage()
+    finally:
+        window.close()
+
+
+def test_show_on_graph_raises_unreadable_zoom(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    newest, middle = make_linear_history("a", "b")
+    history = FakeHistoryService((newest, middle), search_commits=(middle,))
+    window, _ = open_search_window(
+        qt_app,
+        tmp_path,
+        monkeypatch,
+        commits=(newest, middle),
+        history_limit=2,
+        history=history,
+    )
+    overlay = window.search_overlay
+    view = window.workspace_page.graph_view
+    try:
+        window._on_search_requested("needle")
+        wait_until(qt_app, lambda: overlay.result_count == 1)
+        while view.zoom_factor >= REVEAL_MIN_ZOOM:
+            view.zoom_out()
+        qt_app.processEvents()
+        assert view.zoom_factor < REVEAL_MIN_ZOOM
+
+        overlay.results_tree.setCurrentItem(overlay.results_tree.topLevelItem(0))
+        overlay.show_on_graph_button.click()
+
+        wait_until(qt_app, lambda: view.selected_commit_hash == middle.hash)
+        qt_app.processEvents()
+
+        assert view.zoom_factor >= REVEAL_MIN_ZOOM
+        assert view._detail_visible
+        assert_commit_is_centered(window, middle.hash)
+        assert overlay.isHidden()
+        assert window._pending_reveal is None
+    finally:
+        window.close()
+
+
+def test_show_on_graph_loads_older_history_and_stops_when_found(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commits = make_linear_history("a", "b", "c", "d", "e")
+    target = commits[2]
+    history = FakeHistoryService(commits, search_commits=(target,))
+    window, _ = open_search_window(
+        qt_app,
+        tmp_path,
+        monkeypatch,
+        commits=commits,
+        history_limit=2,
+        history=history,
+    )
+    overlay = window.search_overlay
+    view = window.workspace_page.graph_view
+    try:
+        window._on_search_requested("needle")
+        wait_until(qt_app, lambda: overlay.result_count == 1)
+
+        overlay.results_tree.setCurrentItem(overlay.results_tree.topLevelItem(0))
+        overlay.show_on_graph_button.click()
+
+        wait_until(
+            qt_app,
+            lambda: view.commit_count == 4 and view.selected_commit_hash == target.hash,
+        )
+        qt_app.processEvents()
+
+        # Коммит нашёлся на второй странице: догрузка остановилась сразу.
+        assert history.skips == [0, 2]
+        assert overlay.isHidden()
+        assert window._pending_reveal is None
+        assert_commit_is_centered(window, target.hash)
+    finally:
+        window.close()
+
+
+def test_show_on_graph_reports_exhausted_history_without_artificial_node(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commits = make_linear_history("a", "b", "c", "d")
+    missing = make_commit(
+        "missing", parents=(commits[0].hash,), subject="not in history"
+    )
+    history = FakeHistoryService(commits, search_commits=(missing,))
+    window, _ = open_search_window(
+        qt_app,
+        tmp_path,
+        monkeypatch,
+        commits=commits,
+        history_limit=2,
+        history=history,
+    )
+    overlay = window.search_overlay
+    view = window.workspace_page.graph_view
+    try:
+        window._on_search_requested("needle")
+        wait_until(qt_app, lambda: overlay.result_count == 1)
+
+        overlay.results_tree.setCurrentItem(overlay.results_tree.topLevelItem(0))
+        overlay.show_on_graph_button.click()
+
+        wait_until(
+            qt_app,
+            lambda: "не найден в доступной истории" in overlay.status_label.text(),
+        )
+        qt_app.processEvents()
+
+        assert history.skips == [0, 2], "после исчерпания история не запрашивается"
+        assert missing.hash not in view._node_items, "искусственный узел не создаётся"
+        assert view.commit_count == 4
+        assert window._pending_reveal is None
+        assert window.selected_commit_hash is None
+    finally:
+        window.close()
+
+
+def test_new_search_cancels_pending_reveal(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commits = make_linear_history("a", "b", "c", "d")
+    target = commits[2]
+    gate = threading.Event()
+    gate.set()
+    started = threading.Event()
+    history = FakeHistoryService(
+        commits,
+        search_commits=commits,
+        gate=gate,
+        started=started,
+    )
+    window, _ = open_search_window(
+        qt_app,
+        tmp_path,
+        monkeypatch,
+        commits=commits,
+        history_limit=2,
+        history=history,
+    )
+    overlay = window.search_overlay
+    view = window.workspace_page.graph_view
+    try:
+        window._open_search_overlay()
+        qt_app.processEvents()
+        started.clear()
+        gate.clear()
+
+        window._on_search_show_on_graph_requested(target.hash)
+        wait_until(qt_app, started.is_set)
+        assert "Загрузка истории: загружено 2 коммитов" in (
+            window.statusBar().currentMessage()
+        )
+
+        # Новый поиск отменяет прежний переход: страница ещё грузится, но её
+        # результат уже не должен выбирать коммит.
+        window._on_search_requested("needle")
+        wait_until(qt_app, lambda: overlay.result_count == 4)
+        gate.set()
+        wait_until(qt_app, lambda: view.commit_count == 4)
+        qt_app.processEvents()
+
+        assert window._pending_reveal is None
+        assert window.selected_commit_hash is None
+        assert not overlay.isHidden()
+    finally:
+        gate.set()
+        window.close()
+
+
+def test_new_transition_replaces_pending_reveal(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commits = make_linear_history("a", "b", "c", "d")
+    target = commits[2]
+    loaded_target = commits[0]
+    gate = threading.Event()
+    gate.set()
+    started = threading.Event()
+    history = FakeHistoryService(
+        commits,
+        search_commits=(target,),
+        gate=gate,
+        started=started,
+    )
+    window, _ = open_search_window(
+        qt_app,
+        tmp_path,
+        monkeypatch,
+        commits=commits,
+        history_limit=2,
+        history=history,
+    )
+    view = window.workspace_page.graph_view
+    try:
+        started.clear()
+        gate.clear()
+        window._on_search_show_on_graph_requested(target.hash)
+        wait_until(qt_app, started.is_set)
+
+        # Второй переход к уже загруженному коммиту отменяет первый.
+        window._on_search_show_on_graph_requested(loaded_target.hash)
+        qt_app.processEvents()
+        assert window.selected_commit_hash == loaded_target.hash
+        assert window._pending_reveal is None
+
+        gate.set()
+        wait_until(qt_app, lambda: view.commit_count == 4)
+        qt_app.processEvents()
+
+        assert window.selected_commit_hash == loaded_target.hash
+        assert view.selected_commit_hash == loaded_target.hash
+        assert window._pending_reveal is None
+    finally:
+        gate.set()
+        window.close()
+
+
+def test_repository_close_cancels_pending_reveal(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commits = make_linear_history("a", "b", "c", "d")
+    gate = threading.Event()
+    gate.set()
+    started = threading.Event()
+    history = FakeHistoryService(
+        commits,
+        search_commits=commits,
+        gate=gate,
+        started=started,
+    )
+    window, _ = open_search_window(
+        qt_app,
+        tmp_path,
+        monkeypatch,
+        commits=commits,
+        history_limit=2,
+        history=history,
+    )
+    overlay = window.search_overlay
+    try:
+        started.clear()
+        gate.clear()
+        window._on_search_show_on_graph_requested(commits[2].hash)
+        wait_until(qt_app, started.is_set)
+
+        window.controller.close_repository()
+        gate.set()
+        window.controller.wait_for_done()
+        qt_app.processEvents()
+
+        assert window._pending_reveal is None
+        assert window._search_query is None
+        assert overlay.isHidden()
+        assert window.workspace_page.workspace_data is None
+        assert window.selected_commit_hash is None
+    finally:
+        gate.set()
+        window.close()
+
+
+def test_invalid_search_query_is_shown_in_overlay_without_dialog(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commits = make_linear_history("a", "b")
+    history = FakeHistoryService(
+        commits, search_error=InvalidSearchQueryError(SEARCH_QUERY_EMPTY)
+    )
+    window, _ = open_search_window(
+        qt_app, tmp_path, monkeypatch, commits=commits, history=history
+    )
+    overlay = window.search_overlay
+    errors: list[tuple[str, BaseException]] = []
+    monkeypatch.setattr(
+        window,
+        "_show_error",
+        lambda title, error, **kwargs: errors.append((title, error)),
+    )
+    try:
+        window._on_search_requested("   ")
+
+        wait_until(qt_app, lambda: "Введите запрос" in overlay.status_label.text())
+
+        assert errors == [], "для ошибки ввода модальный диалог не нужен"
+        assert overlay.search_button.isEnabled()
+    finally:
+        window.close()
+
+
+def test_search_git_failure_is_reported_with_details_dialog(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commits = make_linear_history("a", "b")
+    error = GitCommandError(
+        128, command=("git", "log"), stdout="", stderr="fatal: bad object"
+    )
+    history = FakeHistoryService(commits, search_error=error)
+    window, _ = open_search_window(
+        qt_app, tmp_path, monkeypatch, commits=commits, history=history
+    )
+    overlay = window.search_overlay
+    errors: list[tuple[str, BaseException]] = []
+    monkeypatch.setattr(
+        window,
+        "_show_error",
+        lambda title, error, **kwargs: errors.append((title, error)),
+    )
+    try:
+        window._on_search_requested("needle")
+
+        wait_until(qt_app, lambda: bool(errors))
+
+        assert errors[0][0] == "Не удалось выполнить поиск"
+        assert errors[0][1] is error
+        assert "Git завершился с ошибкой" in overlay.status_label.text()
     finally:
         window.close()

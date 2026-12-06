@@ -85,6 +85,11 @@ OVERVIEW_PICK_RADIUS_PX = 10.0
 # Ниже этого масштаба подписи ref неразборчивы, но их отрисовка (самый
 # дорогой примитив) остаётся, поэтому они скрываются.
 LABEL_MIN_ZOOM = 0.45
+# Масштаб, при котором узел коммита уже отчётливо виден. Ниже него узел
+# превращается в точку размером в несколько пикселей, а подписи ref и маркер
+# выделения читать нельзя; переход «Показать на графе» доводит масштаб до этого
+# значения, если пользователь сильно отдалил граф.
+REVEAL_MIN_ZOOM = LABEL_MIN_ZOOM * 1.01
 # Окно слияния событий колеса. За один оборот приходит несколько событий, и
 # если применять каждое, каждая перерисовка сцены превращается в отдельный кадр.
 ZOOM_COALESCE_MS = 16
@@ -150,6 +155,11 @@ class GraphView(QGraphicsView):
         self._highlighted_label: _RefLabelItem | None = None
         self._panning = False
         self._pan_start = QPoint()
+        # Нажатие ЛКМ по пустому месту сначала считается возможным кликом:
+        # выделение снимается только если мышь не сдвинулась. Иначе простое
+        # перетаскивание графа сбрасывало бы выбранный коммит.
+        self._pan_moved = False
+        self._pending_empty_click = False
 
         # Уровни детализации. detail-элементы остаются в сцене верхнего уровня:
         # вложенность под общим корнем замедляет выборку элементов из индекса
@@ -538,16 +548,25 @@ class GraphView(QGraphicsView):
         self._select_commit(item, emit=emit_signal)
         return True
 
-    def center_on_commit(self, commit_hash: str) -> bool:
-        """Ставит узел в центр видимой области, не меняя масштаб.
+    def center_on_commit(
+        self, commit_hash: str, *, ensure_visible: bool = False
+    ) -> bool:
+        """Ставит узел в центр видимой области; по умолчанию не меняя масштаб.
 
-        Используется переходом к тегу: пользователь должен сразу увидеть
-        коммит, на который указывает тег. Субпиксельный сдвиг после ``centerOn``
-        нужен потому, что полосы прокрутки округляют координаты до пикселя.
+        Используется переходом к тегу и переходом из результатов поиска.
+        Субпиксельный сдвиг после ``centerOn`` нужен потому, что полосы прокрутки
+        округляют координаты до пикселя.
+
+        ``ensure_visible=True`` дополнительно увеличивает масштаб до
+        ``REVEAL_MIN_ZOOM``, если граф сильно отдалён: иначе найденный коммит
+        остаётся точкой в несколько пикселей и его не видно. При обычном
+        масштабе (не меньше порога) он не меняется.
         """
         item = self._node_items.get(commit_hash)
         if item is None:
             return False
+        if ensure_visible:
+            self._ensure_readable_zoom()
         point = item.scenePos()
         self.centerOn(point)
         anchor = self.viewport().rect().center()
@@ -565,7 +584,7 @@ class GraphView(QGraphicsView):
         ``False`` — коммита нет в загруженном графе (например, история ещё
         догружается).
         """
-        if not self.center_on_commit(commit_hash):
+        if not self.center_on_commit(commit_hash, ensure_visible=True):
             return False
         self._ensure_labels_visible()
         self.highlight_tag(full_ref)
@@ -610,6 +629,18 @@ class GraphView(QGraphicsView):
         if zoom >= LABEL_MIN_ZOOM:
             return
         self._zoom_by(LABEL_MIN_ZOOM * 1.01 / zoom)
+
+    def _ensure_readable_zoom(self) -> None:
+        """Увеличивает масштаб до читаемого, если граф сильно отдалён.
+
+        Нужен переходам «Показать на графе»: при масштабе ниже
+        ``REVEAL_MIN_ZOOM`` узел коммита занимает несколько пикселей, и найти его
+        глазами нельзя. Уже достаточный масштаб не меняется.
+        """
+        zoom = self.zoom_factor
+        if zoom <= 0 or zoom >= REVEAL_MIN_ZOOM:
+            return
+        self._zoom_by(REVEAL_MIN_ZOOM * 1.01 / zoom)
 
     @property
     def selected_commit_hash(self) -> str | None:
@@ -672,11 +703,17 @@ class GraphView(QGraphicsView):
             item = self._node_at(event.position().toPoint())
             if item is not None:
                 self._select_commit(item, emit=True)
+                self._pending_empty_click = False
             else:
-                self._clear_selection()
+                # Клик по пустому месту снимет выбор при отпускании, если не
+                # превратился в перетаскивание графа.
+                self._pending_empty_click = True
+            self._pan_moved = False
             self._start_pan(event)
             return
         if event.button() == Qt.MouseButton.MiddleButton:
+            self._pending_empty_click = False
+            self._pan_moved = False
             self._start_pan(event)
             return
         super().mousePressEvent(event)
@@ -685,6 +722,8 @@ class GraphView(QGraphicsView):
         if self._panning:
             current = event.position().toPoint()
             delta = current - self._pan_start
+            if delta.manhattanLength():
+                self._pan_moved = True
             self._scroll_by(delta.x(), delta.y())
             self._pan_start = current
             event.accept()
@@ -697,7 +736,14 @@ class GraphView(QGraphicsView):
             Qt.MouseButton.MiddleButton,
         ):
             self._panning = False
+            empty_click = self._pending_empty_click and not self._pan_moved
+            self._pending_empty_click = False
+            self._pan_moved = False
             self.viewport().setCursor(QCursor(Qt.CursorShape.OpenHandCursor))
+            if empty_click:
+                # Выбор снимается только щелчком по пустому месту, а не
+                # перетаскиванием: иначе панорамирование теряло бы коммит.
+                self._clear_selection()
             event.accept()
             return
         super().mouseReleaseEvent(event)
@@ -775,6 +821,8 @@ class GraphView(QGraphicsView):
         self._selected_hash = None
         self._highlighted_label = None
         self._panning = False
+        self._pan_moved = False
+        self._pending_empty_click = False
         self.viewport().setCursor(QCursor(Qt.CursorShape.OpenHandCursor))
 
     def _show_empty_state(self) -> None:

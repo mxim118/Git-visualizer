@@ -17,6 +17,7 @@ from git_visualizer.infrastructure.git.git_repository import (
     GitRepository,
     build_history_arguments,
 )
+from git_visualizer.domain.models import SearchQuery
 
 SEP = "\x1fabc123\x1f"  # в unit-тестах разделитель фиксирован, чтобы строить записи вручную
 H1, H2, H3 = "1" * 40, "2" * 40, "3" * 40
@@ -330,3 +331,67 @@ def test_infrastructure_has_no_default_limit() -> None:
     parameter = inspect.signature(GitRepository.get_history).parameters["limit"]
 
     assert parameter.default is inspect.Parameter.empty
+
+
+# --- поиск по сообщениям (FR-HIST-09) ---
+
+FIXED_QUERY = SearchQuery(text="foo", pattern="foo", is_regexp=False)
+PCRE_QUERY = SearchQuery(
+    text="ёлка", pattern="\\Qёлка\\E", is_regexp=True
+)
+
+
+def test_search_arguments_contain_the_full_history_option_set() -> None:
+    args = build_history_arguments(
+        include_head=True, limit=101, skip=10, separator=SEP, search=FIXED_QUERY
+    )
+
+    assert args == [
+        "log",
+        "--branches",
+        "--remotes",
+        "--tags",
+        "HEAD",
+        "--topo-order",
+        "--grep=foo",
+        "--fixed-strings",
+        "--regexp-ignore-case",
+        "--skip=10",
+        "--max-count=101",
+        "--decorate=full",
+        "--decorate-refs=HEAD",
+        "--decorate-refs=refs/heads/",
+        "--decorate-refs=refs/remotes/",
+        "--decorate-refs=refs/tags/",
+        "--encoding=UTF-8",
+        "--no-color",
+        "--no-show-signature",
+        "-z",
+        f"--format={history_log_format(SEP)}",
+        "--",
+    ]
+    assert args[-1] == "--", "завершающий -- обязан оставаться последним"
+    assert "--all" not in args
+
+
+def test_search_arguments_use_pcre_for_non_ascii_query() -> None:
+    args = build_history_arguments(
+        include_head=False, limit=5, separator=SEP, search=PCRE_QUERY
+    )
+
+    assert "--grep=\\Qёлка\\E" in args
+    assert "--perl-regexp" in args
+    assert "--fixed-strings" not in args
+    assert "--regexp-ignore-case" in args
+    assert "HEAD" not in args
+    assert args[-1] == "--"
+    assert args.index("--grep=\\Qёлка\\E") < args.index("--max-count=5")
+
+
+def test_search_options_are_not_added_without_a_query() -> None:
+    args = build_history_arguments(include_head=True, limit=5, separator=SEP)
+
+    assert not any(arg.startswith("--grep=") for arg in args)
+    assert "--fixed-strings" not in args
+    assert "--perl-regexp" not in args
+    assert "--regexp-ignore-case" not in args

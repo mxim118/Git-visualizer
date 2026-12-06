@@ -20,6 +20,7 @@ SRC_DIR = Path(git_visualizer.__file__).resolve().parent.parent
 MODULES = [
     "git_visualizer.domain.enums",
     "git_visualizer.domain.models",
+    "git_visualizer.domain.models.search",
     "git_visualizer.application.errors",
     "git_visualizer.application.ports",
     "git_visualizer.application.services.repository_service",
