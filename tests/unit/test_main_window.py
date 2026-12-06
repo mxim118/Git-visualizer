@@ -1349,6 +1349,59 @@ def test_file_diff_opens_in_window_overlay_and_closes_with_cross(
         wait_until(qt_app, lambda: not window.diff_overlay.isHidden())
 
 
+def test_file_diff_opens_from_the_file_context_menu(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commit = make_commit("commit")
+    file_change = FileChange(path="file.txt", change_type=FileChangeType.MODIFIED)
+    diff = Diff(path="file.txt", text="@@ -1 +1 @@\n-old\n+new\n")
+    controller, _ = build_controller(
+        repository=make_repository(tmp_path, head_commit=commit.hash),
+        commits=(commit,),
+        branches=(
+            Branch(
+                name="main",
+                is_remote=False,
+                is_current=True,
+                commit_hash=commit.hash,
+            ),
+        ),
+        files=(file_change,),
+        diff=diff,
+    )
+    patch_folder_dialog(monkeypatch, tmp_path)
+
+    with opened_window(controller) as window:
+        window.start_screen.open_button.click()
+        wait_until(
+            qt_app,
+            lambda: window.workspace_page.workspace_data is not None,
+        )
+        window.workspace_page.graph_view.commit_selected.emit(commit.hash)
+        details = window.workspace_page.details_panel
+        wait_until(qt_app, lambda: bool(details.files))
+
+        action = next(
+            action
+            for action in details.build_files_menu(details.files[0]).actions()
+            if action.text() == "Diff"
+        )
+        assert action.isEnabled()
+        action.trigger()
+        wait_until(
+            qt_app,
+            lambda: not window.diff_overlay.isHidden()
+            and bool(window.diff_overlay.diff_view.text),
+        )
+
+        assert "+new" in window.diff_overlay.diff_view.text
+        assert "file.txt" in window.diff_overlay.diff_view.header_label.text()
+        # Действие меню выбирает тот же файл, что и левый клик.
+        assert details.selected_file == file_change
+        assert window.workspace_page.selected_file == file_change
+        assert details.files_tree.currentItem() is details.files_tree.topLevelItem(0)
+
+
 def test_root_commit_uses_empty_tree_comparison(
     qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -248,3 +248,38 @@ def test_gui_merge_history_entry_and_invalidation(
         assert overlay.isHidden()
     finally:
         window.close()
+
+
+def test_gui_file_diff_opens_from_the_file_context_menu(
+    qt_app, make_repo, git, monkeypatch, app_settings
+) -> None:
+    path = make_repo("gui-file-diff-menu", commits=1)
+    (path / "file0.txt").write_text("changed\n", encoding="utf-8")
+    final_hash = commit_all(git, path, "edit file")
+    window = open_repository_window(qt_app, path, monkeypatch, app_settings)
+    details = window.workspace_page.details_panel
+    try:
+        select_commit(qt_app, window, final_hash)
+        wait_until(qt_app, lambda: bool(details.files))
+
+        change = next(
+            change for change in details.files if change.path == "file0.txt"
+        )
+        menu = details.build_files_menu(change)
+        diff_action = next(
+            action for action in menu.actions() if action.text() == "Diff"
+        )
+        assert diff_action.isEnabled()
+        diff_action.trigger()
+        wait_until(
+            qt_app,
+            lambda: not window.diff_overlay.isHidden()
+            and bool(window.diff_overlay.diff_view.text),
+        )
+
+        assert "+changed" in window.diff_overlay.diff_view.text
+        assert "file0.txt" in window.diff_overlay.diff_view.header_label.text()
+        assert details.selected_file is not None
+        assert details.selected_file.path == "file0.txt"
+    finally:
+        window.close()

@@ -25,28 +25,44 @@ def make_panel() -> CommitDetailsPanel:
     return panel
 
 
-def test_files_menu_offers_history_only_for_a_file(qt_app) -> None:
+def test_files_menu_offers_diff_and_history_only_for_a_file(qt_app) -> None:
     panel = make_panel()
     try:
-        empty_action = next(
-            action
-            for action in panel.build_files_menu(None).actions()
-            if action.text() == "История файла"
-        )
-        assert empty_action.isEnabled() is False
+        for text in ("Diff", "История файла"):
+            action = next(
+                action
+                for action in panel.build_files_menu(None).actions()
+                if action.text() == text
+            )
+            assert action.isEnabled() is False
 
         change = FileChange(path="second.txt", change_type=FileChangeType.ADDED)
-        action = next(
+        diff_action = next(
+            action
+            for action in panel.build_files_menu(change).actions()
+            if action.text() == "Diff"
+        )
+        history_action = next(
             action
             for action in panel.build_files_menu(change).actions()
             if action.text() == "История файла"
         )
-        assert action.isEnabled() is True
+        assert diff_action.isEnabled() is True
+        assert history_action.isEnabled() is True
 
-        emitted: list[FileChange] = []
-        panel.file_history_requested.connect(emitted.append)
-        action.trigger()
-        assert emitted == [change]
+        selected: list[FileChange] = []
+        history_requests: list[FileChange] = []
+        panel.file_selected.connect(selected.append)
+        panel.file_history_requested.connect(history_requests.append)
+
+        history_action.trigger()
+        assert history_requests == [change]
+        assert selected == []
+
+        diff_action.trigger()
+        assert selected == [change], "«Diff» открывает diff тем же сигналом"
+        assert panel.selected_file == change
+        assert panel.files_tree.currentItem() is panel.files_tree.topLevelItem(1)
     finally:
         panel.close()
 

@@ -95,8 +95,10 @@ class FileHistoryOverlay(QWidget):
         self.title_label.setObjectName("file_history_overlay_title")
         self.title_label.setStyleSheet("font-weight: 600; font-size: 14px;")
 
-        self.close_button = QPushButton("Закрыть", self.card)
+        self.close_button = QPushButton("✕", self.card)
         self.close_button.setObjectName("file_history_overlay_close")
+        self.close_button.setFixedSize(28, 28)
+        self.close_button.setToolTip("Закрыть историю файла (Esc)")
         self.close_button.clicked.connect(self._close)
 
         header = QHBoxLayout()

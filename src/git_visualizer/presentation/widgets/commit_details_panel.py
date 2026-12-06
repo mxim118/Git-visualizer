@@ -202,23 +202,37 @@ class CommitDetailsPanel(QWidget):
     def build_files_menu(self, file_change: FileChange | None) -> QMenu:
         """Создаёт контекстное меню списка файлов коммита (FR-HIST-10).
 
-        Пункт «История файла» доступен только для строки реального файла:
-        плейсхолдеры «Загрузка файлов…» и пустые состояния действию не подлежат.
-        Меню только испускает сигнал — Git-чтение запускает MainWindow.
+        Пункты «Diff» и «История файла» доступны только для строки реального
+        файла: плейсхолдеры «Загрузка файлов…» и пустые состояния действию не
+        подлежат. «Diff» открывает diff тем же сигналом, что и левый клик по
+        строке; меню только сообщает выбор, Git-чтение запускает MainWindow.
         """
         menu = QMenu(self)
+        diff_action = menu.addAction("Diff")
+        diff_action.setObjectName("commit_file_diff_action")
+        diff_action.setEnabled(file_change is not None)
         history_action = menu.addAction("История файла")
         history_action.setObjectName("commit_file_history_action")
         history_action.setEnabled(file_change is not None)
         if file_change is None:
-            history_action.setToolTip(
-                "Выберите файл коммита: история строится для одного файла."
-            )
+            for action in (diff_action, history_action):
+                action.setToolTip(
+                    "Выберите файл коммита: действия относятся к одному файлу."
+                )
         else:
+            diff_action.setToolTip("Открыть diff файла в выбранном коммите.")
+
+            def request_diff(
+                _checked: bool = False, change: FileChange = file_change
+            ) -> None:
+                self._request_file_diff(change)
+
+            diff_action.triggered.connect(request_diff)
             history_action.setToolTip(
                 "Показать коммиты, изменявшие этот файл, от выбранного коммита "
                 "по его ancestry."
             )
+
             def request_history(
                 _checked: bool = False, change: FileChange = file_change
             ) -> None:
@@ -258,6 +272,46 @@ class CommitDetailsPanel(QWidget):
         return self._placeholder_text
 
     # --- внутренняя реализация ---
+
+    def _request_file_diff(self, file_change: FileChange) -> None:
+        """Открывает diff файла из контекстного меню, выбирая его строку.
+
+        Используется тот же сигнал `file_selected`, что и при левом клике:
+        MainWindow не различает источник запроса. Текущая строка ставится на
+        выбранный файл, а сигнал испускается один раз — без `currentItemChanged`.
+        """
+        self._select_file_row(file_change)
+        self._selected_file = file_change
+        self.file_selected.emit(file_change)
+
+    def _select_file_row(self, file_change: FileChange) -> None:
+        """Делает строку файла текущей, не порождая выбор файла повторно."""
+        index = next(
+            (
+                number
+                for number, change in enumerate(self._files)
+                if change is file_change
+            ),
+            None,
+        )
+        if index is None:
+            try:
+                index = self._files.index(file_change)
+            except ValueError:
+                return
+        item = self.files_tree.topLevelItem(index)
+        if item is None:
+            return
+        # Меню больше не должно восстанавливать прежнюю строку: пользователь
+        # явно выбрал действие для этого файла.
+        self._context_menu_active = False
+        self._has_context_menu_previous = False
+        self._context_menu_previous = None
+        self.files_tree.blockSignals(True)
+        try:
+            self.files_tree.setCurrentItem(item)
+        finally:
+            self.files_tree.blockSignals(False)
 
     def _request_search(self, _checked: bool = False) -> None:
         """Сообщает запрос поиска; окно и Git-чтение выполняет MainWindow."""
