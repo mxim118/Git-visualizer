@@ -3,6 +3,11 @@
 from git_visualizer.domain.models.branch import Branch
 from git_visualizer.domain.models.changed_file import ChangedFile, FileChange
 from git_visualizer.domain.models.commit import Commit
+from git_visualizer.domain.models.comparison import (
+    CommitComparison,
+    ComparedFile,
+    DiffSummary,
+)
 from git_visualizer.domain.models.diff import (
     Diff,
     DiffHunk,
@@ -25,9 +30,12 @@ __all__ = [
     "BranchTrackingStatus",
     "ChangedFile",
     "Commit",
+    "CommitComparison",
+    "ComparedFile",
     "Diff",
     "DiffHunk",
     "DiffLine",
+    "DiffSummary",
     "FileChange",
     "FileDiff",
     "GraphEdge",

@@ -18,7 +18,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from git_visualizer.domain.enums import FileChangeType
 from git_visualizer.domain.models import (
     ChangedFile,
     Commit,
@@ -26,17 +25,14 @@ from git_visualizer.domain.models import (
     FileChange,
     StashEntry,
 )
+from git_visualizer.presentation.comparison_texts import (
+    change_label,
+    comparison_diff_base_text,
+    comparison_diff_title,
+    display_path,
+)
 from git_visualizer.presentation.stash_texts import format_stash_date
 from git_visualizer.presentation.widgets.diff_view import DiffView
-
-_CHANGE_LABELS: dict[FileChangeType, str] = {
-    FileChangeType.ADDED: "добавлен",
-    FileChangeType.MODIFIED: "изменён",
-    FileChangeType.DELETED: "удалён",
-    FileChangeType.RENAMED: "переименован",
-    FileChangeType.COPIED: "скопирован",
-    FileChangeType.TYPE_CHANGED: "тип изменён",
-}
 
 UNTRACKED_NOTICE = (
     "Файл не отслеживается Git: текстовый diff недоступен, пока файл не добавлен "
@@ -209,6 +205,51 @@ class DiffOverlay(QWidget):
             base_text=stash_diff_base_text(entry),
         )
 
+    # --- сравнение коммитов A/B ---
+
+    def show_comparison_loading(
+        self, base: Commit, target: Commit, file_change: FileChange
+    ) -> None:
+        """Открывает панель для файла сравнения A/B, пока diff загружается."""
+        self._show(
+            "Загрузка diff…",
+            title=comparison_diff_title(base, target, file_change),
+            base_text=comparison_diff_base_text(base, target),
+        )
+
+    def show_comparison_diff(
+        self,
+        base: Commit,
+        target: Commit,
+        file_change: FileChange,
+        diff: Diff,
+    ) -> None:
+        """Показывает diff файла при переходе от дерева A к дереву B.
+
+        База формулируется как A → B. ``commit_diff_base_text`` здесь не
+        используется: он описывает родителя коммита, что для произвольных A/B
+        неверно (ТЗ §39.4 п. 7).
+        """
+        self._open()
+        self.diff_view.show_diff(
+            diff,
+            title=comparison_diff_title(base, target, file_change),
+            base_text=comparison_diff_base_text(base, target),
+        )
+
+    def show_comparison_error(
+        self,
+        base: Commit,
+        target: Commit,
+        file_change: FileChange,
+        message: str,
+    ) -> None:
+        self._show(
+            message,
+            title=comparison_diff_title(base, target, file_change),
+            base_text=comparison_diff_base_text(base, target),
+        )
+
     # --- общее ---
 
     def hide_overlay(self) -> None:
@@ -247,7 +288,7 @@ class DiffOverlay(QWidget):
 
 
 def commit_diff_title(file_change: FileChange) -> str:
-    return f"{_display_path(file_change)} — {_change_label(file_change)}"
+    return f"{display_path(file_change)} — {change_label(file_change.change_type)}"
 
 
 def commit_diff_base_text(commit: Commit, diff: Diff | None) -> str:
@@ -263,7 +304,7 @@ def commit_diff_base_text(commit: Commit, diff: Diff | None) -> str:
 
 def worktree_diff_title(changed_file: ChangedFile, staged: bool) -> str:
     section = "в индексе" if staged else "вне индекса"
-    return f"{_display_path(changed_file)} — {section}"
+    return f"{display_path(changed_file)} — {section}"
 
 
 def worktree_diff_base_text(changed_file: ChangedFile, staged: bool) -> str:
@@ -285,16 +326,6 @@ def stash_diff_base_text(entry: StashEntry) -> str:
         f"{format_stash_date(entry.created_at)}. Показаны отслеживаемые изменения "
         "и, если они сохранены, untracked-файлы (третий родитель Stash)."
     )
-
-
-def _display_path(change: ChangedFile | FileChange) -> str:
-    if change.old_path:
-        return f"{change.old_path} → {change.path}"
-    return change.path
-
-
-def _change_label(file_change: FileChange) -> str:
-    return _CHANGE_LABELS.get(file_change.change_type, file_change.change_type.value)
 
 
 def _first_parent(commit: Commit) -> str | None:

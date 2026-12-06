@@ -2,16 +2,30 @@
 
 Обычный и merge-коммит сравниваются с **первым** родителем (MVP, FR-DIFF-03).
 Root-коммит сравнивается с пустым деревом — эту команду выбирает Infrastructure.
-Ограничение размера diff задаётся здесь, в Application, а не в виджетах.
+Сравнение двух произвольных коммитов A/B — это ``git diff A B`` (два дерева, без
+merge-base): A — база, B — цель. Ограничение размера diff задаётся здесь, в
+Application, а не в виджетах.
 """
 
 from git_visualizer.application.ports import GitRepositoryFactory
-from git_visualizer.domain.models import Commit, Diff, FileChange, Repository
+from git_visualizer.domain.models import (
+    Commit,
+    CommitComparison,
+    ComparedFile,
+    Diff,
+    DiffSummary,
+    FileChange,
+    Repository,
+)
 
 # Максимальный объём текста diff, передаваемого в Presentation (FR-DIFF-05).
 # 200 000 символов — компромисс между читаемостью и отзывчивостью GUI; полный diff
 # остаётся доступным через Git, приложение показывает признак обрезки.
 DEFAULT_MAX_DIFF_CHARS = 200_000
+
+# Таймаут сравнения двух коммитов (ТЗ §37.4): два вызова списка файлов и один
+# diff файла. Значение передаётся в порт явно, как у remote-операций.
+DEFAULT_COMPARISON_TIMEOUT_SECONDS = 120.0
 
 
 def truncate_diff_text(text: str, max_chars: int) -> tuple[str, bool]:
@@ -88,6 +102,84 @@ class DiffService:
             old_path=file_change.old_path,
             max_chars=self._max_diff_chars,
         )
+
+    def compare_commits(
+        self,
+        repository: Repository,
+        base: Commit,
+        target: Commit,
+        *,
+        timeout: float = DEFAULT_COMPARISON_TIMEOUT_SECONDS,
+    ) -> CommitComparison:
+        """Сравнивает два дерева: от ``base`` (A) к ``target`` (B).
+
+        Сравнение направленное и не использует merge-base; root-коммит — обычный
+        коммит со своим деревом. Сводка считает изменённые файлы, суммы строк
+        только по текстовым изменениям и отдельно количество бинарных файлов.
+        Одинаковые деревья дают пустой список и нулевую сводку.
+
+        :raises ValueError: A и B — один и тот же коммит.
+        :raises GitError: ошибка запуска или выполнения Git (пробрасывается).
+        :raises GitOutputParseError: вывод Git не удалось разобрать.
+        """
+        _require_different_commits(base, target)
+        git = self._git_repository_factory(repository.path)
+        files = git.get_commit_comparison_files(
+            base_hash=base.hash,
+            target_hash=target.hash,
+            timeout=timeout,
+        )
+        return CommitComparison(files=files, summary=_summarize(files))
+
+    def get_comparison_diff(
+        self,
+        repository: Repository,
+        base: Commit,
+        target: Commit,
+        file_change: FileChange,
+        *,
+        timeout: float = DEFAULT_COMPARISON_TIMEOUT_SECONDS,
+    ) -> Diff:
+        """Unified diff одного файла при переходе от A к B.
+
+        ``Diff.base_commit_hash`` равен hash A — базе сравнения, а не родителю.
+        Для rename/copy Infrastructure передаёт оба пути.
+
+        :raises ValueError: A и B — один и тот же коммит.
+        :raises GitError: ошибка запуска или выполнения Git (пробрасывается).
+        """
+        _require_different_commits(base, target)
+        git = self._git_repository_factory(repository.path)
+        return git.get_commit_comparison_diff(
+            base_hash=base.hash,
+            target_hash=target.hash,
+            path=file_change.path,
+            old_path=file_change.old_path,
+            max_chars=self._max_diff_chars,
+            timeout=timeout,
+        )
+
+
+def _require_different_commits(base: Commit, target: Commit) -> None:
+    """Сравнение коммита с самим собой запрещено и в Application (ТЗ §39.3 п. 3)."""
+    if base.hash == target.hash:
+        raise ValueError("Cannot compare a commit with itself")
+
+
+def _summarize(files: tuple[ComparedFile, ...]) -> DiffSummary:
+    """Сводка сравнения: строки текстовых файлов и отдельно binary."""
+    additions = sum(
+        file.additions for file in files if file.additions is not None
+    )
+    deletions = sum(
+        file.deletions for file in files if file.deletions is not None
+    )
+    return DiffSummary(
+        changed_files=len(files),
+        additions=additions,
+        deletions=deletions,
+        binary_files=sum(1 for file in files if file.is_binary),
+    )
 
 
 def _first_parent(commit: Commit) -> str | None:

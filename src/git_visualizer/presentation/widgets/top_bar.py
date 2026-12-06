@@ -102,6 +102,9 @@ class TopBar(QFrame):
     push_requested = Signal()
     remote_settings_requested = Signal()
     identity_settings_requested = Signal()
+    # Сброс выбранной точки сравнения A (FR-DIFF-09). Состояние живёт в
+    # MainWindow, панель только сообщает о нажатии кнопки.
+    compare_base_reset_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -112,6 +115,7 @@ class TopBar(QFrame):
         self._busy = False
         self._repository: Repository | None = None
         self._remote_names: tuple[str, ...] = ()
+        self._compare_base_hash: str | None = None
 
         self.app_title_label = QLabel("Git Visualizer")
         self.app_title_label.setObjectName("app_title_label")
@@ -214,6 +218,33 @@ class TopBar(QFrame):
             self.identity_settings_requested
         )
 
+        # Компактная метка точки A: короткий hash и кнопка сброса. Метка не
+        # содержит длинных подписей, чтобы не расширять верхнюю панель без
+        # необходимости; полный hash — в подсказке (ТЗ §40.3, §40.9).
+        self.compare_base_indicator = QWidget(self)
+        self.compare_base_indicator.setObjectName("compare_base_indicator")
+        indicator_layout = QHBoxLayout(self.compare_base_indicator)
+        indicator_layout.setContentsMargins(0, 0, 0, 0)
+        indicator_layout.setSpacing(4)
+        self.compare_base_label = QLabel(self.compare_base_indicator)
+        self.compare_base_label.setObjectName("compare_base_label")
+        self.compare_base_label.setStyleSheet(
+            "color: #92400e; background: #fef3c7; border-radius: 4px;"
+            " padding: 1px 4px; font-size: 12px;"
+        )
+        self.compare_base_reset_button = QPushButton(
+            "✕", self.compare_base_indicator
+        )
+        self.compare_base_reset_button.setObjectName("compare_base_reset_button")
+        self.compare_base_reset_button.setFixedSize(18, 18)
+        self.compare_base_reset_button.setToolTip("Сбросить точку A сравнения")
+        self.compare_base_reset_button.clicked.connect(
+            self.compare_base_reset_requested
+        )
+        indicator_layout.addWidget(self.compare_base_label)
+        indicator_layout.addWidget(self.compare_base_reset_button)
+        self.compare_base_indicator.hide()
+
         self.refresh_button = self._make_action_button("Обновить", "refresh_button")
         self.refresh_button.setToolTip("Обновить историю репозитория")
         self.refresh_button.clicked.connect(self.refresh_requested)
@@ -239,6 +270,7 @@ class TopBar(QFrame):
         layout.addWidget(self.remote_combo)
         layout.addWidget(self.remote_settings_button)
         layout.addWidget(self.identity_settings_button)
+        layout.addWidget(self.compare_base_indicator)
         layout.addStretch(1)
         layout.addWidget(self.remote_status_label)
         layout.addWidget(self.status_label)
@@ -347,6 +379,31 @@ class TopBar(QFrame):
         )
         self._update_action_states()
 
+    def set_compare_base(self, commit_hash: str | None) -> None:
+        """Показывает компактную метку точки A или скрывает её (``None``).
+
+        Метка содержит только короткий hash: полный hash и назначение точки —
+        в подсказке. Сброс выполняет отдельная кнопка, которая сообщает
+        ``compare_base_reset_requested``; сама панель сравнение не запускает.
+        """
+        self._compare_base_hash = commit_hash
+        if commit_hash is None:
+            self.compare_base_label.clear()
+            self.compare_base_label.setToolTip("")
+            self.compare_base_indicator.hide()
+            return
+        short = commit_hash[:7]
+        self.compare_base_label.setText(f"A: {short}")
+        self.compare_base_label.setToolTip(
+            f"Точка A: {commit_hash}\n"
+            "Сравнение выполняется от A к выбранному коммиту B."
+        )
+        self.compare_base_indicator.show()
+
+    def clear_compare_base(self) -> None:
+        """Убирает метку A (сброс выбора или закрытие репозитория)."""
+        self.set_compare_base(None)
+
     def clear(self) -> None:
         self._has_repository = False
         self._repository = None
@@ -356,6 +413,7 @@ class TopBar(QFrame):
         self.branch_label.setText("Ветка: —")
         self.branch_label.setToolTip("")
         self.clear_branch_tracking()
+        self.clear_compare_base()
         self.remote_combo.blockSignals(True)
         self.remote_combo.clear()
         self.remote_combo.blockSignals(False)
@@ -429,6 +487,11 @@ class TopBar(QFrame):
     def remote_names(self) -> tuple[str, ...]:
         """Имена настроенных remote в порядке Git."""
         return self._remote_names
+
+    @property
+    def compare_base_hash(self) -> str | None:
+        """Hash выбранной точки A или ``None``."""
+        return self._compare_base_hash
 
     @property
     def selected_remote(self) -> str | None:

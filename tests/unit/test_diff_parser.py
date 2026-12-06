@@ -20,10 +20,14 @@ from git_visualizer.infrastructure.git.git_errors import GitOutputParseError
 from git_visualizer.infrastructure.git.git_parser import (
     is_binary_diff,
     parse_name_status,
+    parse_numstat,
     parse_unified_diff,
 )
 from git_visualizer.infrastructure.git.git_repository import (
     GitRepository,
+    build_commit_comparison_diff_arguments,
+    build_commit_comparison_files_arguments,
+    build_commit_comparison_numstat_arguments,
     build_commit_diff_arguments,
     build_commit_files_arguments,
     build_partial_worktree_diff_arguments,
@@ -670,3 +674,254 @@ def test_repository_rejects_non_positive_partial_diff_limit() -> None:
         )
 
     assert runner.calls == []
+
+
+# --- Сравнение коммитов A/B: numstat и argv ---
+
+
+def test_parse_numstat_text_and_binary_rows() -> None:
+    output = "3\t4\tfile.txt\0-\t-\timage.bin\0"
+
+    assert parse_numstat(output) == ((3, 4), (None, None))
+
+
+def test_parse_numstat_rename_and_copy_have_empty_path_field() -> None:
+    output = (
+        "0\t0\t\0old name.txt\0new name.txt\0"
+        "-\t-\t\0source.bin\0copy.bin\0"
+    )
+
+    assert parse_numstat(output) == ((0, 0), (None, None))
+
+
+def test_parse_numstat_keeps_unusual_paths() -> None:
+    paths = (
+        "папка/файл.txt",
+        "with space.txt",
+        "with\ttab.txt",
+        "with\nnewline.txt",
+        "-leading-dash.txt",
+        "[ab].txt",
+    )
+    output = "".join(f"1\t0\t{path}\0" for path in paths)
+
+    assert parse_numstat(output) == tuple((1, 0) for _ in paths)
+
+
+def test_empty_numstat_output_is_empty() -> None:
+    assert parse_numstat("") == ()
+
+
+@pytest.mark.parametrize(
+    "output",
+    (
+        "1\t2\0",
+        "1\tx\tfile.txt\0",
+        "-\t2\tfile.txt\0",
+        "1\t2\t\0only-old.txt\0",
+        "1\t2\t\0\0new.txt\0",
+        "\0",
+    ),
+)
+def test_invalid_numstat_is_parse_error(output: str) -> None:
+    with pytest.raises(GitOutputParseError):
+        parse_numstat(output, command=("git", "diff"))
+
+
+def test_comparison_files_arguments_use_renames_and_copies() -> None:
+    arguments = build_commit_comparison_files_arguments(
+        base_hash=H1, target_hash=H2
+    )
+
+    assert arguments == [
+        "diff",
+        "--name-status",
+        "-z",
+        "--find-renames",
+        "--find-copies-harder",
+        "--no-ext-diff",
+        "--no-color",
+        "--no-textconv",
+        H1,
+        H2,
+        "--",
+    ]
+
+
+def test_comparison_numstat_arguments_match_name_status_flags() -> None:
+    arguments = build_commit_comparison_numstat_arguments(
+        base_hash=H1, target_hash=H2
+    )
+
+    assert arguments == [
+        "diff",
+        "--numstat",
+        "-z",
+        "--find-renames",
+        "--find-copies-harder",
+        "--no-ext-diff",
+        "--no-color",
+        "--no-textconv",
+        H1,
+        H2,
+        "--",
+    ]
+
+
+def test_comparison_diff_arguments_pass_both_paths_as_argv() -> None:
+    arguments = build_commit_comparison_diff_arguments(
+        base_hash=H1,
+        target_hash=H2,
+        paths=["old name.txt", "new name.txt"],
+    )
+
+    assert arguments[:10] == [
+        "-c",
+        "core.quotePath=false",
+        "--literal-pathspecs",
+        "diff",
+        "--no-ext-diff",
+        "--no-color",
+        "--no-textconv",
+        H1,
+        H2,
+        "--",
+    ]
+    assert arguments[-2:] == ["old name.txt", "new name.txt"]
+
+
+def test_comparison_diff_arguments_require_a_path() -> None:
+    with pytest.raises(ValueError):
+        build_commit_comparison_diff_arguments(
+            base_hash=H1, target_hash=H2, paths=[]
+        )
+
+
+class QueuedRunner:
+    """Возвращает заранее заданные результаты и запоминает argv и таймауты."""
+
+    def __init__(self, results: list[GitResult]) -> None:
+        self.results = list(results)
+        self.calls: list[tuple[list[str], float | None]] = []
+
+    def run(self, args, *, cwd=None, check=True, timeout=None):
+        self.calls.append((list(args), timeout))
+        return self.results.pop(0)
+
+
+def git_result(output: str) -> GitResult:
+    return GitResult(
+        command=("git", "diff"),
+        returncode=0,
+        stdout=output,
+        stderr="",
+    )
+
+
+def test_repository_combines_name_status_and_numstat_by_index() -> None:
+    runner = QueuedRunner(
+        [
+            git_result("R100\0old.txt\0new.txt\0M\0plain.txt\0"),
+            git_result("5\t2\t\0old.txt\0new.txt\0-\t-\tplain.txt\0"),
+        ]
+    )
+    repository = GitRepository(runner, Path("repo"))
+
+    files = repository.get_commit_comparison_files(
+        base_hash=H1, target_hash=H2, timeout=12.5
+    )
+
+    assert [
+        (f.change.path, f.change.old_path, f.additions, f.deletions)
+        for f in files
+    ] == [
+        ("new.txt", "old.txt", 5, 2),
+        ("plain.txt", None, None, None),
+    ]
+    assert files[0].change.change_type is FileChangeType.RENAMED
+    assert files[0].is_binary is False
+    assert files[1].is_binary is True
+    assert runner.calls[0][1] == 12.5
+    assert runner.calls[1][1] == 12.5
+    assert runner.calls[0][0][3:5] == ["--find-renames", "--find-copies-harder"]
+    assert runner.calls[1][0][3:5] == ["--find-renames", "--find-copies-harder"]
+
+
+def test_repository_rejects_mismatched_comparison_row_counts() -> None:
+    runner = QueuedRunner(
+        [
+            git_result("M\0one.txt\0M\0two.txt\0"),
+            git_result("1\t1\tone.txt\0"),
+        ]
+    )
+    repository = GitRepository(runner, Path("repo"))
+
+    with pytest.raises(GitOutputParseError):
+        repository.get_commit_comparison_files(
+            base_hash=H1, target_hash=H2, timeout=1.0
+        )
+
+
+def test_repository_comparison_diff_uses_base_and_both_paths() -> None:
+    runner = QueuedRunner([git_result("diff --git a/old b/new\n")])
+    repository = GitRepository(runner, Path("repo"))
+
+    diff = repository.get_commit_comparison_diff(
+        base_hash=H1,
+        target_hash=H2,
+        path="new name.txt",
+        old_path="old name.txt",
+        max_chars=1000,
+        timeout=7.0,
+    )
+
+    assert diff.base_commit_hash == H1
+    assert diff.old_path == "old name.txt"
+    assert runner.calls[0][1] == 7.0
+    assert runner.calls[0][0][-2:] == ["old name.txt", "new name.txt"]
+
+
+def test_repository_comparison_diff_flags_binary_and_truncation() -> None:
+    binary_runner = QueuedRunner(
+        [git_result("diff --git a/x b/x\nBinary files a/x and b/x differ\n")]
+    )
+    binary = GitRepository(
+        binary_runner, Path("repo")
+    ).get_commit_comparison_diff(
+        base_hash=H1,
+        target_hash=H2,
+        path="x",
+        old_path=None,
+        max_chars=1000,
+        timeout=1.0,
+    )
+    assert binary.is_binary is True
+    assert binary.text == ""
+
+    text_runner = QueuedRunner([git_result("line1\nline2\nline3\n")])
+    truncated = GitRepository(
+        text_runner, Path("repo")
+    ).get_commit_comparison_diff(
+        base_hash=H1,
+        target_hash=H2,
+        path="x",
+        old_path=None,
+        max_chars=10,
+        timeout=1.0,
+    )
+    assert truncated.is_truncated is True
+    assert truncated.text == "line1\n"
+
+
+def test_repository_comparison_diff_rejects_non_positive_limit() -> None:
+    repository = GitRepository(QueuedRunner([]), Path("repo"))
+
+    with pytest.raises(ValueError):
+        repository.get_commit_comparison_diff(
+            base_hash=H1,
+            target_hash=H2,
+            path="x",
+            old_path=None,
+            max_chars=0,
+            timeout=1.0,
+        )

@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QGraphicsPathItem,
     QGraphicsScene,
     QGraphicsView,
+    QMenu,
     QStyleOptionGraphicsItem,
     QWidget,
 )
@@ -140,6 +141,9 @@ class GraphView(QGraphicsView):
     # Испускается после того, как сцена полностью построена. Для маленьких
     # графов — синхронно из set_graph, для больших — из следующего цикла event loop.
     graph_ready = Signal()
+    # Контекстное меню узла: выбрать коммит как точку A или сравнить с ней (FR-DIFF-09).
+    compare_base_requested = Signal(str)
+    compare_with_base_requested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -153,6 +157,9 @@ class GraphView(QGraphicsView):
         self._graph_rect = QRectF()
         self._selected_hash: str | None = None
         self._highlighted_label: _RefLabelItem | None = None
+        # Выбранная точка сравнения A: нужна только для доступности действия
+        # «Сравнить с A» в контекстном меню. Само состояние ведёт MainWindow.
+        self._compare_base_hash: str | None = None
         self._panning = False
         self._pan_start = QPoint()
         # Нажатие ЛКМ по пустому месту сначала считается возможным кликом:
@@ -437,6 +444,7 @@ class GraphView(QGraphicsView):
 
     def clear(self) -> None:
         """Очищает сцену и показывает пустое состояние."""
+        self._compare_base_hash = None
         self._reset_scene()
         self._show_empty_state()
 
@@ -621,6 +629,52 @@ class GraphView(QGraphicsView):
         label = self._highlighted_label
         return None if label is None else label.label.full_name
 
+    def set_compare_base(self, commit_hash: str | None) -> None:
+        """Запоминает точку A для контекстного меню.
+
+        Граф не хранит результатов сравнения и не запускает Git: значение нужно
+        только для того, чтобы действие «Сравнить с A» было доступно на другом
+        узле и недоступно на самом A (ТЗ §39.3).
+        """
+        self._compare_base_hash = commit_hash
+
+    @property
+    def compare_base_hash(self) -> str | None:
+        """Hash точки A или ``None``, если точка не выбрана."""
+        return self._compare_base_hash
+
+    def build_commit_menu(self, commit_hash: str) -> QMenu:
+        """Создаёт контекстное меню узла коммита (FR-DIFF-09).
+
+        Пункты: «Выбрать как A» и «Сравнить с A». Сравнение с самим собой
+        недоступно: для узла A действие отключено, а без выбранной точки A —
+        отключено на любом узле. Меню только испускает сигналы; проверку и
+        запуск сравнения выполняет MainWindow/Application.
+        """
+        menu = QMenu(self)
+        choose_action = menu.addAction("Выбрать как A")
+        choose_action.setObjectName("graph_choose_compare_base")
+        choose_action.triggered.connect(
+            lambda _checked=False, h=commit_hash: self.compare_base_requested.emit(h)
+        )
+
+        compare_action = menu.addAction("Сравнить с A")
+        compare_action.setObjectName("graph_compare_with_base")
+        compare_action.setEnabled(
+            self._compare_base_hash is not None
+            and self._compare_base_hash != commit_hash
+        )
+        if self._compare_base_hash is None:
+            compare_action.setToolTip("Сначала выберите точку A на другом коммите.")
+        elif self._compare_base_hash == commit_hash:
+            compare_action.setToolTip(
+                "Это выбранная точка A: сравнение с собой запрещено."
+            )
+        compare_action.triggered.connect(
+            lambda _checked=False, h=commit_hash: self.compare_with_base_requested.emit(h)
+        )
+        return menu
+
     def _ensure_labels_visible(self) -> None:
         """Доводит масштаб до читаемого, если подписи скрыты сильным отдалением."""
         if self._labels_visible or not self._label_items:
@@ -747,6 +801,16 @@ class GraphView(QGraphicsView):
             event.accept()
             return
         super().mouseReleaseEvent(event)
+
+    def contextMenuEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        """Контекстное меню узла коммита: выбор точки A и сравнение с ней."""
+        item = self._node_at(event.pos())
+        if item is None:
+            event.ignore()
+            return
+        menu = self.build_commit_menu(item.commit_hash)
+        menu.exec(event.globalPos())
+        event.accept()
 
     def resizeEvent(self, event) -> None:  # noqa: N802 (Qt API)
         if not self._node_items:

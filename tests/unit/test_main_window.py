@@ -44,7 +44,10 @@ from git_visualizer.domain.models import (
     Branch,
     ChangedFile,
     Commit,
+    CommitComparison,
+    ComparedFile,
     Diff,
+    DiffSummary,
     FileChange,
     GitIdentity,
     GitIdentityValue,
@@ -353,11 +356,27 @@ class FakeDiffService:
         *,
         files_error: BaseException | None = None,
         diff_error: BaseException | None = None,
+        comparison: CommitComparison | None = None,
+        comparison_error: BaseException | None = None,
+        comparison_diff: Diff | None = None,
+        comparison_gate: threading.Event | None = None,
+        comparison_started: threading.Event | None = None,
+        comparison_diff_gate: threading.Event | None = None,
+        comparison_diff_started: threading.Event | None = None,
     ) -> None:
         self.files = files
         self.diff = diff
         self.files_error = files_error
         self.diff_error = diff_error
+        self.comparison = comparison
+        self.comparison_error = comparison_error
+        self.comparison_diff = comparison_diff
+        self._comparison_gate = comparison_gate
+        self._comparison_started = comparison_started
+        self._comparison_diff_gate = comparison_diff_gate
+        self._comparison_diff_started = comparison_diff_started
+        self.compare_calls: list[tuple[str, str]] = []
+        self.comparison_diff_calls: list[dict[str, object]] = []
 
     def get_commit_files(
         self, repository: Repository, commit: Commit
@@ -373,6 +392,60 @@ class FakeDiffService:
             raise self.diff_error
         assert self.diff is not None
         return self.diff
+
+    def compare_commits(
+        self,
+        repository: Repository,
+        base: Commit,
+        target: Commit,
+        *,
+        timeout: float = 120.0,
+    ) -> CommitComparison:
+        self.compare_calls.append((base.hash, target.hash))
+        if self._comparison_started is not None:
+            self._comparison_started.set()
+        if self._comparison_gate is not None:
+            assert self._comparison_gate.wait(5.0)
+        if self.comparison_error is not None:
+            raise self.comparison_error
+        if self.comparison is None:
+            return CommitComparison(
+                files=(),
+                summary=DiffSummary(
+                    changed_files=0,
+                    additions=0,
+                    deletions=0,
+                    binary_files=0,
+                ),
+            )
+        return self.comparison
+
+    def get_comparison_diff(
+        self,
+        repository: Repository,
+        base: Commit,
+        target: Commit,
+        file_change: FileChange,
+        *,
+        timeout: float = 120.0,
+    ) -> Diff:
+        self.comparison_diff_calls.append(
+            {
+                "base_hash": base.hash,
+                "target_hash": target.hash,
+                "path": file_change.path,
+                "old_path": file_change.old_path,
+                "timeout": timeout,
+            }
+        )
+        if self._comparison_diff_started is not None:
+            self._comparison_diff_started.set()
+        if self._comparison_diff_gate is not None:
+            assert self._comparison_diff_gate.wait(5.0)
+        if self.diff_error is not None:
+            raise self.diff_error
+        assert self.comparison_diff is not None
+        return self.comparison_diff
 
 
 class FakeChangesService:
@@ -678,6 +751,13 @@ def build_controller(
     diff: Diff | None = None,
     files_error: BaseException | None = None,
     diff_error: BaseException | None = None,
+    comparison: CommitComparison | None = None,
+    comparison_error: BaseException | None = None,
+    comparison_diff: Diff | None = None,
+    comparison_gate: threading.Event | None = None,
+    comparison_started: threading.Event | None = None,
+    comparison_diff_gate: threading.Event | None = None,
+    comparison_diff_started: threading.Event | None = None,
     environment: GitEnvironment | None = None,
     environment_error: BaseException | None = None,
     changes_service: FakeChangesService | None = None,
@@ -703,7 +783,17 @@ def build_controller(
         tag_service=tag_service or FakeTagService(),
         graph_service=GraphService(),
         diff_service=FakeDiffService(
-            files, diff, files_error=files_error, diff_error=diff_error
+            files,
+            diff,
+            files_error=files_error,
+            diff_error=diff_error,
+            comparison=comparison,
+            comparison_error=comparison_error,
+            comparison_diff=comparison_diff,
+            comparison_gate=comparison_gate,
+            comparison_started=comparison_started,
+            comparison_diff_gate=comparison_diff_gate,
+            comparison_diff_started=comparison_diff_started,
         ),
         changes_service=changes_service or FakeChangesService(),
         commit_service=commit_service or FakeCommitService(),
@@ -5359,4 +5449,398 @@ def test_search_git_failure_is_reported_with_details_dialog(
         assert errors[0][1] is error
         assert "Git завершился с ошибкой" in overlay.status_label.text()
     finally:
+        window.close()
+
+
+# --- сравнение коммитов A/B (FR-DIFF-09, FR-DIFF-10) ---
+
+
+def comparison_fixture() -> tuple[Commit, Commit, CommitComparison]:
+    base = make_commit("a", subject="Base commit")
+    target = make_commit("b", parents=(base.hash,), subject="Target commit")
+    comparison = CommitComparison(
+        files=(
+            ComparedFile(
+                change=FileChange(
+                    path="file0.txt", change_type=FileChangeType.MODIFIED
+                ),
+                additions=2,
+                deletions=1,
+            ),
+            ComparedFile(
+                change=FileChange(
+                    path="image.bin", change_type=FileChangeType.ADDED
+                ),
+                additions=None,
+                deletions=None,
+            ),
+        ),
+        summary=DiffSummary(
+            changed_files=2, additions=2, deletions=1, binary_files=1
+        ),
+    )
+    return base, target, comparison
+
+
+def comparison_diff_fixture(base: Commit) -> Diff:
+    return Diff(
+        path="file0.txt",
+        text=(
+            "diff --git a/file0.txt b/file0.txt\n"
+            "--- a/file0.txt\n"
+            "+++ b/file0.txt\n"
+            "@@ -1 +1 @@\n"
+            "-old\n"
+            "+new\n"
+        ),
+        base_commit_hash=base.hash,
+    )
+
+
+def open_comparison_window(
+    qt_app,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    comparison: CommitComparison | None = None,
+    comparison_diff: Diff | None = None,
+    comparison_gate: threading.Event | None = None,
+    comparison_started: threading.Event | None = None,
+    comparison_diff_gate: threading.Event | None = None,
+    comparison_diff_started: threading.Event | None = None,
+    comparison_error: BaseException | None = None,
+) -> tuple[MainWindow, RepositoryController, Commit, Commit]:
+    base, target, default_comparison = comparison_fixture()
+    controller, _ = build_controller(
+        repository=make_repository(tmp_path, head_commit=target.hash),
+        commits=(target, base),
+        branches=(
+            Branch(
+                name="main",
+                is_remote=False,
+                is_current=True,
+                commit_hash=target.hash,
+            ),
+        ),
+        comparison=comparison if comparison is not None else default_comparison,
+        comparison_diff=(
+            comparison_diff
+            if comparison_diff is not None
+            else comparison_diff_fixture(base)
+        ),
+        comparison_gate=comparison_gate,
+        comparison_started=comparison_started,
+        comparison_diff_gate=comparison_diff_gate,
+        comparison_diff_started=comparison_diff_started,
+        comparison_error=comparison_error,
+    )
+    patch_folder_dialog(monkeypatch, tmp_path)
+    window = MainWindow(controller, memory_settings())
+    window.resize(1280, 800)
+    window.show()
+    window.start_screen.open_button.click()
+    wait_until(
+        qt_app,
+        lambda: window.workspace_page.workspace_data is not None
+        and window.workspace_page.graph_view.commit_count == 2,
+    )
+    return window, controller, base, target
+
+
+def test_compare_base_selection_updates_top_bar_and_graph(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, _, base, _ = open_comparison_window(qt_app, tmp_path, monkeypatch)
+    graph = window.workspace_page.graph_view
+    top_bar = window.workspace_page.top_bar
+    try:
+        graph.compare_base_requested.emit(base.hash)
+        qt_app.processEvents()
+
+        assert window._compare_base_hash == base.hash
+        assert graph.compare_base_hash == base.hash
+        assert not top_bar.compare_base_indicator.isHidden()
+        assert top_bar.compare_base_label.text() == f"A: {base.short_hash}"
+
+        top_bar.compare_base_reset_button.click()
+        qt_app.processEvents()
+
+        assert window._compare_base_hash is None
+        assert graph.compare_base_hash is None
+        assert top_bar.compare_base_indicator.isHidden()
+        assert window.comparison_overlay.isHidden()
+    finally:
+        window.close()
+
+
+def test_compare_with_a_opens_comparison_and_diff_with_direction(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, controller, base, target = open_comparison_window(
+        qt_app, tmp_path, monkeypatch
+    )
+    overlay = window.comparison_overlay
+    graph = window.workspace_page.graph_view
+    try:
+        graph.compare_base_requested.emit(base.hash)
+        graph.compare_with_base_requested.emit(target.hash)
+        wait_until(qt_app, lambda: overlay.comparison is not None)
+
+        assert not overlay.isHidden()
+        assert overlay.base_commit is not None
+        assert overlay.target_commit is not None
+        assert overlay.base_commit.hash == base.hash
+        assert overlay.target_commit.hash == target.hash
+        assert overlay.files_tree.topLevelItemCount() == 2
+        assert "Файлов: 2" in overlay.summary_label.text()
+        assert "Бинарных файлов: 1" in overlay.summary_label.text()
+        assert controller._diff_service.compare_calls == [
+            (base.hash, target.hash)
+        ]
+
+        overlay.files_tree.setCurrentItem(overlay.files_tree.topLevelItem(0))
+        overlay.open_diff_button.click()
+        wait_until(
+            qt_app,
+            lambda: not window.diff_overlay.isHidden()
+            and bool(window.diff_overlay.diff_view.text),
+        )
+
+        base_text = window.diff_overlay.diff_view.base_label.text()
+        header = window.diff_overlay.diff_view.header_label.text()
+        assert window._diff_overlay_kind == "comparison"
+        assert "A → B" in base_text
+        assert base.short_hash in base_text
+        assert target.short_hash in base_text
+        assert "A (" in header and "B (" in header
+        assert "родител" not in base_text.lower()
+        assert "родител" not in header.lower()
+        assert "+new" in window.diff_overlay.diff_view.text
+
+        # Закрытие окна сравнения закрывает и открытый diff сравнения.
+        overlay.close_button.click()
+        qt_app.processEvents()
+        assert overlay.isHidden()
+        assert window.diff_overlay.isHidden()
+    finally:
+        window.close()
+
+
+def test_compare_commit_with_itself_is_rejected_in_ui(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, controller, base, _ = open_comparison_window(
+        qt_app, tmp_path, monkeypatch
+    )
+    graph = window.workspace_page.graph_view
+    try:
+        graph.compare_base_requested.emit(base.hash)
+        graph.compare_with_base_requested.emit(base.hash)
+        qt_app.processEvents()
+
+        assert controller._diff_service.compare_calls == []
+        assert window.comparison_overlay.isHidden()
+        assert "с самим собой" in window.statusBar().currentMessage()
+    finally:
+        window.close()
+
+
+def test_equal_trees_show_no_changes(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    empty = CommitComparison(
+        files=(),
+        summary=DiffSummary(
+            changed_files=0, additions=0, deletions=0, binary_files=0
+        ),
+    )
+    window, _, base, target = open_comparison_window(
+        qt_app, tmp_path, monkeypatch, comparison=empty
+    )
+    overlay = window.comparison_overlay
+    graph = window.workspace_page.graph_view
+    try:
+        graph.compare_base_requested.emit(base.hash)
+        graph.compare_with_base_requested.emit(target.hash)
+        wait_until(qt_app, lambda: overlay.comparison is not None)
+
+        assert overlay.files_tree.topLevelItemCount() == 0
+        assert overlay.summary_label.text() == "Изменений нет"
+        assert not overlay.open_diff_button.isEnabled()
+    finally:
+        window.close()
+
+
+def test_stale_comparison_result_is_dropped_after_overlay_close(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate = threading.Event()
+    started = threading.Event()
+    window, controller, base, target = open_comparison_window(
+        qt_app,
+        tmp_path,
+        monkeypatch,
+        comparison_gate=gate,
+        comparison_started=started,
+    )
+    overlay = window.comparison_overlay
+    graph = window.workspace_page.graph_view
+    try:
+        graph.compare_base_requested.emit(base.hash)
+        graph.compare_with_base_requested.emit(target.hash)
+        wait_until(qt_app, started.is_set)
+
+        overlay.close_button.click()
+        qt_app.processEvents()
+        assert overlay.isHidden()
+
+        gate.set()
+        wait_until(
+            qt_app, lambda: "commit-comparison" not in controller.active_task_names()
+        )
+        qt_app.processEvents()
+
+        assert overlay.isHidden()
+        assert overlay.comparison is None
+        assert window._comparison_base is None
+    finally:
+        gate.set()
+        window.close()
+
+
+def test_repository_close_resets_compare_point_and_overlay(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, controller, base, target = open_comparison_window(
+        qt_app, tmp_path, monkeypatch
+    )
+    overlay = window.comparison_overlay
+    graph = window.workspace_page.graph_view
+    try:
+        graph.compare_base_requested.emit(base.hash)
+        graph.compare_with_base_requested.emit(target.hash)
+        wait_until(qt_app, lambda: overlay.comparison is not None)
+
+        controller.close_repository()
+        qt_app.processEvents()
+
+        assert overlay.isHidden()
+        assert graph.compare_base_hash is None
+        assert window.workspace_page.top_bar.compare_base_indicator.isHidden()
+        assert window._compare_base_hash is None
+    finally:
+        window.close()
+
+
+def test_stale_comparison_diff_is_dropped_after_overlay_close(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate = threading.Event()
+    started = threading.Event()
+    window, controller, base, target = open_comparison_window(
+        qt_app,
+        tmp_path,
+        monkeypatch,
+        comparison_diff_gate=gate,
+        comparison_diff_started=started,
+    )
+    overlay = window.comparison_overlay
+    graph = window.workspace_page.graph_view
+    try:
+        graph.compare_base_requested.emit(base.hash)
+        graph.compare_with_base_requested.emit(target.hash)
+        wait_until(qt_app, lambda: overlay.comparison is not None)
+
+        overlay.files_tree.setCurrentItem(overlay.files_tree.topLevelItem(0))
+        overlay.open_diff_button.click()
+        wait_until(qt_app, started.is_set)
+        assert not window.diff_overlay.isHidden()
+
+        overlay.close_button.click()
+        qt_app.processEvents()
+        assert overlay.isHidden()
+        assert window.diff_overlay.isHidden()
+
+        gate.set()
+        wait_until(
+            qt_app,
+            lambda: "comparison-file-diff" not in controller.active_task_names(),
+        )
+        qt_app.processEvents()
+
+        assert window.diff_overlay.isHidden(), "поздний diff не открывает overlay"
+        assert window._diff_overlay_kind is None
+    finally:
+        gate.set()
+        window.close()
+
+
+def test_comparison_failure_shows_error_state(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    error = GitCommandError(128, command=("git", "diff"))
+    window, _, base, target = open_comparison_window(
+        qt_app,
+        tmp_path,
+        monkeypatch,
+        comparison_error=error,
+    )
+    window._show_error = lambda *args, **kwargs: None
+    overlay = window.comparison_overlay
+    graph = window.workspace_page.graph_view
+    try:
+        graph.compare_base_requested.emit(base.hash)
+        graph.compare_with_base_requested.emit(target.hash)
+        wait_until(
+            qt_app,
+            lambda: "Не удалось сравнить" in overlay.status_label.text(),
+        )
+
+        assert not overlay.isHidden()
+        assert overlay.files_tree.topLevelItemCount() == 0
+        assert "#b91c1c" in overlay.status_label.styleSheet()
+    finally:
+        window.close()
+
+
+def test_switching_file_ignores_late_diff_of_previous_file(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate = threading.Event()
+    started = threading.Event()
+    window, controller, base, target = open_comparison_window(
+        qt_app,
+        tmp_path,
+        monkeypatch,
+        comparison_diff_gate=gate,
+        comparison_diff_started=started,
+    )
+    overlay = window.comparison_overlay
+    graph = window.workspace_page.graph_view
+    try:
+        graph.compare_base_requested.emit(base.hash)
+        graph.compare_with_base_requested.emit(target.hash)
+        wait_until(qt_app, lambda: overlay.comparison is not None)
+
+        first = overlay.files_tree.topLevelItem(0)
+        second = overlay.files_tree.topLevelItem(1)
+        overlay.files_tree.setCurrentItem(first)
+        overlay.open_diff_button.click()
+        wait_until(qt_app, started.is_set)
+
+        overlay.files_tree.setCurrentItem(second)
+        overlay.open_diff_button.click()
+
+        gate.set()
+        wait_until(
+            qt_app,
+            lambda: "comparison-file-diff" not in controller.active_task_names(),
+        )
+        qt_app.processEvents()
+
+        assert not window.diff_overlay.isHidden()
+        assert second.text(0) in window.diff_overlay.diff_view.header_label.text()
+        assert first.text(0) not in window.diff_overlay.diff_view.header_label.text()
+    finally:
+        gate.set()
         window.close()

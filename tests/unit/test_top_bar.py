@@ -438,3 +438,60 @@ def test_new_repository_hides_stale_tracking_until_reloaded(qt_app) -> None:
 
     assert bar.branch_tracking_label.isHidden()
     assert bar.branch_tracking_label.text() == ""
+
+
+# --- точка сравнения A (FR-DIFF-09) ---
+
+
+def test_compare_base_indicator_is_hidden_until_point_is_selected(qt_app) -> None:
+    bar = TopBar()
+
+    assert bar.compare_base_hash is None
+    assert bar.compare_base_indicator.isHidden()
+
+
+def test_compare_base_indicator_shows_short_hash_and_full_tooltip(qt_app) -> None:
+    bar = TopBar()
+    commit_hash = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+
+    bar.set_compare_base(commit_hash)
+
+    assert bar.compare_base_hash == commit_hash
+    assert bar.compare_base_label.text() == "A: a1b2c3d"
+    assert commit_hash in bar.compare_base_label.toolTip()
+    assert not bar.compare_base_indicator.isHidden()
+    assert (
+        bar.compare_base_label.text().count(commit_hash) == 0
+    ), "в компактной метке только короткий hash"
+
+
+def test_compare_base_reset_button_emits_signal(qt_app) -> None:
+    bar = TopBar()
+    bar.set_compare_base("a" * 40)
+    calls: list[bool] = []
+    bar.compare_base_reset_requested.connect(lambda: calls.append(True))
+
+    bar.compare_base_reset_button.click()
+
+    assert calls == [True]
+
+
+def test_clear_hides_compare_base_indicator(qt_app) -> None:
+    bar = TopBar()
+    bar.set_compare_base("a" * 40)
+
+    bar.clear()
+
+    assert bar.compare_base_hash is None
+    assert bar.compare_base_indicator.isHidden()
+    assert bar.compare_base_label.text() == ""
+
+
+def test_compare_base_indicator_follows_identity_button_in_layout(qt_app) -> None:
+    bar = TopBar()
+    layout = bar.layout()
+    assert layout is not None
+
+    assert layout.indexOf(bar.compare_base_indicator) == (
+        layout.indexOf(bar.identity_settings_button) + 1
+    )

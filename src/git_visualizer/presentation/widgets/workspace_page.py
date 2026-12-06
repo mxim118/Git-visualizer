@@ -108,6 +108,9 @@ class WorkspacePage(QWidget):
     tag_show_on_graph_requested = Signal(str)  # полный refs/tags/<name>
     search_commits_requested = Signal()  # открыть окно поиска коммитов
     older_history_requested = Signal()
+    compare_base_requested = Signal(str)  # выбрать коммит как точку A
+    compare_with_base_requested = Signal(str)  # сравнить коммит с точкой A
+    compare_base_reset_requested = Signal()  # сбросить точку A
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -201,6 +204,17 @@ class WorkspacePage(QWidget):
             self.identity_settings_requested
         )
         self.graph_view.commit_selected.connect(self._on_commit_selected)
+        # Сравнение A/B: состояние A живёт в MainWindow, панель и граф только
+        # показывают метку и доступность действий (FR-DIFF-09).
+        self.graph_view.compare_base_requested.connect(
+            self.compare_base_requested
+        )
+        self.graph_view.compare_with_base_requested.connect(
+            self.compare_with_base_requested
+        )
+        self.top_bar.compare_base_reset_requested.connect(
+            self.compare_base_reset_requested
+        )
         # Выбор тега на графе ведёт в существующую секцию «Теги» левой панели:
         # панель раскрывает секцию, выбирает строку по полному ref и прокручивает
         # список. Отдельного списка тегов не создаётся.
@@ -422,6 +436,16 @@ class WorkspacePage(QWidget):
         """Снимает выбор файла коммита (закрытие панели diff или смена коммита)."""
         self._selected_file = None
         self.details_panel.clear_file_selection()
+
+    def set_compare_base(self, commit_hash: str) -> None:
+        """Показывает точку A в TopBar и делает её известной графу."""
+        self.top_bar.set_compare_base(commit_hash)
+        self.graph_view.set_compare_base(commit_hash)
+
+    def clear_compare_base(self) -> None:
+        """Убирает точку A из TopBar и контекстного меню графа."""
+        self.top_bar.clear_compare_base()
+        self.graph_view.set_compare_base(None)
 
     def _on_commit_selected(self, commit_hash: str) -> None:
         self._selected_commit_hash = commit_hash

@@ -25,6 +25,7 @@ from git_visualizer.domain.models import (
     Branch,
     ChangedFile,
     Commit,
+    ComparedFile,
     Diff,
     FileChange,
     FileDiff,
@@ -40,7 +41,10 @@ from git_visualizer.domain.models.diff import (
     UNSUPPORTED_TRUNCATED,
     compute_source_fingerprint,
 )
-from git_visualizer.infrastructure.git.git_errors import GitCommandError
+from git_visualizer.infrastructure.git.git_errors import (
+    GitCommandError,
+    GitOutputParseError,
+)
 from git_visualizer.infrastructure.git.git_parser import (
     BRANCH_FORMAT,
     BRANCH_PATTERNS,
@@ -54,6 +58,7 @@ from git_visualizer.infrastructure.git.git_parser import (
     parse_branches,
     parse_history,
     parse_name_status,
+    parse_numstat,
     parse_remotes,
     parse_rev_list_parents,
     parse_stashes,
@@ -208,6 +213,80 @@ def build_commit_diff_arguments(
         "--no-textconv",
         parent_hash,
         commit_hash,
+        "--",
+        *paths,
+    ]
+
+
+def build_commit_comparison_files_arguments(
+    *, base_hash: str, target_hash: str
+) -> list[str]:
+    """Аргументы списка файлов сравнения двух деревьев (``git diff A B``).
+
+    Порядок значим: A — базовая точка, B — целевая. ``--find-renames`` и
+    ``--find-copies-harder`` повторяют список файлов коммита, чтобы сравнение не
+    расходилось с ним в определении rename/copy. ``-z`` сохраняет пути целиком;
+    ``--`` отсекает всё, что могло бы быть принято за pathspec.
+    """
+    return [
+        "diff",
+        "--name-status",
+        "-z",
+        "--find-renames",
+        "--find-copies-harder",
+        "--no-ext-diff",
+        "--no-color",
+        "--no-textconv",
+        base_hash,
+        target_hash,
+        "--",
+    ]
+
+
+def build_commit_comparison_numstat_arguments(
+    *, base_hash: str, target_hash: str
+) -> list[str]:
+    """Аргументы статистики строк сравнения A/B (``git diff A B --numstat -z``).
+
+    Флаги совпадают с ``--name-status``-вызовом: Git выдаёт записи в одном
+    порядке, поэтому результаты двух вызовов сопоставляются по индексу.
+    """
+    return [
+        "diff",
+        "--numstat",
+        "-z",
+        "--find-renames",
+        "--find-copies-harder",
+        "--no-ext-diff",
+        "--no-color",
+        "--no-textconv",
+        base_hash,
+        target_hash,
+        "--",
+    ]
+
+
+def build_commit_comparison_diff_arguments(
+    *, base_hash: str, target_hash: str, paths: list[str]
+) -> list[str]:
+    """Аргументы unified diff одного файла при сравнении деревьев A/B.
+
+    Для rename/copy передаются оба пути: старый и новый — отдельные argv-элементы
+    после ``--``. ``--literal-pathspecs`` не даёт трактовать имя файла как
+    pathspec-шаблон, ``core.quotePath=false`` сохраняет Unicode в заголовке diff.
+    """
+    if not paths:
+        raise ValueError("At least one path is required for a file diff")
+    return [
+        "-c",
+        "core.quotePath=false",
+        "--literal-pathspecs",
+        "diff",
+        "--no-ext-diff",
+        "--no-color",
+        "--no-textconv",
+        base_hash,
+        target_hash,
         "--",
         *paths,
     ]
@@ -1847,6 +1926,104 @@ class GitRepository:
             old_path=old_path,
             is_truncated=truncated,
             base_commit_hash=parent_hash,
+        )
+
+    def get_commit_comparison_files(
+        self, *, base_hash: str, target_hash: str, timeout: float
+    ) -> tuple[ComparedFile, ...]:
+        """Файлы, изменившиеся при переходе от дерева A (``base``) к B (``target``).
+
+        Выполняются два вызова с одинаковыми ``--find-renames`` и
+        ``--find-copies-harder``: ``--name-status -z`` и ``--numstat -z``. Git
+        выдаёт записи в одном порядке, поэтому они сопоставляются по индексу.
+        Число записей обязано совпасть: иначе это ``GitOutputParseError``, а не
+        молчаливое расхождение путей и статистики.
+
+        Пустой кортеж — деревья совпадают. Для бинарного файла ``additions`` и
+        ``deletions`` — ``None``, а не нули.
+
+        :param timeout: таймаут каждого вызова; передаётся в ``GitRunner`` явно.
+        :raises GitCommandError: команда Git завершилась с ошибкой.
+        :raises GitTimeoutError: сравнение не уложилось в ``timeout``.
+        :raises GitOutputParseError: вывод не разобран или число записей разошлось.
+        """
+        names_result = self._run(
+            build_commit_comparison_files_arguments(
+                base_hash=base_hash, target_hash=target_hash
+            ),
+            timeout=timeout,
+        )
+        changes = parse_name_status(
+            names_result.stdout, command=names_result.command
+        )
+        counts_result = self._run(
+            build_commit_comparison_numstat_arguments(
+                base_hash=base_hash, target_hash=target_hash
+            ),
+            timeout=timeout,
+        )
+        counts = parse_numstat(counts_result.stdout, command=counts_result.command)
+        if len(changes) != len(counts):
+            raise GitOutputParseError(
+                "Cannot compare git diff --name-status and --numstat output: "
+                f"{len(changes)} file(s) vs {len(counts)} row(s)",
+                command=counts_result.command,
+            )
+        return tuple(
+            ComparedFile(change=change, additions=additions, deletions=deletions)
+            for change, (additions, deletions) in zip(changes, counts)
+        )
+
+    def get_commit_comparison_diff(
+        self,
+        *,
+        base_hash: str,
+        target_hash: str,
+        path: str,
+        old_path: str | None,
+        max_chars: int,
+        timeout: float,
+    ) -> Diff:
+        """Unified diff файла при переходе от дерева A к дереву B.
+
+        ``Diff.base_commit_hash`` — hash A: это база сравнения, а не родитель.
+        Для rename/copy передаются оба пути отдельными argv-элементами после
+        ``--``. Для бинарного файла ``is_binary=True`` и пустой ``text``; длинный
+        вывод обрезается по границе строки с ``is_truncated=True``.
+
+        :raises ValueError: ``max_chars`` меньше 1.
+        :raises GitCommandError: команда Git завершилась с ошибкой.
+        :raises GitTimeoutError: запрос не уложился в ``timeout``.
+        """
+        if max_chars < 1:
+            raise ValueError(f"Diff limit must be positive, got {max_chars}")
+        if not path:
+            raise ValueError("A path is required for a comparison diff")
+        paths = [path] if old_path is None else [old_path, path]
+        result = self._run(
+            build_commit_comparison_diff_arguments(
+                base_hash=base_hash, target_hash=target_hash, paths=paths
+            ),
+            timeout=timeout,
+        )
+
+        raw = result.stdout
+        if is_binary_diff(raw):
+            return Diff(
+                path=path,
+                text="",
+                old_path=old_path,
+                is_binary=True,
+                base_commit_hash=base_hash,
+            )
+
+        text, truncated = _truncate_diff(raw, max_chars)
+        return Diff(
+            path=path,
+            text=text,
+            old_path=old_path,
+            is_truncated=truncated,
+            base_commit_hash=base_hash,
         )
 
     def get_status(self) -> tuple[ChangedFile, ...]:

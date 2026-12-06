@@ -4,7 +4,7 @@ import time
 from datetime import datetime, timezone
 
 from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QWheelEvent
+from PySide6.QtGui import QColor, QContextMenuEvent, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QGraphicsPathItem
 
@@ -1263,3 +1263,89 @@ def test_scene_rect_is_not_shrunk_by_zoom(qt_app) -> None:
 
     assert view.scene().sceneRect().contains(before)
     view.close()
+
+
+# --- контекстное меню сравнения A/B (FR-DIFF-09) ---
+
+
+def menu_actions(view: GraphView, commit_hash: str):
+    menu = view.build_commit_menu(commit_hash)
+    return {action.text(): action for action in menu.actions()}
+
+
+def test_compare_menu_requires_a_point_and_rejects_self_comparison(qt_app) -> None:
+    view = GraphView()
+    view.set_graph(make_layout())
+    try:
+        actions = menu_actions(view, MERGE)
+        assert actions["Сравнить с A"].isEnabled() is False, "A ещё не выбрана"
+
+        view.set_compare_base(MERGE)
+        actions = menu_actions(view, MERGE)
+        assert actions["Сравнить с A"].isEnabled() is False, "нельзя сравнить A с A"
+        assert "точка A" in actions["Сравнить с A"].toolTip()
+
+        actions = menu_actions(view, FEATURE)
+        assert actions["Сравнить с A"].isEnabled() is True
+        assert actions["Выбрать как A"].isEnabled() is True
+    finally:
+        view.close()
+
+
+def test_compare_menu_actions_emit_commit_hash(qt_app) -> None:
+    view = GraphView()
+    view.set_graph(make_layout())
+    chosen: list[str] = []
+    compared: list[str] = []
+    view.compare_base_requested.connect(chosen.append)
+    view.compare_with_base_requested.connect(compared.append)
+    try:
+        actions = menu_actions(view, MERGE)
+        actions["Выбрать как A"].trigger()
+        view.set_compare_base(MERGE)
+        actions = menu_actions(view, FEATURE)
+        actions["Сравнить с A"].trigger()
+
+        assert chosen == [MERGE]
+        assert compared == [FEATURE]
+    finally:
+        view.close()
+
+
+def test_clear_drops_compare_point(qt_app) -> None:
+    view = GraphView()
+    view.set_graph(make_layout())
+    view.set_compare_base(MERGE)
+
+    view.clear()
+
+    assert view.compare_base_hash is None
+
+
+def test_context_menu_event_uses_node_under_cursor(qt_app, monkeypatch) -> None:
+    view = show_view(make_layout())
+    calls: list[tuple[str, object]] = []
+
+    class FakeMenu:
+        def exec(self, position) -> None:
+            calls.append(("exec", position))
+
+    def fake_build(commit_hash: str):
+        calls.append(("menu", commit_hash))
+        return FakeMenu()
+
+    monkeypatch.setattr(view, "build_commit_menu", fake_build)
+    try:
+        point = view.mapFromScene(QPointF(0.0, 0.0))
+        event = QContextMenuEvent(
+            QContextMenuEvent.Reason.Mouse,
+            point,
+            view.mapToGlobal(point),
+        )
+
+        view.contextMenuEvent(event)
+
+        assert calls[0] == ("menu", MERGE)
+        assert calls[1][0] == "exec"
+    finally:
+        view.close()

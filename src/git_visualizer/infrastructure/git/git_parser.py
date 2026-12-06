@@ -659,6 +659,92 @@ def _name_status_error(problem: str, command: Sequence[str]) -> GitOutputParseEr
     )
 
 
+# --- Статистика строк (``git diff --numstat -z``) ---
+#
+# ``--numstat -z`` выводит на запись ``added\tdeleted\tpath\0``. У rename/copy
+# поле пути пустое, а старый и новый пути идут следующими NUL-токенами:
+# ``0\t0\t\0old_path\0new_path\0``. Для бинарного файла оба счётчика — ``-``.
+# Разбор идёт только по NUL и первым двум табуляциям: табуляции внутри пути
+# сохраняются целиком, а ``splitlines()`` не используется.
+
+_NUMSTAT_FIELDS = 3
+
+
+def parse_numstat(
+    output: str, *, command: Sequence[str] = ()
+) -> tuple[tuple[int | None, int | None], ...]:
+    """Разбирает ``git diff --numstat -z`` в счётчики добавленных/удалённых строк.
+
+    Порядок записей — как у Git. Возвращается по паре ``(additions, deletions)``
+    на запись; для бинарного файла обе части — ``None``. Пути нужны только для
+    проверки грамматики: сопоставление со списком ``--name-status`` выполняется
+    по индексу в ``GitRepository.get_commit_comparison_files``.
+
+    :raises GitOutputParseError: у записи нет трёх полей, счётчик не является
+        числом или ``-``, либо у rename/copy не хватает двух путей.
+    """
+    tokens = output.split("\0")
+    if tokens and tokens[-1] == "":
+        tokens.pop()
+
+    counts: list[tuple[int | None, int | None]] = []
+    index = 0
+    while index < len(tokens):
+        record = tokens[index]
+        index += 1
+        parts = record.split("\t", 2)
+        if (
+            len(parts) != _NUMSTAT_FIELDS
+            or not parts[0]
+            or not parts[1]
+        ):
+            raise GitOutputParseError(
+                "Cannot parse git diff --numstat output: "
+                f"expected '<added>\\t<deleted>\\t<path>', got {record!r}",
+                command=command,
+            )
+        additions = _numstat_count(parts[0], command=command)
+        deletions = _numstat_count(parts[1], command=command)
+        if (additions is None) != (deletions is None):
+            raise GitOutputParseError(
+                "Cannot parse git diff --numstat output: "
+                f"mixed binary and text counters in {record!r}",
+                command=command,
+            )
+        if not parts[2]:
+            # Rename/copy: старый и новый пути — отдельные NUL-токены.
+            if index + 1 >= len(tokens):
+                raise GitOutputParseError(
+                    "Cannot parse git diff --numstat output: "
+                    "missing old/new path for rename or copy",
+                    command=command,
+                )
+            old_path, new_path = tokens[index], tokens[index + 1]
+            index += 2
+            if not old_path or not new_path:
+                raise GitOutputParseError(
+                    "Cannot parse git diff --numstat output: "
+                    "empty old or new path for rename or copy",
+                    command=command,
+                )
+        counts.append((additions, deletions))
+
+    return tuple(counts)
+
+
+def _numstat_count(value: str, *, command: Sequence[str]) -> int | None:
+    """Счётчик строк: ``-`` — binary, иначе неотрицательное целое."""
+    if value == "-":
+        return None
+    if value.isascii() and value.isdigit():
+        return int(value)
+    raise GitOutputParseError(
+        "Cannot parse git diff --numstat output: "
+        f"expected a line count or '-', got {value!r}",
+        command=command,
+    )
+
+
 # --- Статус рабочей директории (``git status --porcelain=v2 -z``) ---
 #
 # Формат v2 (docs/git-status): записи разделены NUL, каждая начинается с типа:

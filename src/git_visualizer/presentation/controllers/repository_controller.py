@@ -51,6 +51,7 @@ from git_visualizer.domain.models import (
     BranchTrackingStatus,
     ChangedFile,
     Commit,
+    CommitComparison,
     Diff,
     FileChange,
     GitIdentity,
@@ -158,6 +159,16 @@ class RepositoryController(QObject):
     file_diff_loaded = Signal(str, str, object)  # commit hash, path, Diff
     file_diff_failed = Signal(str, str, object)  # commit hash, path, TaskFailure
 
+    comparison_loading = Signal(str, str)  # base hash, target hash
+    comparison_loaded = Signal(str, str, object)  # base, target, CommitComparison
+    comparison_failed = Signal(str, str, object)  # base, target, TaskFailure
+
+    comparison_diff_loading = Signal(str, str, str)  # base, target, path
+    comparison_diff_loaded = Signal(str, str, str, object)  # base, target, path, Diff
+    comparison_diff_failed = Signal(
+        str, str, str, object
+    )  # base, target, path, TaskFailure
+
     changes_loading = Signal()
     changes_loaded = Signal(object)  # tuple[ChangedFile, ...]
     changes_failed = Signal(object)  # TaskFailure
@@ -252,6 +263,9 @@ class RepositoryController(QObject):
         # Идентификатор поиска: новый запрос отменяет прежний, а его результат
         # (даже пришедший позже) не перезаписывает актуальную выдачу.
         self._search_id = 0
+        # Идентификатор сравнения: новое сравнение (или сброс точки A) отменяет
+        # результаты прежнего, включая diff файла.
+        self._comparison_id = 0
         self._repository: Repository | None = None
         self._workspace: WorkspaceData | None = None
         self._changes: tuple[ChangedFile, ...] = ()
@@ -515,6 +529,116 @@ class RepositoryController(QObject):
                 self._handle_file_diff_failed,
                 session,
                 commit_hash,
+                file_change.path,
+            )
+        )
+        return True
+
+    def compare_commits(self, base_hash: str, target_hash: str) -> bool:
+        """Запускает фоновое сравнение двух коммитов (FR-DIFF-09).
+
+        Оба коммита уже загружены в граф. Каждое новое сравнение увеличивает
+        ``_comparison_id``: результаты прежнего сравнения и его diff файла
+        отбрасываются, даже если придут позже. Сравнение коммита с самим собой
+        сюда не ставится — его отклоняет UI, а Application дополнительно
+        поднимает ``ValueError``, если проверку обошли.
+
+        :return: ``True``, если задача поставлена; ``False`` — репозиторий или
+            коммит не найдены, A и B совпадают либо такая задача уже выполняется.
+        """
+        repository = self._repository
+        base = self._find_commit(base_hash)
+        target = self._find_commit(target_hash)
+        if repository is None or base is None or target is None:
+            return False
+        if base_hash == target_hash:
+            return False
+
+        self._comparison_id += 1
+        comparison_id = self._comparison_id
+        session = self._session
+        task = self._runner.submit(
+            partial(self._compare_commits, repository, base, target),
+            name="commit-comparison",
+            key=f"commit-comparison:{session}:{comparison_id}",
+        )
+        if task is None:
+            return False
+        self.comparison_loading.emit(base_hash, target_hash)
+        task.succeeded.connect(
+            partial(
+                self._handle_comparison_loaded,
+                session,
+                comparison_id,
+                base_hash,
+                target_hash,
+            )
+        )
+        task.failed.connect(
+            partial(
+                self._handle_comparison_failed,
+                session,
+                comparison_id,
+                base_hash,
+                target_hash,
+            )
+        )
+        return True
+
+    def load_comparison_diff(
+        self, base_hash: str, target_hash: str, file_change: FileChange
+    ) -> bool:
+        """Запускает фоновую загрузку diff файла сравнения A/B (FR-DIFF-10).
+
+        :return: ``True``, если задача поставлена; ``False`` — коммиты не
+            найдены, A и B совпадают или diff этого файла уже загружается.
+        """
+        repository = self._repository
+        base = self._find_commit(base_hash)
+        target = self._find_commit(target_hash)
+        if repository is None or base is None or target is None:
+            return False
+        if base_hash == target_hash:
+            return False
+
+        comparison_id = self._comparison_id
+        session = self._session
+        task = self._runner.submit(
+            partial(
+                self._comparison_file_diff,
+                repository,
+                base,
+                target,
+                file_change,
+            ),
+            name="comparison-file-diff",
+            key=(
+                f"comparison-diff:{session}:{comparison_id}:"
+                f"{base_hash}:{target_hash}:{file_change.path}"
+            ),
+        )
+        if task is None:
+            return False
+        self.comparison_diff_loading.emit(
+            base_hash, target_hash, file_change.path
+        )
+        task.succeeded.connect(
+            partial(
+                self._handle_comparison_diff_loaded,
+                session,
+                comparison_id,
+                base_hash,
+                target_hash,
+                file_change.path,
+            )
+        )
+        task.failed.connect(
+            partial(
+                self._handle_comparison_diff_failed,
+                session,
+                comparison_id,
+                base_hash,
+                target_hash,
                 file_change.path,
             )
         )
@@ -1824,6 +1948,24 @@ class RepositoryController(QObject):
         """Worker-функция diff одного файла; без обращения к Qt-виджетам."""
         return self._diff_service.get_file_diff(repository, commit, file_change)
 
+    def _compare_commits(
+        self, repository: Repository, base: Commit, target: Commit
+    ) -> CommitComparison:
+        """Worker-функция сравнения A/B; без обращения к Qt-виджетам."""
+        return self._diff_service.compare_commits(repository, base, target)
+
+    def _comparison_file_diff(
+        self,
+        repository: Repository,
+        base: Commit,
+        target: Commit,
+        file_change: FileChange,
+    ) -> Diff:
+        """Worker-функция diff файла сравнения; без обращения к Qt-виджетам."""
+        return self._diff_service.get_comparison_diff(
+            repository, base, target, file_change
+        )
+
     def _handle_commit_files_loaded(
         self, session: int, commit_hash: str, files: tuple[FileChange, ...]
     ) -> None:
@@ -1851,6 +1993,58 @@ class RepositoryController(QObject):
         if session != self._session:
             return
         self.file_diff_failed.emit(commit_hash, path, failure)
+
+    def _handle_comparison_loaded(
+        self,
+        session: int,
+        comparison_id: int,
+        base_hash: str,
+        target_hash: str,
+        comparison: CommitComparison,
+    ) -> None:
+        if session != self._session or comparison_id != self._comparison_id:
+            return
+        self.comparison_loaded.emit(base_hash, target_hash, comparison)
+
+    def _handle_comparison_failed(
+        self,
+        session: int,
+        comparison_id: int,
+        base_hash: str,
+        target_hash: str,
+        failure: TaskFailure,
+    ) -> None:
+        if session != self._session or comparison_id != self._comparison_id:
+            return
+        self.comparison_failed.emit(base_hash, target_hash, failure)
+
+    def _handle_comparison_diff_loaded(
+        self,
+        session: int,
+        comparison_id: int,
+        base_hash: str,
+        target_hash: str,
+        path: str,
+        diff: Diff,
+    ) -> None:
+        if session != self._session or comparison_id != self._comparison_id:
+            return
+        self.comparison_diff_loaded.emit(base_hash, target_hash, path, diff)
+
+    def _handle_comparison_diff_failed(
+        self,
+        session: int,
+        comparison_id: int,
+        base_hash: str,
+        target_hash: str,
+        path: str,
+        failure: TaskFailure,
+    ) -> None:
+        if session != self._session or comparison_id != self._comparison_id:
+            return
+        self.comparison_diff_failed.emit(
+            base_hash, target_hash, path, failure
+        )
 
     def _handle_changes_loaded(
         self, session: int, changes: tuple[ChangedFile, ...]

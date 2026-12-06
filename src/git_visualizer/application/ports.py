@@ -13,6 +13,7 @@ from git_visualizer.domain.models import (
     Branch,
     ChangedFile,
     Commit,
+    ComparedFile,
     Diff,
     FileChange,
     GitIdentity,
@@ -203,6 +204,36 @@ class GitRepositoryPort(Protocol):
         old_path: str | None,
         max_chars: int,
     ) -> Diff: ...
+
+    def get_commit_comparison_files(
+        self, *, base_hash: str, target_hash: str, timeout: float
+    ) -> tuple[ComparedFile, ...]:
+        """Файлы и статистика строк при переходе от дерева A к дереву B.
+
+        Сравнение — ``git diff A B`` (не ``A...B`` и не merge-base). Порядок
+        записей — как у Git; для rename/copy сохранены оба пути. Для бинарного
+        файла ``additions`` и ``deletions`` — ``None``. ``timeout`` передаётся в
+        ``GitRunner`` явно.
+        """
+        ...
+
+    def get_commit_comparison_diff(
+        self,
+        *,
+        base_hash: str,
+        target_hash: str,
+        path: str,
+        old_path: str | None,
+        max_chars: int,
+        timeout: float,
+    ) -> Diff:
+        """Unified diff файла между деревьями A и B.
+
+        ``Diff.base_commit_hash`` равен ``base_hash``. Для rename/copy
+        передаются оба пути. Ограничение размера и признаки ``is_binary``/
+        ``is_truncated`` — как у существующего diff коммита.
+        """
+        ...
 
 
 # Создаёт доступ к репозиторию для каталога; связывается с реализацией при сборке приложения.

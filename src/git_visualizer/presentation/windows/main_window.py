@@ -59,12 +59,17 @@ from git_visualizer.domain.models import (
     Branch,
     ChangedFile,
     Commit,
+    CommitComparison,
+    ComparedFile,
     Diff,
     FileChange,
     GitIdentity,
     Repository,
     StashEntry,
     Tag,
+)
+from git_visualizer.presentation.comparison_texts import (
+    format_comparison_summary,
 )
 from git_visualizer.presentation.controllers.partial_stage import (
     HunkSelection,
@@ -131,6 +136,7 @@ from git_visualizer.presentation.widgets.changes_panel import (
     scope_summary,
 )
 from git_visualizer.presentation.widgets.commit_overlay import CommitOverlay
+from git_visualizer.presentation.widgets.comparison_overlay import ComparisonOverlay
 from git_visualizer.presentation.widgets.diff_overlay import DiffOverlay
 from git_visualizer.presentation.widgets.graph_view import GraphViewState
 from git_visualizer.presentation.widgets.hunk_selection_panel import (
@@ -201,6 +207,8 @@ _CLOSE_TASK_LABELS: dict[str, str] = {
     "changes": "обновление состояния рабочей директории",
     "commit-files": "загрузка списка файлов коммита",
     "file-diff": "загрузка diff коммита",
+    "commit-comparison": "сравнение коммитов",
+    "comparison-file-diff": "загрузка diff сравнения коммитов",
     "worktree-diff": "загрузка diff файла",
     "commit": "создание коммита",
     "branch-create": "создание ветки",
@@ -339,6 +347,16 @@ class MainWindow(QMainWindow):
         # (ТЗ 39.1, 40.2): кнопка в левой панели, TopBar не меняется.
         self.search_overlay = SearchOverlay(self)
         self.search_overlay.hide()
+        # Отдельное окно сравнения A/B (FR-DIFF-09): список файлов и сводка.
+        # Diff выбранного файла открывается существующим DiffOverlay.
+        self.comparison_overlay = ComparisonOverlay(self)
+        self.comparison_overlay.hide()
+        # Точка сравнения A и открытое сравнение A/B. Состояние живёт только в
+        # текущем открытом репозитории и сбрасывается при его закрытии/смене.
+        self._compare_base_hash: str | None = None
+        self._comparison_base: Commit | None = None
+        self._comparison_target: Commit | None = None
+        self._comparison_file: ComparedFile | None = None
         # Какая секция открыла панель: "commit" или "worktree".
         self._diff_overlay_kind: str | None = None
         # Какой worktree diff открыт: (путь, секция). Нужен, чтобы результат
@@ -680,6 +698,21 @@ class MainWindow(QMainWindow):
         self.workspace_page.search_commits_requested.connect(
             self._open_search_overlay
         )
+        self.workspace_page.compare_base_requested.connect(
+            self._on_compare_base_requested
+        )
+        self.workspace_page.compare_with_base_requested.connect(
+            self._on_compare_with_base_requested
+        )
+        self.workspace_page.compare_base_reset_requested.connect(
+            self._reset_compare_base
+        )
+        self.comparison_overlay.close_requested.connect(
+            self._close_comparison_overlay
+        )
+        self.comparison_overlay.file_diff_requested.connect(
+            self._on_comparison_file_requested
+        )
         self.workspace_page.graph_view.graph_ready.connect(self._on_graph_ready)
         self.workspace_page.older_history_requested.connect(
             self._on_load_older_history
@@ -731,6 +764,18 @@ class MainWindow(QMainWindow):
         self._controller.file_diff_loading.connect(self._on_file_diff_loading)
         self._controller.file_diff_loaded.connect(self._on_file_diff_loaded)
         self._controller.file_diff_failed.connect(self._on_file_diff_failed)
+        self._controller.comparison_loading.connect(self._on_comparison_loading)
+        self._controller.comparison_loaded.connect(self._on_comparison_loaded)
+        self._controller.comparison_failed.connect(self._on_comparison_failed)
+        self._controller.comparison_diff_loading.connect(
+            self._on_comparison_diff_loading
+        )
+        self._controller.comparison_diff_loaded.connect(
+            self._on_comparison_diff_loaded
+        )
+        self._controller.comparison_diff_failed.connect(
+            self._on_comparison_diff_failed
+        )
         self._controller.changes_loading.connect(self._on_changes_loading)
         self._controller.changes_loaded.connect(self._on_changes_loaded)
         self._controller.changes_failed.connect(self._on_changes_failed)
@@ -1254,6 +1299,7 @@ class MainWindow(QMainWindow):
         self._pending_workspace_status = None
         self._pending_reveal = None
         self._reset_search()
+        self._reset_comparison_state()
         self._workspace_update_in_progress = False
         self._reset_remote_operation()
         # Запоминаем вид до очистки: пользователь мог закрыть/сменить репозиторий,
@@ -1366,6 +1412,7 @@ class MainWindow(QMainWindow):
         self._pending_workspace_status = None
         self._pending_reveal = None
         self._reset_search()
+        self._reset_comparison_state()
         self._workspace_update_in_progress = False
         self._reset_remote_operation()
         # Закрытие репозитория не должно стирать положение графа: при следующем
@@ -1440,6 +1487,7 @@ class MainWindow(QMainWindow):
         self._pending_workspace_status = None
         self._pending_reveal = None
         self._reset_branch_operation()
+        self._reset_comparison_state()
         if self._pending_remote_configuration_refresh:
             self._pending_remote_configuration_refresh = False
             dialog = self._remote_settings_dialog
@@ -1632,13 +1680,14 @@ class MainWindow(QMainWindow):
         """
         kind = self._diff_overlay_kind
         self._hide_diff_overlay()
-        if kind not in ("worktree", "stash"):
+        if kind not in ("worktree", "stash", "comparison"):
             self.workspace_page.clear_file_selection()
 
     def _hide_diff_overlay(self) -> None:
         self._diff_overlay_kind = None
         self._open_worktree_diff = None
         self._pending_partial_message = None
+        self._comparison_file = None
         self.partial_stage.clear()
         self.diff_overlay.hide_overlay()
 
@@ -1670,6 +1719,216 @@ class MainWindow(QMainWindow):
             and file_change is not None
             and file_change.path == path
         )
+
+    # --- сравнение коммитов A/B (FR-DIFF-09, FR-DIFF-10) ---
+
+    def _on_compare_base_requested(self, commit_hash: str) -> None:
+        """Запоминает точку A, выбранную в контекстном меню узла графа."""
+        if self._find_commit(commit_hash) is None:
+            self.statusBar().showMessage(
+                "Коммит не найден в загруженной истории."
+            )
+            return
+        self._compare_base_hash = commit_hash
+        self.workspace_page.set_compare_base(commit_hash)
+        # Новая точка A делает прежнее сравнение неактуальным.
+        self._close_comparison_overlay()
+        self.statusBar().showMessage(
+            f"Точка A: {commit_hash[:7]}. Выберите другой коммит и «Сравнить с A»."
+        )
+
+    def _reset_compare_base(self) -> None:
+        """Сбрасывает точку A и закрывает связанное сравнение."""
+        self._compare_base_hash = None
+        self.workspace_page.clear_compare_base()
+        self._close_comparison_overlay()
+        self.statusBar().showMessage("Точка сравнения A сброшена.")
+
+    def _on_compare_with_base_requested(self, commit_hash: str) -> None:
+        """Запускает сравнение A → B для узла, выбранного в контекстном меню."""
+        base_hash = self._compare_base_hash
+        if base_hash is None:
+            self.statusBar().showMessage(
+                "Сначала выберите точку A в контекстном меню коммита."
+            )
+            return
+        if base_hash == commit_hash:
+            # UI отключает это действие, но обработчик защищён и от прямого вызова.
+            self.statusBar().showMessage(
+                "Нельзя сравнить коммит с самим собой."
+            )
+            return
+        base = self._find_commit(base_hash)
+        target = self._find_commit(commit_hash)
+        if base is None or target is None:
+            self.statusBar().showMessage(
+                "Коммит не найден в загруженной истории."
+            )
+            return
+
+        self._hide_diff_overlay()
+        self._comparison_base = base
+        self._comparison_target = target
+        self._comparison_file = None
+        self.comparison_overlay.show_loading(base, target)
+        self.statusBar().showMessage(
+            f"Сравнение A → B: {base.short_hash} → {target.short_hash}…"
+        )
+        if not self._controller.compare_commits(base.hash, target.hash):
+            self.comparison_overlay.show_error(
+                base, target, "Не удалось запустить сравнение коммитов."
+            )
+            self.statusBar().showMessage(
+                "Не удалось запустить сравнение коммитов."
+            )
+
+    def _on_comparison_loading(self, base_hash: str, target_hash: str) -> None:
+        if not self._is_current_comparison(base_hash, target_hash):
+            return
+        base = self._comparison_base
+        target = self._comparison_target
+        if base is not None and target is not None:
+            self.comparison_overlay.show_loading(base, target)
+
+    def _on_comparison_loaded(
+        self,
+        base_hash: str,
+        target_hash: str,
+        comparison: CommitComparison,
+    ) -> None:
+        if not self._is_current_comparison(base_hash, target_hash):
+            return
+        base = self._comparison_base
+        target = self._comparison_target
+        if base is None or target is None:
+            return
+        self.comparison_overlay.show_comparison(base, target, comparison)
+        self.statusBar().showMessage(
+            format_comparison_summary(comparison.summary)
+        )
+
+    def _on_comparison_failed(
+        self, base_hash: str, target_hash: str, failure: TaskFailure
+    ) -> None:
+        if not self._is_current_comparison(base_hash, target_hash):
+            return
+        base = self._comparison_base
+        target = self._comparison_target
+        if base is None or target is None:
+            return
+        message = "Не удалось сравнить коммиты."
+        self.comparison_overlay.show_error(base, target, message)
+        self.statusBar().showMessage(message)
+        self._show_error(message, failure.exception)
+
+    def _on_comparison_file_requested(self, compared: ComparedFile) -> None:
+        """Открывает diff выбранного файла сравнения в DiffOverlay."""
+        base = self._comparison_base
+        target = self._comparison_target
+        if base is None or target is None:
+            return
+        if self.comparison_overlay.isHidden():
+            return
+        self._comparison_file = compared
+        self._diff_overlay_kind = "comparison"
+        self.partial_stage.clear()
+        self.workspace_page.clear_file_selection()
+        self.diff_overlay.show_comparison_loading(
+            base, target, compared.change
+        )
+        if not self._controller.load_comparison_diff(
+            base.hash, target.hash, compared.change
+        ):
+            self.statusBar().showMessage(
+                "Diff этого файла уже загружается…"
+            )
+
+    def _on_comparison_diff_loading(
+        self, base_hash: str, target_hash: str, path: str
+    ) -> None:
+        context = self._current_comparison_file(base_hash, target_hash, path)
+        if context is None:
+            return
+        base, target, compared = context
+        self._diff_overlay_kind = "comparison"
+        self.partial_stage.clear()
+        self.diff_overlay.show_comparison_loading(base, target, compared.change)
+
+    def _on_comparison_diff_loaded(
+        self, base_hash: str, target_hash: str, path: str, diff: Diff
+    ) -> None:
+        context = self._current_comparison_file(base_hash, target_hash, path)
+        if context is None:
+            return
+        base, target, compared = context
+        self._diff_overlay_kind = "comparison"
+        self.diff_overlay.show_comparison_diff(
+            base, target, compared.change, diff
+        )
+
+    def _on_comparison_diff_failed(
+        self,
+        base_hash: str,
+        target_hash: str,
+        path: str,
+        failure: TaskFailure,
+    ) -> None:
+        context = self._current_comparison_file(base_hash, target_hash, path)
+        if context is not None:
+            base, target, compared = context
+            self._diff_overlay_kind = "comparison"
+            self.diff_overlay.show_comparison_error(
+                base,
+                target,
+                compared.change,
+                "Не удалось загрузить diff файла.",
+            )
+        self._show_error("Не удалось загрузить diff", failure.exception)
+
+    def _is_current_comparison(self, base_hash: str, target_hash: str) -> bool:
+        """Сравнение актуально: overlay открыт, A/B те же, репозиторий не сменился."""
+        base = self._comparison_base
+        target = self._comparison_target
+        return (
+            not self.comparison_overlay.isHidden()
+            and base is not None
+            and target is not None
+            and base.hash == base_hash
+            and target.hash == target_hash
+        )
+
+    def _current_comparison_file(
+        self, base_hash: str, target_hash: str, path: str
+    ) -> tuple[Commit, Commit, ComparedFile] | None:
+        if not self._is_current_comparison(base_hash, target_hash):
+            return None
+        compared = self._comparison_file
+        base = self._comparison_base
+        target = self._comparison_target
+        if (
+            compared is None
+            or base is None
+            or target is None
+            or compared.change.path != path
+        ):
+            return None
+        return base, target, compared
+
+    def _close_comparison_overlay(self) -> None:
+        """Закрывает окно сравнения; точка A при этом сохраняется."""
+        self.comparison_overlay.hide_overlay()
+        self._comparison_base = None
+        self._comparison_target = None
+        self._comparison_file = None
+        if self._diff_overlay_kind == "comparison":
+            self._hide_diff_overlay()
+
+    def _reset_comparison_state(self) -> None:
+        """Сбрасывает точку A и сравнение при закрытии/смене репозитория."""
+        self._compare_base_hash = None
+        self.comparison_overlay.reset()
+        self.workspace_page.clear_compare_base()
+        self._close_comparison_overlay()
 
     # --- Changes: состояние рабочей директории и diff ---
 
