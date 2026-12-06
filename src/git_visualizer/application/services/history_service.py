@@ -22,7 +22,7 @@ from git_visualizer.application.errors import (
     InvalidSearchQueryError,
 )
 from git_visualizer.application.ports import GitRepositoryFactory
-from git_visualizer.domain.models import Commit, Repository, SearchQuery
+from git_visualizer.domain.models import Commit, FileHistoryEntry, Repository, SearchQuery
 
 # Сколько коммитов загружается при первоначальном открытии и — такой же
 # страницей — при каждом «Загрузить ещё» (ТЗ FR-HIST-07: 2 000–5 000).
@@ -43,6 +43,15 @@ MAX_SEARCH_QUERY_LENGTH = 256
 # Поиск проходит по всей доступной истории и может быть долгим; отдельный
 # таймаут передаётся в порт явно (ТЗ 37.4).
 DEFAULT_SEARCH_TIMEOUT_SECONDS = 120.0
+
+# Размер страницы истории файла (ТЗ §39.5 п. 4, §44). Не зависит от
+# пользовательской настройки ``history/limit``: история файла идёт по ancestry
+# одного коммита и не должна зависеть от того, сколько коммитов загружено в граф.
+DEFAULT_FILE_HISTORY_LIMIT = 100
+
+# История файла проходит по истории одного пути и может быть долгой; таймаут
+# передаётся в порт явно (ТЗ §37.4).
+DEFAULT_FILE_HISTORY_TIMEOUT_SECONDS = 120.0
 
 # PCRE-литерал открывается и закрывается этими последовательностями. Внутри
 # \Q...\E PCRE не понимает \E как литерал, поэтому вхождение приходится
@@ -105,6 +114,19 @@ class HistoryPage:
     """
 
     commits: tuple[Commit, ...]
+    has_more: bool
+
+
+@dataclass(frozen=True, kw_only=True)
+class FileHistoryPage:
+    """Страница истории файла: записи страницы и признак более старых.
+
+    ``entries`` — не больше запрошенного лимита, от нового коммита к старому.
+    ``has_more`` — в истории файла есть записи старше последней показанной, то
+    есть страница обрезана лимитом и её можно догрузить.
+    """
+
+    entries: tuple[FileHistoryEntry, ...]
     has_more: bool
 
 
@@ -191,4 +213,63 @@ class HistoryService:
         return HistoryPage(
             commits=tuple(requested[:limit]),
             has_more=len(requested) > limit,
+        )
+
+    def get_file_history(
+        self,
+        repository: Repository,
+        *,
+        start_commit_hash: str,
+        path: str,
+        limit: int = DEFAULT_FILE_HISTORY_LIMIT,
+        skip: int = 0,
+        timeout: float = DEFAULT_FILE_HISTORY_TIMEOUT_SECONDS,
+    ) -> FileHistoryPage:
+        """Страница истории одного файла от выбранного коммита (FR-HIST-10).
+
+        История идёт по ancestry стартового коммита, а не по всем веткам, и не
+        включает изменения рабочей директории. ``--follow`` в Infrastructure
+        продолжает цепочку переименований: для rename ``path`` — имя после
+        переименования, для delete — путь удалённого файла. Merge-коммит попадает
+        в страницу один раз (изменение относительно первого родителя), а запись
+        без определённого изменения остаётся с ``change_type=None``.
+
+        ``--skip`` в Git не используется (ТЗ §39.5 п. 4): Infrastructure получает
+        записи с начала до кумулятивного лимита ``skip + limit + 1``, а здесь
+        отбрасываются первые ``skip`` записей **после** дедупликации merge-дублей.
+        ``has_more`` определяется тем, что записей больше ``skip + limit``.
+
+        Размер страницы задаётся ``DEFAULT_FILE_HISTORY_LIMIT`` и не зависит от
+        пользовательской настройки ``history/limit``. Пустая страница — у файла
+        нет истории в доступной части ancestry (например, путь не существует в
+        стартовом коммите).
+
+        :param start_commit_hash: коммит, в деталях которого выбран файл.
+        :param path: путь файла в этом коммите (для rename — после переименования).
+        :param timeout: таймаут запроса, передаётся в порт явно (ТЗ §37.4).
+        :raises ValueError: ``limit`` меньше 1, ``skip`` отрицателен, путь или
+            стартовый hash пуст.
+        :raises GitError: ошибка запуска или выполнения Git (пробрасывается без изменений).
+        """
+        if limit < 1:
+            raise ValueError(f"File history limit must be positive, got {limit}")
+        if skip < 0:
+            raise ValueError(f"File history skip must not be negative, got {skip}")
+        if not start_commit_hash:
+            raise ValueError("Start commit hash is required")
+        if not path:
+            raise ValueError("File history path is required")
+        # Порядок страниц задаёт Application: Infrastructure всегда отдаёт записи
+        # с начала до кумулятивного лимита и не использует --skip.
+        requested = self._git_repository_factory(repository.path).get_file_history(
+            start_commit_hash=start_commit_hash,
+            path=path,
+            limit=limit,
+            skip=skip,
+            timeout=timeout,
+        )
+        end = skip + limit
+        return FileHistoryPage(
+            entries=tuple(requested[skip:end]),
+            has_more=len(requested) > end,
         )

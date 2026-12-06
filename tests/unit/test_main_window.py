@@ -37,7 +37,10 @@ from git_visualizer.application.services.identity_service import (
 )
 from git_visualizer.application.services.git_environment_service import GitEnvironment
 from git_visualizer.application.services.graph_service import GraphService
-from git_visualizer.application.services.history_service import HistoryPage
+from git_visualizer.application.services.history_service import (
+    FileHistoryPage,
+    HistoryPage,
+)
 from git_visualizer.application.services.remote_service import RemoteOperationResult
 from git_visualizer.domain.enums import FileChangeType, IdentityField, IdentityScope
 from git_visualizer.domain.models import (
@@ -49,6 +52,7 @@ from git_visualizer.domain.models import (
     Diff,
     DiffSummary,
     FileChange,
+    FileHistoryEntry,
     GitIdentity,
     GitIdentityValue,
     Remote,
@@ -217,6 +221,10 @@ class FakeHistoryService:
         search_error: BaseException | None = None,
         search_gate: threading.Event | None = None,
         search_started: threading.Event | None = None,
+        file_history: tuple[FileHistoryEntry, ...] = (),
+        file_history_error: BaseException | None = None,
+        file_history_gate: threading.Event | None = None,
+        file_history_started: threading.Event | None = None,
     ) -> None:
         self.commits = commits
         self.error = error
@@ -226,10 +234,15 @@ class FakeHistoryService:
         self.search_error = search_error
         self._search_gate = search_gate
         self._search_started = search_started
+        self.file_history = file_history
+        self.file_history_error = file_history_error
+        self._file_history_gate = file_history_gate
+        self._file_history_started = file_history_started
         self.requests = 0
         self.limits: list[int] = []
         self.skips: list[int] = []
         self.search_requests: list[tuple[str, int, int]] = []
+        self.file_history_requests: list[tuple[str, str, int, int]] = []
 
     def get_history(
         self, repository: Repository, *, limit: int, skip: int = 0
@@ -267,6 +280,28 @@ class FakeHistoryService:
         return HistoryPage(
             commits=self.search_results[skip : skip + limit],
             has_more=len(self.search_results) > skip + limit,
+        )
+
+    def get_file_history(
+        self,
+        repository: Repository,
+        *,
+        start_commit_hash: str,
+        path: str,
+        limit: int = 100,
+        skip: int = 0,
+        timeout: float = 120.0,
+    ) -> FileHistoryPage:
+        self.file_history_requests.append((start_commit_hash, path, limit, skip))
+        if self._file_history_started is not None:
+            self._file_history_started.set()
+        if self._file_history_gate is not None:
+            assert self._file_history_gate.wait(5.0)
+        if self.file_history_error is not None:
+            raise self.file_history_error
+        return FileHistoryPage(
+            entries=self.file_history[skip : skip + limit],
+            has_more=len(self.file_history) > skip + limit,
         )
 
 
@@ -5841,6 +5876,336 @@ def test_switching_file_ignores_late_diff_of_previous_file(
         assert not window.diff_overlay.isHidden()
         assert second.text(0) in window.diff_overlay.diff_view.header_label.text()
         assert first.text(0) not in window.diff_overlay.diff_view.header_label.text()
+    finally:
+        gate.set()
+        window.close()
+
+
+# --- история файла (FR-HIST-10) ---
+
+
+def file_history_entries(merge: Commit | None = None) -> tuple[FileHistoryEntry, ...]:
+    """Записи истории: правка, переименование и (по желанию) merge без статуса."""
+    older = make_commit("older", subject="Старая правка")
+    renamed = make_commit("renamed", subject="Переименование", parents=(older.hash,))
+    edited = make_commit("edited", subject="Правка файла", parents=(renamed.hash,))
+    entries = [
+        FileHistoryEntry(
+            commit=edited,
+            change_type=FileChangeType.MODIFIED,
+            path="file.txt",
+        ),
+        FileHistoryEntry(
+            commit=renamed,
+            change_type=FileChangeType.RENAMED,
+            path="file.txt",
+            old_path="old file.txt",
+        ),
+        FileHistoryEntry(
+            commit=older,
+            change_type=FileChangeType.ADDED,
+            path="old file.txt",
+        ),
+    ]
+    if merge is not None:
+        entries.insert(
+            0,
+            FileHistoryEntry(
+                commit=merge,
+                change_type=None,
+                path="file.txt",
+            ),
+        )
+    return tuple(entries)
+
+
+def open_file_history_window(
+    qt_app,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    file_history: tuple[FileHistoryEntry, ...] | None = None,
+    file_history_error: BaseException | None = None,
+    file_history_gate: threading.Event | None = None,
+    file_history_started: threading.Event | None = None,
+    diff: Diff | None = None,
+) -> tuple[MainWindow, RepositoryController, Commit, FakeHistoryService]:
+    commit = make_commit("start", subject="Стартовый коммит")
+    history = FakeHistoryService(
+        (commit,),
+        file_history=(
+            file_history if file_history is not None else file_history_entries()
+        ),
+        file_history_error=file_history_error,
+        file_history_gate=file_history_gate,
+        file_history_started=file_history_started,
+    )
+    controller, _ = build_controller(
+        repository=make_repository(tmp_path, head_commit=commit.hash),
+        commits=(commit,),
+        branches=(
+            Branch(
+                name="main",
+                is_remote=False,
+                is_current=True,
+                commit_hash=commit.hash,
+            ),
+        ),
+        files=(FileChange(path="file.txt", change_type=FileChangeType.MODIFIED),),
+        diff=diff
+        or Diff(
+            path="file.txt",
+            text="@@ -1 +1 @@\n-old\n+new\n",
+            base_commit_hash=commit.hash,
+        ),
+        history=history,
+    )
+    patch_folder_dialog(monkeypatch, tmp_path)
+    window = MainWindow(controller, memory_settings())
+    window.resize(1280, 800)
+    window.show()
+    window.start_screen.open_button.click()
+    wait_until(
+        qt_app,
+        lambda: window.workspace_page.workspace_data is not None,
+    )
+    return window, controller, commit, history
+
+
+def request_file_history(qt_app, window: MainWindow, commit: Commit) -> None:
+    """Открывает историю через меню списка файлов выбранного коммита."""
+    details = window.workspace_page.details_panel
+    window.workspace_page.graph_view.commit_selected.emit(commit.hash)
+    wait_until(
+        qt_app,
+        lambda: bool(details.files) and details.current_commit is not None,
+    )
+    menu = details.build_files_menu(details.files[0])
+    action = next(
+        item for item in menu.actions() if item.text() == "История файла"
+    )
+    action.trigger()
+
+
+def test_file_history_menu_action_is_available_only_for_a_file(qt_app) -> None:
+    from git_visualizer.presentation.widgets.commit_details_panel import (
+        CommitDetailsPanel,
+    )
+
+    panel = CommitDetailsPanel()
+    try:
+        empty_action = next(
+            item
+            for item in panel.build_files_menu(None).actions()
+            if item.text() == "История файла"
+        )
+        assert empty_action.isEnabled() is False
+
+        change = FileChange(path="file.txt", change_type=FileChangeType.MODIFIED)
+        action = next(
+            item
+            for item in panel.build_files_menu(change).actions()
+            if item.text() == "История файла"
+        )
+        assert action.isEnabled() is True
+
+        emitted: list[FileChange] = []
+        panel.file_history_requested.connect(emitted.append)
+        action.trigger()
+        assert emitted == [change]
+    finally:
+        panel.close()
+
+
+def test_file_history_opens_from_the_file_context_menu(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, _, commit, history = open_file_history_window(
+        qt_app, tmp_path, monkeypatch
+    )
+    overlay = window.file_history_overlay
+    try:
+        request_file_history(qt_app, window, commit)
+        wait_until(qt_app, lambda: bool(overlay.entries))
+
+        # Стартовый коммит и путь переданы именно из выбранной строки файла.
+        assert history.file_history_requests[0][:2] == (commit.hash, "file.txt")
+        assert overlay.start_commit == commit
+        assert overlay.path == "file.txt"
+        assert not overlay.isHidden()
+        assert overlay.entries_tree.topLevelItemCount() == 3
+        assert overlay.entries_tree.topLevelItem(1).text(5) == (
+            "old file.txt → file.txt"
+        )
+    finally:
+        window.close()
+
+
+def test_file_history_entry_opens_historical_diff_with_commit_and_base(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, _, commit, _ = open_file_history_window(
+        qt_app, tmp_path, monkeypatch
+    )
+    overlay = window.file_history_overlay
+    try:
+        request_file_history(qt_app, window, commit)
+        wait_until(qt_app, lambda: bool(overlay.entries))
+
+        overlay.entries_tree.setCurrentItem(overlay.entries_tree.topLevelItem(0))
+        overlay.open_diff_button.click()
+        wait_until(
+            qt_app,
+            lambda: not window.diff_overlay.isHidden()
+            and bool(window.diff_overlay.diff_view.text),
+        )
+
+        header = window.diff_overlay.diff_view.header_label.text()
+        base_text = window.diff_overlay.diff_view.base_label.text()
+        entry_commit = overlay.entries[0].commit
+        assert entry_commit.short_hash in header
+        assert "Исторический diff" in base_text
+        assert entry_commit.short_hash in base_text
+        assert "file.txt" in header
+
+        # Закрытие diff возвращает к списку истории, не снимая выбор файла.
+        window.diff_overlay.close_button.click()
+        qt_app.processEvents()
+        assert window.diff_overlay.isHidden()
+        assert not overlay.isHidden()
+    finally:
+        window.close()
+
+
+def test_file_history_merge_entry_has_no_diff(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    merge = make_commit(
+        "merge-history", subject="Merge history", parents=("a" * 40, "b" * 40)
+    )
+    window, _, commit, _ = open_file_history_window(
+        qt_app, tmp_path, monkeypatch, file_history=file_history_entries(merge)
+    )
+    overlay = window.file_history_overlay
+    try:
+        request_file_history(qt_app, window, commit)
+        wait_until(qt_app, lambda: bool(overlay.entries))
+
+        first = overlay.entries_tree.topLevelItem(0)
+        assert first.text(4) == "изменение при слиянии"
+        overlay.entries_tree.setCurrentItem(first)
+        assert not overlay.open_diff_button.isEnabled()
+
+        overlay.open_diff_button.click()
+        qt_app.processEvents()
+        assert window.diff_overlay.isHidden()
+    finally:
+        window.close()
+
+
+def test_file_history_empty_result_shows_a_clear_state(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, _, commit, _ = open_file_history_window(
+        qt_app, tmp_path, monkeypatch, file_history=()
+    )
+    overlay = window.file_history_overlay
+    try:
+        request_file_history(qt_app, window, commit)
+        wait_until(qt_app, lambda: not overlay.is_loading)
+
+        assert not overlay.isHidden()
+        assert overlay.entries == ()
+        assert "нет истории" in overlay.status_label.text()
+    finally:
+        window.close()
+
+
+def test_file_history_error_shows_error_state(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    error = GitCommandError(128, command=("git", "log"))
+    window, _, commit, _ = open_file_history_window(
+        qt_app, tmp_path, monkeypatch, file_history_error=error
+    )
+    window._show_error = lambda *args, **kwargs: None
+    overlay = window.file_history_overlay
+    try:
+        request_file_history(qt_app, window, commit)
+        wait_until(
+            qt_app,
+            lambda: "Не удалось загрузить историю файла"
+            in overlay.status_label.text(),
+        )
+
+        assert not overlay.isHidden()
+        assert overlay.entries_tree.topLevelItemCount() == 0
+        assert "#b91c1c" in overlay.status_label.styleSheet()
+    finally:
+        window.close()
+
+
+def test_file_history_is_invalidated_by_commit_change_and_repository_close(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, controller, commit, _ = open_file_history_window(
+        qt_app, tmp_path, monkeypatch
+    )
+    overlay = window.file_history_overlay
+    try:
+        request_file_history(qt_app, window, commit)
+        wait_until(qt_app, lambda: bool(overlay.entries))
+        assert not overlay.isHidden()
+
+        other = make_commit("other", subject="Другой коммит")
+        window.workspace_page.graph_view.commit_selected.emit(other.hash)
+        qt_app.processEvents()
+        assert overlay.isHidden(), "смена стартового коммита отменяет историю"
+
+        request_file_history(qt_app, window, commit)
+        wait_until(qt_app, lambda: bool(overlay.entries))
+        controller.close_repository()
+        qt_app.processEvents()
+        assert overlay.isHidden(), "закрытие репозитория отменяет историю"
+    finally:
+        window.close()
+
+
+def test_stale_file_history_page_is_dropped_after_a_new_request(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate = threading.Event()
+    started = threading.Event()
+    window, _, commit, _ = open_file_history_window(
+        qt_app,
+        tmp_path,
+        monkeypatch,
+        file_history_gate=gate,
+        file_history_started=started,
+    )
+    overlay = window.file_history_overlay
+    try:
+        request_file_history(qt_app, window, commit)
+        wait_until(qt_app, started.is_set)
+
+        # Пока запрос выполняется, пользователь выбирает другой файл: история
+        # прежнего файла отменяется, поздний результат не попадает в окно.
+        window.workspace_page.file_selected.emit(
+            commit.hash,
+            FileChange(path="other.txt", change_type=FileChangeType.MODIFIED),
+        )
+        qt_app.processEvents()
+        assert overlay.isHidden()
+
+        gate.set()
+        wait_until(
+            qt_app,
+            lambda: "file-history" not in window.controller.active_task_names(),
+        )
+        qt_app.processEvents()
+
+        assert overlay.isHidden()
+        assert overlay.entries == ()
     finally:
         gate.set()
         window.close()

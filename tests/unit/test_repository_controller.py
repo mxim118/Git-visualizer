@@ -21,6 +21,7 @@ from git_visualizer.application.services.changes_service import PartialStageResu
 from git_visualizer.application.services.graph_service import GraphService
 from git_visualizer.application.services.history_service import (
     DEFAULT_HISTORY_LIMIT,
+    FileHistoryPage,
     HistoryPage,
 )
 from git_visualizer.application.services.remote_service import (
@@ -43,6 +44,7 @@ from git_visualizer.domain.models import (
     Commit,
     Diff,
     FileChange,
+    FileHistoryEntry,
     GitIdentity,
     GitIdentityValue,
     Remote,
@@ -166,6 +168,10 @@ class FakeHistoryService:
         search_error: BaseException | None = None,
         search_gate: threading.Event | None = None,
         search_started: threading.Event | None = None,
+        file_history: tuple[FileHistoryEntry, ...] = (),
+        file_history_error: BaseException | None = None,
+        file_history_gate: threading.Event | None = None,
+        file_history_started: threading.Event | None = None,
     ) -> None:
         self.commits = commits
         self.error = error
@@ -175,9 +181,14 @@ class FakeHistoryService:
         self.search_error = search_error
         self._search_gate = search_gate
         self._search_started = search_started
+        self.file_history = file_history
+        self.file_history_error = file_history_error
+        self._file_history_gate = file_history_gate
+        self._file_history_started = file_history_started
         self.limits: list[int] = []
         self.skips: list[int] = []
         self.search_requests: list[tuple[str, int, int]] = []
+        self.file_history_requests: list[tuple[str, str, int, int]] = []
 
     def get_history(
         self, repository: Repository, *, limit: int, skip: int = 0
@@ -214,6 +225,28 @@ class FakeHistoryService:
         return HistoryPage(
             commits=self.search_results[skip : skip + limit],
             has_more=len(self.search_results) > skip + limit,
+        )
+
+    def get_file_history(
+        self,
+        repository: Repository,
+        *,
+        start_commit_hash: str,
+        path: str,
+        limit: int = 100,
+        skip: int = 0,
+        timeout: float = 120.0,
+    ) -> FileHistoryPage:
+        self.file_history_requests.append((start_commit_hash, path, limit, skip))
+        if self._file_history_started is not None:
+            self._file_history_started.set()
+        if self._file_history_gate is not None:
+            assert self._file_history_gate.wait(5.0)
+        if self.file_history_error is not None:
+            raise self.file_history_error
+        return FileHistoryPage(
+            entries=self.file_history[skip : skip + limit],
+            has_more=len(self.file_history) > skip + limit,
         )
 
 
@@ -2879,4 +2912,180 @@ def test_search_requires_an_open_repository(qt_app, tmp_path: Path) -> None:
 
     controller.wait_for_done()
     assert results == []
+
+
+# --- история одного файла (FR-HIST-10) ---
+
+
+def make_entry(commit: Commit, change_type: FileChangeType | None) -> FileHistoryEntry:
+    return FileHistoryEntry(
+        commit=commit, change_type=change_type, path="file.txt"
+    )
+
+
+def open_file_history_controller(
+    qt_app,
+    tmp_path: Path,
+    *,
+    history: FakeHistoryService | None = None,
+) -> tuple[RepositoryController, FakeHistoryService, Commit]:
+    commit = make_commit("start", subject="Стартовый коммит")
+    controller, _, history_service, _ = build_controller(
+        repository=make_repository(tmp_path, head_commit=commit.hash),
+        commits=(commit,),
+        history=history,
+    )
+    controller.open_repository(str(tmp_path))
+    wait_until(qt_app, lambda: controller.workspace is not None)
+    return controller, history_service, commit
+
+
+def test_file_history_is_loaded_in_background_with_signals(
+    qt_app, tmp_path: Path
+) -> None:
+    entry = make_entry(make_commit("entry", parents=("p" * 40,)), FileChangeType.MODIFIED)
+    history = FakeHistoryService(
+        (make_commit("start"),), file_history=(entry,)
+    )
+    controller, history_service, start = open_file_history_controller(
+        qt_app, tmp_path, history=history
+    )
+    loading: list[tuple[str, str, int]] = []
+    loaded: list[tuple[str, str, int, FileHistoryPage]] = []
+    controller.file_history_loading.connect(
+        lambda h, p, skip: loading.append((h, p, skip))
+    )
+    controller.file_history_loaded.connect(
+        lambda h, p, skip, page: loaded.append((h, p, skip, page))
+    )
+
+    assert controller.load_file_history(start.hash, "file.txt") is True
+    wait_until(qt_app, lambda: bool(loaded))
+
+    assert loading == [(start.hash, "file.txt", 0)]
+    assert loaded[0][:3] == (start.hash, "file.txt", 0)
+    assert loaded[0][3].entries == (entry,)
+    assert history_service.file_history_requests == [
+        (start.hash, "file.txt", 100, 0)
+    ]
+    controller.wait_for_done()
+
+
+def test_file_history_next_page_passes_skip_without_restarting(
+    qt_app, tmp_path: Path
+) -> None:
+    first = make_entry(make_commit("one"), FileChangeType.MODIFIED)
+    second = make_entry(make_commit("two"), FileChangeType.ADDED)
+    history = FakeHistoryService(
+        (make_commit("start"),), file_history=(first, second)
+    )
+    controller, history_service, start = open_file_history_controller(
+        qt_app, tmp_path, history=history
+    )
+    loaded: list[tuple[int, FileHistoryPage]] = []
+    controller.file_history_loaded.connect(
+        lambda h, p, skip, page: loaded.append((skip, page))
+    )
+
+    assert controller.load_file_history(start.hash, "file.txt", skip=0)
+    wait_until(qt_app, lambda: bool(loaded))
+    assert controller.load_file_history(start.hash, "file.txt", skip=1)
+    wait_until(qt_app, lambda: len(loaded) == 2)
+
+    assert [request[-1] for request in history_service.file_history_requests] == [0, 1]
+    assert loaded[1][1].entries == (second,)
+    controller.wait_for_done()
+
+
+def test_new_file_history_request_drops_the_previous_result(
+    qt_app, tmp_path: Path
+) -> None:
+    gate = threading.Event()
+    started = threading.Event()
+    history = FakeHistoryService(
+        (make_commit("start"),),
+        file_history=(make_entry(make_commit("one"), FileChangeType.MODIFIED),),
+        file_history_gate=gate,
+        file_history_started=started,
+    )
+    controller, _, start = open_file_history_controller(qt_app, tmp_path, history=history)
+    loaded: list[tuple[str, int]] = []
+    controller.file_history_loaded.connect(
+        lambda h, p, skip, page: loaded.append((p, skip))
+    )
+
+    assert controller.load_file_history(start.hash, "first.txt")
+    wait_until(qt_app, started.is_set)
+    # Новая история другого файла отменяет результат прежнего запроса.
+    assert controller.load_file_history(start.hash, "second.txt")
+
+    gate.set()
+    wait_until(
+        qt_app, lambda: "file-history" not in controller.active_task_names()
+    )
+    qt_app.processEvents()
+
+    assert all(path == "second.txt" for path, _skip in loaded)
+    assert loaded, "второй запрос должен завершиться"
+    controller.wait_for_done()
+
+
+def test_file_history_failure_is_reported_and_requires_a_repository(
+    qt_app, tmp_path: Path
+) -> None:
+    error = GitCommandError(128, command=("git", "log"))
+    history = FakeHistoryService(
+        (make_commit("start"),), file_history_error=error
+    )
+    controller, _, start = open_file_history_controller(qt_app, tmp_path, history=history)
+    failures: list[TaskFailure] = []
+    controller.file_history_failed.connect(
+        lambda h, p, skip, failure: failures.append(failure)
+    )
+
+    assert controller.load_file_history(start.hash, "file.txt")
+    wait_until(qt_app, lambda: bool(failures))
+    assert failures[0].exception is error
+
+    closed, _, _, _ = build_controller(
+        repository=make_repository(tmp_path, head_commit=None)
+    )
+    assert closed.load_file_history(start.hash, "file.txt") is False
+    assert closed.load_file_history("", "file.txt") is False
+    assert closed.load_file_history(start.hash, "") is False
+    controller.wait_for_done()
+    closed.wait_for_done()
+
+
+def test_file_history_diff_is_loaded_for_the_entry_commit(
+    qt_app, tmp_path: Path
+) -> None:
+    entry_commit = make_commit("entry", parents=("p" * 40,))
+    diff = Diff(path="file.txt", text="+new\n", base_commit_hash="p" * 40)
+    controller, _, _, diff_service = build_controller(
+        repository=make_repository(tmp_path, head_commit=make_commit("start").hash),
+        commits=(make_commit("start"),),
+        files=(FileChange(path="file.txt", change_type=FileChangeType.MODIFIED),),
+        diff=diff,
+    )
+    loading: list[tuple[str, str]] = []
+    loaded: list[tuple[str, str, Diff]] = []
+    controller.file_history_diff_loading.connect(
+        lambda h, p: loading.append((h, p))
+    )
+    controller.file_history_diff_loaded.connect(
+        lambda h, p, value: loaded.append((h, p, value))
+    )
+    controller.open_repository(str(tmp_path))
+    wait_until(qt_app, lambda: controller.workspace is not None)
+
+    assert controller.load_file_history_diff(
+        entry_commit,
+        FileChange(path="file.txt", change_type=FileChangeType.MODIFIED),
+    )
+    wait_until(qt_app, lambda: bool(loaded))
+
+    assert loading == [(entry_commit.hash, "file.txt")]
+    assert loaded == [(entry_commit.hash, "file.txt", diff)]
+    controller.wait_for_done()
 

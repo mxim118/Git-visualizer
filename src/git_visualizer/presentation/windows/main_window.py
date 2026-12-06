@@ -45,6 +45,7 @@ from git_visualizer.application.services.changes_service import (
     ChangesService,
     PartialStageResult,
 )
+from git_visualizer.application.services.history_service import FileHistoryPage
 from git_visualizer.application.services.identity_service import (
     IdentityUpdateResult,
 )
@@ -63,6 +64,7 @@ from git_visualizer.domain.models import (
     ComparedFile,
     Diff,
     FileChange,
+    FileHistoryEntry,
     GitIdentity,
     Repository,
     StashEntry,
@@ -138,6 +140,9 @@ from git_visualizer.presentation.widgets.changes_panel import (
 from git_visualizer.presentation.widgets.commit_overlay import CommitOverlay
 from git_visualizer.presentation.widgets.comparison_overlay import ComparisonOverlay
 from git_visualizer.presentation.widgets.diff_overlay import DiffOverlay
+from git_visualizer.presentation.widgets.file_history_overlay import (
+    FileHistoryOverlay,
+)
 from git_visualizer.presentation.widgets.graph_view import GraphViewState
 from git_visualizer.presentation.widgets.hunk_selection_panel import (
     HunkSelectionPanel,
@@ -288,6 +293,19 @@ class _PendingReveal:
         return self.tag_ref is not None
 
 
+def _file_change_for_history_entry(entry: FileHistoryEntry) -> FileChange:
+    """``FileChange`` для diff записи истории файла.
+
+    Вызывается только для записи с определённым изменением: для
+    ``change_type=None`` («изменение при слиянии») diff не предлагается.
+    """
+    return FileChange(
+        path=entry.path,
+        change_type=entry.change_type,
+        old_path=entry.old_path,
+    )
+
+
 
 class MainWindow(QMainWindow):
     """Координирует стартовый экран и рабочую область репозитория."""
@@ -351,6 +369,15 @@ class MainWindow(QMainWindow):
         # Diff выбранного файла открывается существующим DiffOverlay.
         self.comparison_overlay = ComparisonOverlay(self)
         self.comparison_overlay.hide()
+        # История файла из списка файлов выбранного коммита (FR-HIST-10):
+        # отдельное окно без новой постоянной панели и без изменения splitter-ов.
+        self.file_history_overlay = FileHistoryOverlay(self)
+        self.file_history_overlay.hide()
+        # Стартовый коммит и путь открытой истории файла. Смена любого из них
+        # отменяет прежние результаты, включая исторический diff.
+        self._file_history_commit: Commit | None = None
+        self._file_history_path: str | None = None
+        self._file_history_entry: FileHistoryEntry | None = None
         # Точка сравнения A и открытое сравнение A/B. Состояние живёт только в
         # текущем открытом репозитории и сбрасывается при его закрытии/смене.
         self._compare_base_hash: str | None = None
@@ -582,7 +609,12 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event) -> None:  # noqa: N802 (Qt API)
         super().resizeEvent(event)
-        for name in ("diff_overlay", "commit_overlay", "search_overlay"):
+        for name in (
+            "diff_overlay",
+            "commit_overlay",
+            "search_overlay",
+            "file_history_overlay",
+        ):
             overlay = getattr(self, name, None)
             if overlay is not None and overlay.isVisible():
                 overlay.setGeometry(self.rect())
@@ -609,6 +641,9 @@ class MainWindow(QMainWindow):
         )
         self.workspace_page.commit_selected.connect(self._on_commit_selected)
         self.workspace_page.file_selected.connect(self._on_file_selected)
+        self.workspace_page.file_history_requested.connect(
+            self._on_file_history_requested
+        )
         self.workspace_page.worktree_file_selected.connect(
             self._on_worktree_file_selected
         )
@@ -713,6 +748,15 @@ class MainWindow(QMainWindow):
         self.comparison_overlay.file_diff_requested.connect(
             self._on_comparison_file_requested
         )
+        self.file_history_overlay.close_requested.connect(
+            self._close_file_history_overlay
+        )
+        self.file_history_overlay.entry_diff_requested.connect(
+            self._on_file_history_entry_requested
+        )
+        self.file_history_overlay.load_more_requested.connect(
+            self._on_file_history_load_more_requested
+        )
         self.workspace_page.graph_view.graph_ready.connect(self._on_graph_ready)
         self.workspace_page.older_history_requested.connect(
             self._on_load_older_history
@@ -775,6 +819,18 @@ class MainWindow(QMainWindow):
         )
         self._controller.comparison_diff_failed.connect(
             self._on_comparison_diff_failed
+        )
+        self._controller.file_history_loading.connect(self._on_file_history_loading)
+        self._controller.file_history_loaded.connect(self._on_file_history_loaded)
+        self._controller.file_history_failed.connect(self._on_file_history_failed)
+        self._controller.file_history_diff_loading.connect(
+            self._on_file_history_diff_loading
+        )
+        self._controller.file_history_diff_loaded.connect(
+            self._on_file_history_diff_loaded
+        )
+        self._controller.file_history_diff_failed.connect(
+            self._on_file_history_diff_failed
         )
         self._controller.changes_loading.connect(self._on_changes_loading)
         self._controller.changes_loaded.connect(self._on_changes_loaded)
@@ -1300,6 +1356,7 @@ class MainWindow(QMainWindow):
         self._pending_reveal = None
         self._reset_search()
         self._reset_comparison_state()
+        self._reset_file_history_state()
         self._workspace_update_in_progress = False
         self._reset_remote_operation()
         # Запоминаем вид до очистки: пользователь мог закрыть/сменить репозиторий,
@@ -1413,6 +1470,7 @@ class MainWindow(QMainWindow):
         self._pending_reveal = None
         self._reset_search()
         self._reset_comparison_state()
+        self._reset_file_history_state()
         self._workspace_update_in_progress = False
         self._reset_remote_operation()
         # Закрытие репозитория не должно стирать положение графа: при следующем
@@ -1606,6 +1664,8 @@ class MainWindow(QMainWindow):
 
     def _on_commit_selected(self, commit_hash: str) -> None:
         self._hide_diff_overlay()
+        # Новый стартовый коммит делает прежнюю историю файла неактуальной.
+        self._reset_file_history_state()
         self.workspace_page.clear_file_selection()
         self.commit_selected.emit(commit_hash)
         self._controller.load_commit_files(commit_hash)
@@ -1632,6 +1692,8 @@ class MainWindow(QMainWindow):
         self, commit_hash: str, file_change: FileChange
     ) -> None:
         """Открывает diff файла коммита в панели поверх окна."""
+        # Выбор другого файла отменяет открытую историю прежнего файла.
+        self._reset_file_history_state()
         if self._find_commit(commit_hash) is None:
             return
         if not self._controller.load_file_diff(commit_hash, file_change):
@@ -1680,14 +1742,18 @@ class MainWindow(QMainWindow):
         """
         kind = self._diff_overlay_kind
         self._hide_diff_overlay()
-        if kind not in ("worktree", "stash", "comparison"):
+        if kind not in ("worktree", "stash", "comparison", "file-history"):
             self.workspace_page.clear_file_selection()
+        if kind == "file-history" and not self.file_history_overlay.isHidden():
+            # Закрытие diff возвращает к списку истории файла.
+            self.file_history_overlay.raise_()
 
     def _hide_diff_overlay(self) -> None:
         self._diff_overlay_kind = None
         self._open_worktree_diff = None
         self._pending_partial_message = None
         self._comparison_file = None
+        self._file_history_entry = None
         self.partial_stage.clear()
         self.diff_overlay.hide_overlay()
 
@@ -1929,6 +1995,190 @@ class MainWindow(QMainWindow):
         self.comparison_overlay.reset()
         self.workspace_page.clear_compare_base()
         self._close_comparison_overlay()
+
+    # --- история одного файла (FR-HIST-10) ---
+
+    def _on_file_history_requested(
+        self, commit_hash: str, file_change: FileChange
+    ) -> None:
+        """Открывает историю файла от выбранного коммита из меню списка файлов.
+
+        Стартовый путь — путь файла в этой версии: для rename это имя после
+        переименования, для delete — путь удалённого файла.
+        """
+        commit = self._find_commit(commit_hash)
+        if commit is None:
+            self.statusBar().showMessage("Коммит не найден в загруженной истории.")
+            return
+        path = file_change.path
+        self._hide_diff_overlay()
+        self._file_history_commit = commit
+        self._file_history_path = path
+        self._file_history_entry = None
+        self.file_history_overlay.show_loading(commit, path)
+        self.statusBar().showMessage(f"История файла {path}: загрузка…")
+        if not self._controller.load_file_history(commit.hash, path):
+            message = "Не удалось запустить загрузку истории файла."
+            self.file_history_overlay.show_error(commit, path, message)
+            self.statusBar().showMessage(message)
+
+    def _on_file_history_loading(
+        self, start_commit_hash: str, path: str, skip: int
+    ) -> None:
+        if not self._is_current_file_history(start_commit_hash, path):
+            return
+        commit = self._file_history_commit
+        if commit is None:
+            return
+        if skip == 0:
+            self.file_history_overlay.show_loading(commit, path)
+        else:
+            self.file_history_overlay.set_loading_more(True)
+
+    def _on_file_history_loaded(
+        self,
+        start_commit_hash: str,
+        path: str,
+        skip: int,
+        page: FileHistoryPage,
+    ) -> None:
+        if not self._is_current_file_history(start_commit_hash, path):
+            return
+        commit = self._file_history_commit
+        if commit is None:
+            return
+        self.file_history_overlay.show_history(
+            commit, path, page, append=skip > 0
+        )
+        self.statusBar().showMessage(
+            f"История файла: записей {len(self.file_history_overlay.entries)}."
+        )
+
+    def _on_file_history_failed(
+        self, start_commit_hash: str, path: str, skip: int, failure: TaskFailure
+    ) -> None:
+        if not self._is_current_file_history(start_commit_hash, path):
+            return
+        commit = self._file_history_commit
+        if commit is None:
+            return
+        if skip == 0:
+            message = "Не удалось загрузить историю файла."
+            self.file_history_overlay.show_error(commit, path, message)
+        else:
+            # Уже загруженные записи остаются на месте: страницу можно повторить.
+            self.file_history_overlay.set_loading_more(False)
+            message = "Не удалось загрузить следующую страницу истории файла."
+        self.statusBar().showMessage(message)
+        self._show_error(message, failure.exception)
+
+    def _on_file_history_load_more_requested(self) -> None:
+        commit = self._file_history_commit
+        path = self._file_history_path
+        if commit is None or path is None:
+            return
+        skip = len(self.file_history_overlay.entries)
+        self.file_history_overlay.set_loading_more(True)
+        if not self._controller.load_file_history(commit.hash, path, skip=skip):
+            self.file_history_overlay.set_loading_more(False)
+            self.statusBar().showMessage(
+                "Не удалось запустить загрузку следующей страницы истории файла."
+            )
+
+    def _on_file_history_entry_requested(self, entry: FileHistoryEntry) -> None:
+        """Открывает исторический diff записи в существующем ``DiffOverlay``."""
+        if entry.change_type is None:
+            self.statusBar().showMessage(
+                "Для изменения при слиянии diff не предлагается."
+            )
+            return
+        if (
+            self.file_history_overlay.isHidden()
+            or entry not in self.file_history_overlay.entries
+        ):
+            return
+        file_change = _file_change_for_history_entry(entry)
+        self._file_history_entry = entry
+        self._diff_overlay_kind = "file-history"
+        self.partial_stage.clear()
+        self.diff_overlay.show_file_history_loading(entry.commit, file_change)
+        if not self._controller.load_file_history_diff(entry.commit, file_change):
+            self.statusBar().showMessage("Diff этой записи уже загружается…")
+
+    def _on_file_history_diff_loading(
+        self, commit_hash: str, path: str
+    ) -> None:
+        context = self._current_file_history_entry(commit_hash, path)
+        if context is None:
+            return
+        entry = context
+        self._diff_overlay_kind = "file-history"
+        self.partial_stage.clear()
+        self.diff_overlay.show_file_history_loading(
+            entry.commit, _file_change_for_history_entry(entry)
+        )
+
+    def _on_file_history_diff_loaded(
+        self, commit_hash: str, path: str, diff: Diff
+    ) -> None:
+        entry = self._current_file_history_entry(commit_hash, path)
+        if entry is None:
+            return
+        self._diff_overlay_kind = "file-history"
+        self.diff_overlay.show_file_history_diff(
+            entry.commit, _file_change_for_history_entry(entry), diff
+        )
+
+    def _on_file_history_diff_failed(
+        self, commit_hash: str, path: str, failure: TaskFailure
+    ) -> None:
+        entry = self._current_file_history_entry(commit_hash, path)
+        if entry is not None:
+            self._diff_overlay_kind = "file-history"
+            self.diff_overlay.show_file_history_error(
+                entry.commit,
+                _file_change_for_history_entry(entry),
+                "Не удалось загрузить diff изменения.",
+            )
+        self._show_error("Не удалось загрузить diff", failure.exception)
+
+    def _is_current_file_history(self, start_commit_hash: str, path: str) -> bool:
+        """История актуальна: overlay открыт, стартовый коммит и путь те же."""
+        commit = self._file_history_commit
+        return (
+            not self.file_history_overlay.isHidden()
+            and commit is not None
+            and commit.hash == start_commit_hash
+            and self._file_history_path == path
+        )
+
+    def _current_file_history_entry(
+        self, commit_hash: str, path: str
+    ) -> FileHistoryEntry | None:
+        entry = self._file_history_entry
+        if entry is None or self.file_history_overlay.isHidden():
+            return None
+        if entry.commit.hash != commit_hash or entry.path != path:
+            return None
+        return entry
+
+    def _close_file_history_overlay(self) -> None:
+        """Закрывает историю файла; diff этой истории тоже закрывается."""
+        self.file_history_overlay.hide_overlay()
+        self._file_history_commit = None
+        self._file_history_path = None
+        self._file_history_entry = None
+        if self._diff_overlay_kind == "file-history":
+            self._hide_diff_overlay()
+
+    def _reset_file_history_state(self) -> None:
+        """Сбрасывает историю файла при смене коммита/файла/репозитория."""
+        self.file_history_overlay.reset()
+        self._file_history_commit = None
+        self._file_history_path = None
+        self._file_history_entry = None
+        if self._diff_overlay_kind == "file-history":
+            self._hide_diff_overlay()
 
     # --- Changes: состояние рабочей директории и diff ---
 

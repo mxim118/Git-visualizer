@@ -13,10 +13,11 @@ import html
 from collections.abc import Sequence
 from datetime import datetime
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, Qt, Signal
 from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
+    QMenu,
     QPushButton,
     QTextBrowser,
     QTreeWidget,
@@ -47,6 +48,7 @@ class CommitDetailsPanel(QWidget):
 
     file_selected = Signal(object)  # FileChange
     search_commits_requested = Signal()  # открыть окно поиска коммитов
+    file_history_requested = Signal(object)  # FileChange: история одного файла
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -56,6 +58,12 @@ class CommitDetailsPanel(QWidget):
         self._files: tuple[FileChange, ...] = ()
         self._selected_file: FileChange | None = None
         self._placeholder_text = _PLACEHOLDER_TEXT
+        # ПКМ меняет текущую строку QTreeWidget и иначе открыла бы diff ещё до
+        # меню. Флаг подавляет выбор файла на время правого клика, а после меню
+        # текущая строка возвращается: контекстное меню не меняет выбор.
+        self._context_menu_active = False
+        self._context_menu_previous: QTreeWidgetItem | None = None
+        self._has_context_menu_previous = False
 
         title = QLabel("Детали коммита")
         title.setObjectName("commit_details_title")
@@ -97,6 +105,13 @@ class CommitDetailsPanel(QWidget):
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.files_tree.currentItemChanged.connect(self._on_current_item_changed)
+        # История файла — действие контекстного меню списка (FR-HIST-10).
+        # Меню не меняет компоновку: панель только сообщает выбранный файл.
+        self.files_tree.setContextMenuPolicy(
+            Qt.ContextMenuPolicy.CustomContextMenu
+        )
+        self.files_tree.customContextMenuRequested.connect(self._show_files_menu)
+        self.files_tree.viewport().installEventFilter(self)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
@@ -184,6 +199,34 @@ class CommitDetailsPanel(QWidget):
         self._replace_files_placeholder(_FILES_NOT_LOADED_TEXT)
         self.files_status_label.setText(_FILES_NOT_LOADED_TEXT)
 
+    def build_files_menu(self, file_change: FileChange | None) -> QMenu:
+        """Создаёт контекстное меню списка файлов коммита (FR-HIST-10).
+
+        Пункт «История файла» доступен только для строки реального файла:
+        плейсхолдеры «Загрузка файлов…» и пустые состояния действию не подлежат.
+        Меню только испускает сигнал — Git-чтение запускает MainWindow.
+        """
+        menu = QMenu(self)
+        history_action = menu.addAction("История файла")
+        history_action.setObjectName("commit_file_history_action")
+        history_action.setEnabled(file_change is not None)
+        if file_change is None:
+            history_action.setToolTip(
+                "Выберите файл коммита: история строится для одного файла."
+            )
+        else:
+            history_action.setToolTip(
+                "Показать коммиты, изменявшие этот файл, от выбранного коммита "
+                "по его ancestry."
+            )
+            def request_history(
+                _checked: bool = False, change: FileChange = file_change
+            ) -> None:
+                self.file_history_requested.emit(change)
+
+            history_action.triggered.connect(request_history)
+        return menu
+
     def set_search_enabled(self, enabled: bool) -> None:
         """Разрешает поиск, когда открыт репозиторий с загруженной историей.
 
@@ -231,9 +274,67 @@ class CommitDetailsPanel(QWidget):
             self.files_tree.addTopLevelItem(item)
         self.files_tree.blockSignals(False)
 
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 (Qt API)
+        """Запоминает состояние до правого клика и снимает выбор после меню."""
+        if watched is self.files_tree.viewport():
+            event_type = event.type()
+            if (
+                event_type == QEvent.Type.MouseButtonPress
+                and event.button() == Qt.MouseButton.RightButton
+            ):
+                # Пока QTreeWidget обрабатывает это нажатие и делает строку
+                # текущей, diff открывать нельзя: пользователь вызвал меню.
+                self._context_menu_previous = self.files_tree.currentItem()
+                self._has_context_menu_previous = True
+                self._context_menu_active = True
+            elif (
+                event_type == QEvent.Type.MouseButtonPress
+                and event.button() == Qt.MouseButton.LeftButton
+            ):
+                self._context_menu_active = False
+                self._has_context_menu_previous = False
+                self._context_menu_previous = None
+        return super().eventFilter(watched, event)
+
+    def _show_files_menu(self, position: QPoint) -> None:
+        """Открывает контекстное меню для строки файла под курсором."""
+        file_change: FileChange | None = None
+        item = self.files_tree.itemAt(position)
+        if item is not None:
+            index = item.data(0, Qt.ItemDataRole.UserRole)
+            if isinstance(index, int) and 0 <= index < len(self._files):
+                file_change = self._files[index]
+        menu = self.build_files_menu(file_change)
+        try:
+            menu.exec(self.files_tree.viewport().mapToGlobal(position))
+        finally:
+            menu.deleteLater()
+            self._restore_current_after_context_menu()
+
+    def _restore_current_after_context_menu(self) -> None:
+        """Возвращает текущую строку, изменённую правым кликом, без сигнала."""
+        if not self._has_context_menu_previous:
+            self._context_menu_active = False
+            return
+        previous = self._context_menu_previous
+        self._context_menu_previous = None
+        self._has_context_menu_previous = False
+        self._context_menu_active = False
+        if previous is self.files_tree.currentItem():
+            return
+        self.files_tree.blockSignals(True)
+        try:
+            self.files_tree.setCurrentItem(previous)
+        finally:
+            self.files_tree.blockSignals(False)
+
     def _on_current_item_changed(
         self, current: QTreeWidgetItem | None, previous: QTreeWidgetItem | None
     ) -> None:
+        # Правый клик меняет текущую строку только для контекстного меню: diff
+        # открывается левым кликом или клавиатурой, а меню — отдельное действие.
+        if self._context_menu_active:
+            return
         if current is None:
             return
         index = current.data(0, Qt.ItemDataRole.UserRole)

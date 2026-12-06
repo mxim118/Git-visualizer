@@ -29,6 +29,7 @@ from git_visualizer.application.services.git_environment_service import (
 from git_visualizer.application.services.graph_service import GraphService
 from git_visualizer.application.services.history_service import (
     DEFAULT_HISTORY_LIMIT,
+    FileHistoryPage,
     HistoryPage,
     HistoryService,
 )
@@ -159,6 +160,14 @@ class RepositoryController(QObject):
     file_diff_loaded = Signal(str, str, object)  # commit hash, path, Diff
     file_diff_failed = Signal(str, str, object)  # commit hash, path, TaskFailure
 
+    file_history_loading = Signal(str, str, int)  # start hash, path, skip
+    file_history_loaded = Signal(str, str, int, object)  # ..., FileHistoryPage
+    file_history_failed = Signal(str, str, int, object)  # ..., TaskFailure
+
+    file_history_diff_loading = Signal(str, str)  # entry commit hash, path
+    file_history_diff_loaded = Signal(str, str, object)  # entry commit, path, Diff
+    file_history_diff_failed = Signal(str, str, object)  # ..., TaskFailure
+
     comparison_loading = Signal(str, str)  # base hash, target hash
     comparison_loaded = Signal(str, str, object)  # base, target, CommitComparison
     comparison_failed = Signal(str, str, object)  # base, target, TaskFailure
@@ -266,6 +275,9 @@ class RepositoryController(QObject):
         # Идентификатор сравнения: новое сравнение (или сброс точки A) отменяет
         # результаты прежнего, включая diff файла.
         self._comparison_id = 0
+        # Идентификатор истории файла: новый стартовый коммит/путь отменяет
+        # результаты прежней истории и её diff (FR-HIST-10).
+        self._file_history_id = 0
         self._repository: Repository | None = None
         self._workspace: WorkspaceData | None = None
         self._changes: tuple[ChangedFile, ...] = ()
@@ -529,6 +541,104 @@ class RepositoryController(QObject):
                 self._handle_file_diff_failed,
                 session,
                 commit_hash,
+                file_change.path,
+            )
+        )
+        return True
+
+    def load_file_history(
+        self, start_commit_hash: str, path: str, *, skip: int = 0
+    ) -> bool:
+        """Запускает фоновую загрузку истории одного файла (FR-HIST-10).
+
+        ``skip`` — сколько записей уже показано; Infrastructure получает записи с
+        начала до кумулятивного лимита, а страницу отбрасывает Application.
+        Запрос с ``skip == 0`` начинает новую историю и отменяет результаты
+        прежней (``_file_history_id``), включая diff её записи.
+
+        :return: ``True``, если задача поставлена; ``False`` — репозиторий закрыт,
+            путь или hash пуст либо такая страница уже загружается.
+        """
+        repository = self._repository
+        if repository is None or not start_commit_hash or not path or skip < 0:
+            return False
+        if skip == 0:
+            self._file_history_id += 1
+        request_id = self._file_history_id
+        session = self._session
+        task = self._runner.submit(
+            partial(self._load_file_history, repository, start_commit_hash, path, skip),
+            name="file-history",
+            key=f"file-history:{session}:{request_id}:{skip}",
+        )
+        if task is None:
+            return False
+        self.file_history_loading.emit(start_commit_hash, path, skip)
+        task.succeeded.connect(
+            partial(
+                self._handle_file_history_loaded,
+                session,
+                request_id,
+                start_commit_hash,
+                path,
+                skip,
+            )
+        )
+        task.failed.connect(
+            partial(
+                self._handle_file_history_failed,
+                session,
+                request_id,
+                start_commit_hash,
+                path,
+                skip,
+            )
+        )
+        return True
+
+    def load_file_history_diff(
+        self, commit: Commit, file_change: FileChange
+    ) -> bool:
+        """Запускает фоновый diff записи истории файла (FR-HIST-10).
+
+        ``commit`` — коммит записи истории, а не обязательно загруженный в граф:
+        Application сравнивает его с первым родителем (root — с пустым деревом).
+        Результат отбрасывается, если начата другая история файла.
+
+        :return: ``True``, если задача поставлена; ``False`` — репозиторий закрыт
+            или diff этого коммита/файла уже загружается.
+        """
+        repository = self._repository
+        if repository is None:
+            return False
+        session = self._session
+        request_id = self._file_history_id
+        task = self._runner.submit(
+            partial(self._load_file_history_diff, repository, commit, file_change),
+            name="file-history-diff",
+            key=(
+                f"file-history-diff:{session}:{request_id}:"
+                f"{commit.hash}:{file_change.path}"
+            ),
+        )
+        if task is None:
+            return False
+        self.file_history_diff_loading.emit(commit.hash, file_change.path)
+        task.succeeded.connect(
+            partial(
+                self._handle_file_history_diff_loaded,
+                session,
+                request_id,
+                commit.hash,
+                file_change.path,
+            )
+        )
+        task.failed.connect(
+            partial(
+                self._handle_file_history_diff_failed,
+                session,
+                request_id,
+                commit.hash,
                 file_change.path,
             )
         )
@@ -1936,6 +2046,27 @@ class RepositoryController(QObject):
         # показываем ошибку и даём повторить догрузку.
         self.older_history_failed.emit(failure)
 
+    def _load_file_history(
+        self,
+        repository: Repository,
+        start_commit_hash: str,
+        path: str,
+        skip: int,
+    ) -> FileHistoryPage:
+        """Worker-функция истории файла; без обращения к Qt-виджетам."""
+        return self._history_service.get_file_history(
+            repository,
+            start_commit_hash=start_commit_hash,
+            path=path,
+            skip=skip,
+        )
+
+    def _load_file_history_diff(
+        self, repository: Repository, commit: Commit, file_change: FileChange
+    ) -> Diff:
+        """Worker-функция исторического diff; коммит записи, не графа."""
+        return self._diff_service.get_file_diff(repository, commit, file_change)
+
     def _load_commit_files(
         self, repository: Repository, commit: Commit
     ) -> tuple[FileChange, ...]:
@@ -1993,6 +2124,56 @@ class RepositoryController(QObject):
         if session != self._session:
             return
         self.file_diff_failed.emit(commit_hash, path, failure)
+
+    def _handle_file_history_loaded(
+        self,
+        session: int,
+        request_id: int,
+        start_commit_hash: str,
+        path: str,
+        skip: int,
+        page: FileHistoryPage,
+    ) -> None:
+        if session != self._session or request_id != self._file_history_id:
+            return
+        self.file_history_loaded.emit(start_commit_hash, path, skip, page)
+
+    def _handle_file_history_failed(
+        self,
+        session: int,
+        request_id: int,
+        start_commit_hash: str,
+        path: str,
+        skip: int,
+        failure: TaskFailure,
+    ) -> None:
+        if session != self._session or request_id != self._file_history_id:
+            return
+        self.file_history_failed.emit(start_commit_hash, path, skip, failure)
+
+    def _handle_file_history_diff_loaded(
+        self,
+        session: int,
+        request_id: int,
+        commit_hash: str,
+        path: str,
+        diff: Diff,
+    ) -> None:
+        if session != self._session or request_id != self._file_history_id:
+            return
+        self.file_history_diff_loaded.emit(commit_hash, path, diff)
+
+    def _handle_file_history_diff_failed(
+        self,
+        session: int,
+        request_id: int,
+        commit_hash: str,
+        path: str,
+        failure: TaskFailure,
+    ) -> None:
+        if session != self._session or request_id != self._file_history_id:
+            return
+        self.file_history_diff_failed.emit(commit_hash, path, failure)
 
     def _handle_comparison_loaded(
         self,

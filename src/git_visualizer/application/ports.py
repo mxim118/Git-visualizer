@@ -16,6 +16,7 @@ from git_visualizer.domain.models import (
     ComparedFile,
     Diff,
     FileChange,
+    FileHistoryEntry,
     GitIdentity,
     Remote,
     SearchQuery,
@@ -204,6 +205,30 @@ class GitRepositoryPort(Protocol):
         old_path: str | None,
         max_chars: int,
     ) -> Diff: ...
+
+    def get_file_history(
+        self,
+        *,
+        start_commit_hash: str,
+        path: str,
+        limit: int,
+        skip: int,
+        timeout: float,
+    ) -> tuple[FileHistoryEntry, ...]:
+        """История одного файла от стартового коммита вглубь его ancestry.
+
+        Область ревизий — только ``start_commit_hash`` и его предки: ветки, теги
+        и ``HEAD`` не добавляются (FR-HIST-10). ``--follow`` отслеживает цепочку
+        переименований, ``-m`` даёт merge-коммит по разу на родителя;
+        Infrastructure группирует подряд идущие записи с одинаковым hash и
+        оставляет первую (изменение относительно первого родителя). ``--max-count``
+        запрашивается кумулятивно (``skip + limit + 1``), ``--skip`` не
+        используется: возвращаются записи с начала, поэтому Application
+        отбрасывает первые ``skip`` после дедупликации. Если статус записи Git не
+        сообщил и его не удалось определить fallback-вызовом, ``change_type``
+        записи — ``None``. ``timeout`` передаётся в ``GitRunner`` явно.
+        """
+        ...
 
     def get_commit_comparison_files(
         self, *, base_hash: str, target_hash: str, timeout: float

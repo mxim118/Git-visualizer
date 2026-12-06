@@ -250,6 +250,43 @@ class DiffOverlay(QWidget):
             base_text=comparison_diff_base_text(base, target),
         )
 
+    # --- история файла ---
+
+    def show_file_history_loading(
+        self, commit: Commit, file_change: FileChange
+    ) -> None:
+        """Открывает панель для записи истории файла, пока diff загружается."""
+        self._show(
+            "Загрузка diff…",
+            title=file_history_diff_title(commit, file_change),
+            base_text=file_history_diff_base_text(commit, None),
+        )
+
+    def show_file_history_diff(
+        self, commit: Commit, file_change: FileChange, diff: Diff
+    ) -> None:
+        """Показывает diff файла в историческом коммите (FR-HIST-10).
+
+        В заголовке и строке базы явно названы коммит и база сравнения: для
+        исторического изменения это первый родитель, для root-коммита — пустое
+        дерево.
+        """
+        self._open()
+        self.diff_view.show_diff(
+            diff,
+            title=file_history_diff_title(commit, file_change),
+            base_text=file_history_diff_base_text(commit, diff),
+        )
+
+    def show_file_history_error(
+        self, commit: Commit, file_change: FileChange, message: str
+    ) -> None:
+        self._show(
+            message,
+            title=file_history_diff_title(commit, file_change),
+            base_text=file_history_diff_base_text(commit, None),
+        )
+
     # --- общее ---
 
     def hide_overlay(self) -> None:
@@ -300,6 +337,22 @@ def commit_diff_base_text(commit: Commit, diff: Diff | None) -> str:
     if commit.is_merge:
         return f"Сравнение с первым родителем {short} (merge-коммит)."
     return f"Сравнение с родителем {short}."
+
+
+def file_history_diff_title(commit: Commit, file_change: FileChange) -> str:
+    """Заголовок исторического diff: путь, статус и коммит записи истории."""
+    return (
+        f"{display_path(file_change)} — {change_label(file_change.change_type)}, "
+        f"коммит {commit.short_hash}"
+    )
+
+
+def file_history_diff_base_text(commit: Commit, diff: Diff | None) -> str:
+    """База исторического diff: коммит и родитель (root — пустое дерево)."""
+    return (
+        f"Исторический diff коммита {commit.short_hash}. "
+        f"{commit_diff_base_text(commit, diff)}"
+    )
 
 
 def worktree_diff_title(changed_file: ChangedFile, staged: bool) -> str:

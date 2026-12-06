@@ -29,6 +29,7 @@ from git_visualizer.domain.models import (
     Diff,
     FileChange,
     FileDiff,
+    FileHistoryEntry,
     GitIdentity,
     GitIdentityValue,
     Remote,
@@ -56,6 +57,7 @@ from git_visualizer.infrastructure.git.git_parser import (
     new_history_separator,
     parse_ahead_behind,
     parse_branches,
+    parse_file_history,
     parse_history,
     parse_name_status,
     parse_numstat,
@@ -68,6 +70,12 @@ from git_visualizer.infrastructure.git.git_parser import (
     parse_upstream,
 )
 from git_visualizer.infrastructure.git.git_runner import GitResult, GitRunner
+
+
+# Общие параметры вывода истории: кодировка и отключение пользовательских
+# настроек вывода. Формат записи собирает ``history_log_format`` — он один и для
+# обычной истории, и для истории файла.
+_LOG_ENCODING_OPTIONS = ("--encoding=UTF-8", "--no-color", "--no-show-signature")
 
 
 def build_history_arguments(
@@ -130,14 +138,64 @@ def build_history_arguments(
         "--decorate-refs=refs/heads/",
         "--decorate-refs=refs/remotes/",
         "--decorate-refs=refs/tags/",
-        "--encoding=UTF-8",
-        "--no-color",
-        "--no-show-signature",
+        *_LOG_ENCODING_OPTIONS,
         "-z",
         f"--format={history_log_format(separator)}",
         "--",
     ]
     return arguments
+
+
+def build_file_history_arguments(
+    *,
+    start_commit_hash: str,
+    path: str,
+    max_count: int,
+    separator: str,
+) -> list[str]:
+    """Аргументы истории одного файла (FR-HIST-10, ТЗ §39.5).
+
+    Это отдельный вариант того же механизма ``git log``, а не копия
+    ``build_history_arguments``: у истории файла другая область ревизий — только
+    стартовый коммит и его ancestry. Поэтому здесь нет ``--branches``,
+    ``--remotes``, ``--tags`` и ``HEAD``, зато есть ``--follow`` (цепочка
+    переименований), ``-m`` (merge-коммит по разу на родителя) и
+    ``--name-status -z`` (статус и путь в этой версии).
+
+    * ``--literal-pathspecs`` — путь пользователя передаётся после ``--`` одним
+      argv-элементом и не трактуется как glob/pathspec magic;
+    * ``--encoding=UTF-8``, ``--no-color``, ``--no-show-signature``, ``-z`` и
+      ``history_log_format`` — те же параметры формата и декодирования, что и у
+      обычной истории;
+    * ``--max-count`` задаётся кумулятивно (``skip + limit + 1``), ``--skip`` не
+      используется (ТЗ §39.5 п. 4): страницы не зависят от версии Git и от
+      merge-дублей;
+    * ``--topo-order`` не передаётся: порядок остаётся таким, как его выдаёт Git.
+
+    :raises ValueError: пустой стартовый hash, пустой путь или неположительный
+        ``max_count``.
+    """
+    if not start_commit_hash:
+        raise ValueError("Start commit hash is required")
+    if not path:
+        raise ValueError("File history path is required")
+    if max_count < 1:
+        raise ValueError(f"File history max count must be positive, got {max_count}")
+    return [
+        "--literal-pathspecs",
+        "log",
+        "--follow",
+        "-m",
+        "--find-renames",
+        "--name-status",
+        "-z",
+        *_LOG_ENCODING_OPTIONS,
+        f"--max-count={max_count}",
+        f"--format={history_log_format(separator)}",
+        start_commit_hash,
+        "--",
+        path,
+    ]
 
 
 def build_commit_files_arguments(
@@ -1927,6 +1985,90 @@ class GitRepository:
             is_truncated=truncated,
             base_commit_hash=parent_hash,
         )
+
+    def get_file_history(
+        self,
+        *,
+        start_commit_hash: str,
+        path: str,
+        limit: int,
+        skip: int,
+        timeout: float,
+    ) -> tuple[FileHistoryEntry, ...]:
+        """История одного файла от ``start_commit_hash`` вглубь его ancestry.
+
+        Область ревизий — только стартовый коммит; ветки, теги и ``HEAD`` не
+        добавляются. ``--follow`` отслеживает переименования, ``-m`` выводит
+        merge-коммит по разу на родителя; подряд идущие записи с одинаковым hash
+        группируются, остаётся первая — изменение относительно первого родителя
+        (решение 65). ``--max-count`` запрашивается кумулятивно
+        (``skip + limit + 1``), ``--skip`` не используется: возвращаются записи с
+        начала, а страницу отбрасывает Application.
+
+        Если Git не сообщил блок статуса (merge-коммит без изменения
+        относительно первого родителя), статус и путь определяются дополнительным
+        вызовом ``build_commit_files_arguments`` без pathspec: из полного списка
+        берётся запись, у которой ``path`` или ``old_path`` равен отслеживаемому
+        пути. Нет совпадения — ``change_type=None`` («изменение при слиянии»).
+
+        :param timeout: таймаут основного запроса; передаётся в ``GitRunner`` явно.
+        :raises ValueError: неположительный ``limit``, отрицательный ``skip``,
+            пустой стартовый hash или путь.
+        :raises GitCommandError: команда Git завершилась с ошибкой.
+        :raises GitTimeoutError: запрос не уложился в ``timeout``.
+        :raises GitOutputParseError: вывод Git не соответствует формату.
+        """
+        if limit < 1:
+            raise ValueError(f"File history limit must be positive, got {limit}")
+        if skip < 0:
+            raise ValueError(f"File history skip must not be negative, got {skip}")
+        if not start_commit_hash:
+            raise ValueError("Start commit hash is required")
+        if not path:
+            raise ValueError("File history path is required")
+        separator = new_history_separator()
+        arguments = build_file_history_arguments(
+            start_commit_hash=start_commit_hash,
+            path=path,
+            max_count=skip + limit + 1,
+            separator=separator,
+        )
+        result = self._run(arguments, timeout=timeout)
+        entries = parse_file_history(
+            result.stdout,
+            separator=separator,
+            path=path,
+            command=result.command,
+        )
+        return tuple(self._resolve_file_history_change(entry) for entry in entries)
+
+    def _resolve_file_history_change(
+        self, entry: FileHistoryEntry
+    ) -> FileHistoryEntry:
+        """Дополняет запись без блока статуса по списку файлов её коммита.
+
+        ``build_commit_files_arguments`` вызывается **без pathspec**: иначе
+        rename detection не увидит старую сторону и не сообщит ``R``/``C``.
+        Сравнение идёт с отслеживаемым путём записи, а не с путём из вывода:
+        блока статуса нет именно потому, что Git его не сообщил.
+        """
+        if entry.change_type is not None:
+            return entry
+        first_parent = (
+            entry.commit.parent_hashes[0] if entry.commit.parent_hashes else None
+        )
+        changes = self.get_commit_files(
+            commit_hash=entry.commit.hash, parent_hash=first_parent
+        )
+        for change in changes:
+            if change.path == entry.path or change.old_path == entry.path:
+                return FileHistoryEntry(
+                    commit=entry.commit,
+                    change_type=change.change_type,
+                    path=change.path,
+                    old_path=change.old_path,
+                )
+        return entry
 
     def get_commit_comparison_files(
         self, *, base_hash: str, target_hash: str, timeout: float

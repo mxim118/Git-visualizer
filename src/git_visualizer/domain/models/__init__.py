@@ -15,6 +15,7 @@ from git_visualizer.domain.models.diff import (
     FileDiff,
     PartialPatch,
 )
+from git_visualizer.domain.models.file_history import FileHistoryEntry
 from git_visualizer.domain.models.graph import GraphEdge, GraphLayout, GraphNode, Point
 from git_visualizer.domain.models.identity import GitIdentity, GitIdentityValue
 from git_visualizer.domain.models.ref_label import RefLabel
@@ -38,6 +39,7 @@ __all__ = [
     "DiffSummary",
     "FileChange",
     "FileDiff",
+    "FileHistoryEntry",
     "GraphEdge",
     "GraphLayout",
     "GraphNode",

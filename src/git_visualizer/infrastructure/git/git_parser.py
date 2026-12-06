@@ -14,6 +14,7 @@ from git_visualizer.domain.models import (
     DiffHunk,
     DiffLine,
     FileChange,
+    FileHistoryEntry,
     Remote,
     StashEntry,
     Tag,
@@ -657,6 +658,135 @@ def _name_status_error(problem: str, command: Sequence[str]) -> GitOutputParseEr
     return GitOutputParseError(
         f"Cannot parse git diff --name-status output: {problem}", command=command
     )
+
+
+# --- История одного файла (``git log --follow -m --name-status -z``) ---
+#
+# Один запрос (ТЗ §39.5) выдаёт последовательность NUL-токенов:
+#
+#   * токен записи — 12 полей ``Commit`` через тот же случайный разделитель, что
+#     и у обычной истории (``history_log_format``/``_parse_history_record``);
+#   * необязательный блок изменения: первый токен блока начинается с одного LF
+#     (``"\n"``), за которым сразу идёт ``<STATUS>``; дальше один путь либо два
+#     для ``R``/``C``, каждый отдельным NUL-токеном;
+#   * токен, равный ровно ``"\n"``, означает отсутствие блока статуса — это не
+#     ошибка (merge-коммит без изменения относительно первого родителя);
+#   * запись без блока (следующий токен — уже новая запись) тоже допустима.
+#
+# ``-m`` печатает merge-коммит по разу на каждого родителя; подряд идущие записи
+# с одинаковым hash группируются, остаётся первая — diff к первому родителю
+# (решение 65). Разбор идёт только по NUL: ``splitlines()`` не используется,
+# поэтому Unicode, пробелы, табуляция, переводы строк, ведущий дефис и
+# pathspec-символы в путях сохраняются.
+
+
+def parse_file_history(
+    output: str,
+    *,
+    separator: str,
+    path: str,
+    command: Sequence[str] = (),
+) -> tuple[FileHistoryEntry, ...]:
+    """Разбирает вывод ``git log --follow -m --name-status -z`` для одного пути.
+
+    :param separator: тот же разделитель, что был передан в ``history_log_format``.
+    :param path: путь, для которого запрошена история (путь на стартовом коммите).
+    :param command: выполнявшаяся команда — только для сообщений об ошибках.
+    :raises GitOutputParseError: запись не соответствует формату, блок содержит
+        больше одного изменения или статус неизвестен.
+    """
+    tokens = output.split("\0")
+    # Каждая запись завершается NUL, поэтому после последней остаётся пустой хвост.
+    if tokens and tokens[-1] == "":
+        tokens.pop()
+
+    entries: list[FileHistoryEntry] = []
+    # Путь, под которым файл отслеживается на текущем (более старом) шаге.
+    tracked_path = path
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token.startswith("\n"):
+            raise GitOutputParseError(
+                "Cannot parse git log --follow output: "
+                f"unexpected status block at token #{index}",
+                command=command,
+            )
+        commit = _parse_history_record(token, index, separator, command)
+        record_index = index
+        index += 1
+
+        change: FileChange | None = None
+        if index < len(tokens) and tokens[index].startswith("\n"):
+            status = tokens[index][1:]
+            index += 1
+            if status:
+                change, index = _parse_file_history_change(
+                    tokens, index, status, record_index, command
+                )
+                if index < len(tokens) and tokens[index].startswith("\n"):
+                    raise GitOutputParseError(
+                        "Cannot parse git log --follow output: "
+                        "expected exactly one change for one pathspec, got more",
+                        command=command,
+                    )
+
+        if change is None:
+            entry = FileHistoryEntry(
+                commit=commit,
+                change_type=None,
+                path=tracked_path,
+            )
+            next_tracked = tracked_path
+        else:
+            entry = FileHistoryEntry(
+                commit=commit,
+                change_type=change.change_type,
+                path=change.path,
+                old_path=change.old_path,
+            )
+            # Старое имя переименования продолжает цепочку для более старых
+            # коммитов; копия цепочку не продолжает.
+            next_tracked = (
+                change.old_path
+                if change.change_type is FileChangeType.RENAMED
+                else change.path
+            )
+
+        # Дедупликация до применения страницы: merge с ``-m`` идёт подряд.
+        if entries and entries[-1].commit.hash == commit.hash:
+            continue
+        tracked_path = next_tracked
+        entries.append(entry)
+
+    return tuple(entries)
+
+
+def _parse_file_history_change(
+    tokens: Sequence[str],
+    index: int,
+    status: str,
+    record_index: int,
+    command: Sequence[str],
+) -> tuple[FileChange, int]:
+    """Разбирает один блок изменения: статус и один путь (два для ``R``/``C``)."""
+    paths_count = 2 if status[0] in _RENAME_OR_COPY else 1
+    if index + paths_count > len(tokens):
+        raise GitOutputParseError(
+            "Cannot parse git log --follow output: "
+            f"missing path for status {status!r} at token #{record_index}",
+            command=command,
+        )
+    block = "\0".join((status, *tokens[index : index + paths_count]))
+    # Статус и пути проверяет тот же парсер, что и у списка файлов коммита.
+    changes = parse_name_status(block, command=command)
+    if len(changes) != 1:
+        raise GitOutputParseError(
+            "Cannot parse git log --follow output: "
+            f"expected one change, got {len(changes)}",
+            command=command,
+        )
+    return changes[0], index + paths_count
 
 
 # --- Статистика строк (``git diff --numstat -z``) ---

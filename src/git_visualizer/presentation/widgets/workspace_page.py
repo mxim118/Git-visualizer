@@ -76,6 +76,7 @@ class WorkspacePage(QWidget):
     identity_settings_requested = Signal()
     commit_selected = Signal(str)
     file_selected = Signal(str, object)  # commit hash, FileChange
+    file_history_requested = Signal(str, object)  # commit hash, FileChange
     worktree_file_selected = Signal(object, bool)  # ChangedFile, staged
     worktree_diff_requested = Signal(object, bool)  # ChangedFile, staged
     changes_refresh_requested = Signal()
@@ -220,6 +221,9 @@ class WorkspacePage(QWidget):
         # список. Отдельного списка тегов не создаётся.
         self.graph_view.tag_selected.connect(self._on_tag_selected)
         self.details_panel.file_selected.connect(self._on_file_selected)
+        self.details_panel.file_history_requested.connect(
+            self._on_file_history_requested
+        )
         self.changes_panel.file_selected.connect(self.worktree_file_selected)
         self.changes_panel.diff_requested.connect(self.worktree_diff_requested)
         self.changes_panel.refresh_requested.connect(self.changes_refresh_requested)
@@ -468,6 +472,13 @@ class WorkspacePage(QWidget):
             return
         self._selected_file = file_change
         self.file_selected.emit(commit_hash, file_change)
+
+    def _on_file_history_requested(self, file_change: FileChange) -> None:
+        """Пересылает запрос истории файла вместе с текущим коммитом."""
+        commit_hash = self._selected_commit_hash
+        if commit_hash is None:
+            return
+        self.file_history_requested.emit(commit_hash, file_change)
 
     def _update_history_notice(self) -> None:
         """Показывает уведомление, только если история обрезана лимитом."""

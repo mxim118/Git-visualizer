@@ -11,12 +11,15 @@ from git_visualizer.infrastructure.git.git_parser import (
     history_log_format,
     new_history_separator,
     parse_decoration,
+    parse_file_history,
     parse_history,
 )
 from git_visualizer.infrastructure.git.git_repository import (
     GitRepository,
+    build_file_history_arguments,
     build_history_arguments,
 )
+from git_visualizer.domain.enums import FileChangeType
 from git_visualizer.domain.models import SearchQuery
 
 SEP = "\x1fabc123\x1f"  # в unit-тестах разделитель фиксирован, чтобы строить записи вручную
@@ -395,3 +398,333 @@ def test_search_options_are_not_added_without_a_query() -> None:
     assert "--fixed-strings" not in args
     assert "--perl-regexp" not in args
     assert "--regexp-ignore-case" not in args
+
+
+# --- история одного файла: разбор (FR-HIST-10, ТЗ §39.5) ---
+
+
+def fh_record(**overrides: str) -> str:
+    """Запись истории файла без завершающего NUL (его добавляет ``fh_output``)."""
+    return record(**overrides).removesuffix("\0")
+
+
+def fh_output(*entries: str) -> str:
+    """Склеивает записи так, как их выдаёт ``git log --follow -m --name-status -z``."""
+    return "".join(entries)
+
+
+def fh_entry(
+    record_token: str, status: str | None = None, paths: tuple[str, ...] = ()
+) -> str:
+    """Запись с необязательным блоком изменения; NUL завершает каждый токен."""
+    tokens = [record_token]
+    if status is not None:
+        tokens.append("\n" + status)
+        tokens.extend(paths)
+    return "\0".join(tokens) + "\0"
+
+
+def parse_fh(output: str, path: str = "file.txt"):
+    return parse_file_history(output, separator=SEP, path=path)
+
+
+def test_file_history_parses_added_modified_deleted_in_order() -> None:
+    output = fh_output(
+        fh_entry(fh_record(hash=H1, short=H1[:7], parents=H2), "M", ("file.txt",)),
+        fh_entry(fh_record(hash=H2, short=H2[:7]), "A", ("file.txt",)),
+    )
+
+    entries = parse_fh(output)
+
+    assert [(entry.commit.hash, entry.change_type) for entry in entries] == [
+        (H1, FileChangeType.MODIFIED),
+        (H2, FileChangeType.ADDED),
+    ]
+    assert all(entry.path == "file.txt" for entry in entries)
+    assert all(entry.old_path is None for entry in entries)
+
+
+def test_file_history_keeps_commit_fields_from_the_shared_format() -> None:
+    output = fh_output(
+        fh_entry(
+            fh_record(
+                hash=H1,
+                short=H1[:7],
+                parents=H2,
+                an="Автор",
+                ae="author@example.com",
+                ad="2024-05-06T07:08:09+03:00",
+                cn="Committer",
+                ce="committer@example.com",
+                cd="2024-05-06T08:09:10+03:00",
+                refs="refs/heads/main",
+                subject="Тема",
+                body="Тело",
+            ),
+            "M",
+            ("file.txt",),
+        )
+    )
+
+    commit = parse_fh(output)[0].commit
+
+    assert commit.author_name == "Автор"
+    assert commit.committer_email == "committer@example.com"
+    assert commit.authored_at == datetime(
+        2024, 5, 6, 7, 8, 9, tzinfo=timezone(timedelta(hours=3))
+    )
+    assert commit.refs == ("refs/heads/main",)
+    assert commit.subject == "Тема"
+    assert commit.body == "Тело"
+    assert commit.parent_hashes == (H2,)
+
+
+def test_file_history_keeps_old_and_new_paths_of_a_rename() -> None:
+    output = fh_output(
+        fh_entry(fh_record(hash=H1, parents=H2), "R100", ("old.txt", "new.txt")),
+        fh_entry(fh_record(hash=H2), "A", ("old.txt",)),
+    )
+
+    entries = parse_fh(output, path="new.txt")
+
+    assert entries[0].change_type is FileChangeType.RENAMED
+    assert entries[0].path == "new.txt"
+    assert entries[0].old_path == "old.txt"
+    assert entries[1].path == "old.txt"
+
+
+def test_file_history_keeps_a_chain_of_renames() -> None:
+    output = fh_output(
+        fh_entry(fh_record(hash=H1, parents=H2), "R100", ("b.txt", "c.txt")),
+        fh_entry(fh_record(hash=H2, parents=H3), "R090", ("a.txt", "b.txt")),
+        fh_entry(fh_record(hash=H3), "A", ("a.txt",)),
+    )
+
+    entries = parse_fh(output, path="c.txt")
+
+    assert [(entry.path, entry.old_path) for entry in entries] == [
+        ("c.txt", "b.txt"),
+        ("b.txt", "a.txt"),
+        ("a.txt", None),
+    ]
+
+
+def test_file_history_tracks_the_old_rename_path_for_statusless_records() -> None:
+    # Сначала переименование b -> c, затем более старый merge без блока статусов:
+    # отслеживаемым путём для него должно быть старое имя b.txt.
+    output = fh_output(
+        fh_entry(fh_record(hash=H1, parents=H2), "R100", ("b.txt", "c.txt")),
+        fh_entry(fh_record(hash=H2), None),
+    )
+
+    entries = parse_fh(output, path="c.txt")
+
+    assert entries[1].change_type is None
+    assert entries[1].path == "b.txt"
+
+
+def test_file_history_statusless_token_is_not_an_error() -> None:
+    # Токен ровно "\n" означает отсутствие блока статуса (ТЗ §39.5 п. 6).
+    output = fh_output(
+        fh_entry(fh_record(hash=H1, parents=H2), None),
+        fh_entry(fh_record(hash=H2), "M", ("file.txt",)),
+    )
+
+    entries = parse_fh(output)
+
+    assert len(entries) == 2
+    assert entries[0].change_type is None
+    assert entries[0].path == "file.txt"
+    assert entries[0].old_path is None
+    assert entries[1].change_type is FileChangeType.MODIFIED
+
+
+def test_file_history_record_without_any_block_is_not_an_error() -> None:
+    # Следующий токен — уже новая запись, а не блок статуса.
+    output = fh_output(
+        fh_record(hash=H1, parents=H2) + "\0",
+        fh_entry(fh_record(hash=H2), "A", ("file.txt",)),
+    )
+
+    entries = parse_fh(output)
+
+    assert [entry.change_type for entry in entries] == [None, FileChangeType.ADDED]
+
+
+def test_file_history_deduplicates_consecutive_merge_records() -> None:
+    # ``-m`` печатает merge по разу на родителя; остаётся первый блок — к первому
+    # родителю (решение 65).
+    merge_record = fh_record(hash=H1, parents=f"{H2} {H3}")
+    output = fh_output(
+        fh_entry(merge_record, "M", ("file.txt",)),
+        fh_entry(merge_record, "A", ("file.txt",)),
+        fh_entry(fh_record(hash=H2), "M", ("file.txt",)),
+    )
+
+    entries = parse_fh(output)
+
+    assert len(entries) == 2
+    assert entries[0].commit.hash == H1
+    assert entries[0].change_type is FileChangeType.MODIFIED
+    assert entries[1].commit.hash == H2
+
+
+def test_file_history_does_not_deduplicate_non_consecutive_hashes() -> None:
+    output = fh_output(
+        fh_entry(fh_record(hash=H1), "M", ("file.txt",)),
+        fh_entry(fh_record(hash=H2), "M", ("file.txt",)),
+        fh_entry(fh_record(hash=H1), "M", ("file.txt",)),
+    )
+
+    assert len(parse_fh(output)) == 3
+
+
+def test_file_history_rejects_more_than_one_change_for_one_pathspec() -> None:
+    # Блок с двумя изменениями подряд: второй токен статуса после первого пути.
+    output = fh_record(hash=H1) + "\0\nM\0a.txt\0\nM\0b.txt\0"
+
+    with pytest.raises(GitOutputParseError):
+        parse_fh(output)
+
+
+def test_file_history_rejects_unknown_status() -> None:
+    output = fh_record(hash=H1) + "\0\nZ\0a.txt\0"
+
+    with pytest.raises(GitOutputParseError):
+        parse_fh(output)
+
+
+def test_file_history_rejects_missing_path_of_a_change() -> None:
+    output = fh_record(hash=H1) + "\0\nM\0"
+
+    with pytest.raises(GitOutputParseError):
+        parse_fh(output)
+
+
+def test_file_history_rejects_missing_second_path_of_a_rename() -> None:
+    output = fh_record(hash=H1) + "\0\nR100\0old.txt\0"
+
+    with pytest.raises(GitOutputParseError):
+        parse_fh(output)
+
+
+def test_file_history_rejects_a_record_with_wrong_field_count() -> None:
+    output = "not-a-record\0"
+
+    with pytest.raises(GitOutputParseError):
+        parse_fh(output)
+
+
+def test_file_history_empty_output_is_an_empty_history() -> None:
+    assert parse_fh("") == ()
+
+
+def test_file_history_preserves_unusual_paths() -> None:
+    unusual = [
+        "юникод.txt",
+        "с пробелом.txt",
+        "таб\tвнутри.txt",
+        "перевод\nстроки.txt",
+        "-ведущий-дефис.txt",
+        "[ab].txt",
+        ":magic.txt",
+        "*.txt",
+    ]
+    output = fh_output(
+        *[
+            fh_entry(fh_record(hash=f"{index + 1:040d}"), "M", (path,))
+            for index, path in enumerate(unusual)
+        ]
+    )
+
+    entries = parse_fh(output, path=unusual[0])
+
+    assert [entry.path for entry in entries] == unusual
+
+
+# --- история одного файла: аргументы ---
+
+
+def test_file_history_arguments_use_the_history_scope_only() -> None:
+    args = build_file_history_arguments(
+        start_commit_hash=H1, path="src/file.txt", max_count=201, separator=SEP
+    )
+
+    assert args == [
+        "--literal-pathspecs",
+        "log",
+        "--follow",
+        "-m",
+        "--find-renames",
+        "--name-status",
+        "-z",
+        "--encoding=UTF-8",
+        "--no-color",
+        "--no-show-signature",
+        "--max-count=201",
+        f"--format={history_log_format(SEP)}",
+        H1,
+        "--",
+        "src/file.txt",
+    ]
+    # Область ревизий — только стартовый коммит: ветки, теги и HEAD не добавляются.
+    for forbidden in (
+        "--branches",
+        "--remotes",
+        "--tags",
+        "HEAD",
+        "--all",
+        "--topo-order",
+    ):
+        assert forbidden not in args
+    # Следующая страница не использует --skip: лимит запрашивается кумулятивно.
+    assert not any(arg.startswith("--skip") for arg in args)
+    assert args[-2:] == ["--", "src/file.txt"], "единственный pathspec — после --"
+    assert args.count("--") == 1
+
+
+def test_file_history_arguments_keep_the_shared_output_options() -> None:
+    args = build_file_history_arguments(
+        start_commit_hash=H1, path="file.txt", max_count=1, separator=SEP
+    )
+
+    assert "--encoding=UTF-8" in args
+    assert "--no-color" in args
+    assert "--no-show-signature" in args
+    assert "-z" in args
+    assert f"--format={history_log_format(SEP)}" in args
+    assert "--name-status" in args
+
+
+@pytest.mark.parametrize("start_hash", ["", None])
+def test_file_history_arguments_require_a_start_commit(start_hash) -> None:
+    with pytest.raises(ValueError):
+        build_file_history_arguments(
+            start_commit_hash=start_hash, path="file.txt", max_count=1, separator=SEP
+        )
+
+
+def test_file_history_arguments_require_a_path() -> None:
+    with pytest.raises(ValueError):
+        build_file_history_arguments(
+            start_commit_hash=H1, path="", max_count=1, separator=SEP
+        )
+
+
+@pytest.mark.parametrize("max_count", [0, -1])
+def test_file_history_arguments_reject_non_positive_max_count(max_count: int) -> None:
+    with pytest.raises(ValueError):
+        build_file_history_arguments(
+            start_commit_hash=H1,
+            path="file.txt",
+            max_count=max_count,
+            separator=SEP,
+        )
+
+
+def test_file_history_infrastructure_has_no_default_limits() -> None:
+    parameters = inspect.signature(GitRepository.get_file_history).parameters
+
+    assert parameters["limit"].default is inspect.Parameter.empty
+    assert parameters["skip"].default is inspect.Parameter.empty
+    assert parameters["timeout"].default is inspect.Parameter.empty
