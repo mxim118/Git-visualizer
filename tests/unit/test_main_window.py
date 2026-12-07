@@ -5743,6 +5743,7 @@ def test_compare_base_selection_updates_top_bar_and_graph(
 
         assert window._compare_base_hash == base.hash
         assert graph.compare_base_hash == base.hash
+        assert graph._node_items[base.hash].is_compare_base
         assert not top_bar.compare_base_indicator.isHidden()
         assert top_bar.compare_base_label.text() == f"A: {base.short_hash}"
 
@@ -5751,6 +5752,7 @@ def test_compare_base_selection_updates_top_bar_and_graph(
 
         assert window._compare_base_hash is None
         assert graph.compare_base_hash is None
+        assert not graph._node_items[base.hash].is_compare_base
         assert top_bar.compare_base_indicator.isHidden()
         assert window.comparison_overlay.isHidden()
     finally:

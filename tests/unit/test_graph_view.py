@@ -17,6 +17,7 @@ from git_visualizer.domain.models import (
     RefLabel,
 )
 from git_visualizer.presentation.widgets.graph_view import (
+    COMPARE_BASE_COLOR,
     EMPTY_STATE_TEXT,
     LABEL_MIN_ZOOM,
     MAX_ZOOM,
@@ -1320,6 +1321,63 @@ def test_clear_drops_compare_point(qt_app) -> None:
     view.clear()
 
     assert view.compare_base_hash is None
+
+
+def test_compare_base_has_separate_persistent_highlight(qt_app) -> None:
+    """Метка A — отдельное кольцо: не заменяет выбор и переживает перестройку."""
+    view = GraphView()
+    view.set_graph(make_layout())
+    try:
+        assert view.select_commit(FEATURE)
+        view.set_compare_base(MERGE)
+
+        merge_item = view._node_items[MERGE]
+        feature_item = view._node_items[FEATURE]
+        assert merge_item.is_compare_base
+        assert not merge_item.isSelected(), "метка A не заменяет обычный выбор"
+        assert feature_item.isSelected()
+        assert not feature_item.is_compare_base
+        # Цвет метки A отличается от цвета обычного выделения.
+        assert merge_item._compare_base_pen.color().name() == COMPARE_BASE_COLOR
+        assert (
+            merge_item._compare_base_pen.color()
+            != merge_item._selection_pen.color()
+        )
+
+        # Один узел может быть выделен обоими способами одновременно.
+        assert view.select_commit(MERGE)
+        assert merge_item.isSelected()
+        assert merge_item.is_compare_base
+
+        # Refresh/догрузка истории пересоздают элементы, но не снимают метку.
+        view.set_graph(make_layout())
+        assert view._node_items[MERGE].is_compare_base
+        assert not view._node_items[FEATURE].is_compare_base
+
+        view.set_compare_base(None)
+        assert not any(
+            item.is_compare_base for item in view._node_items.values()
+        )
+    finally:
+        view.close()
+
+
+def test_compare_base_marker_survives_overview_mode(qt_app) -> None:
+    view = show_view(make_narrow_layout())
+    target = h("narrow3")
+    view.set_compare_base(target)
+    zoom_out_to_overview(view)
+    qt_app.processEvents()
+
+    assert view._overview_item is not None
+    assert view._overview_item._compare_base_position == QPointF(0.0, 3 * 40.0)
+
+    while view._overview_active:
+        view.zoom_in()
+    qt_app.processEvents()
+
+    assert view._node_items[target].is_compare_base
+    view.close()
 
 
 def test_context_menu_event_uses_node_under_cursor(qt_app, monkeypatch) -> None:

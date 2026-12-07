@@ -53,6 +53,11 @@ SCENE_MARGIN = 80.0
 MIN_ZOOM = 0.001
 MAX_ZOOM = 4.0
 ZOOM_STEP = 1.2
+# Метка точки сравнения A: отдельное кольцо вокруг узла. Цвет и радиус не
+# совпадают с обычным выделением, поэтому оба выделения видны одновременно.
+COMPARE_BASE_COLOR = "#7c3aed"
+COMPARE_BASE_RING_OFFSET = 8.0
+COMPARE_BASE_RING_WIDTH = 2.2
 # Минимальная доля окна, которую по каждой оси занимает граф при перетаскивании.
 # Граф меньше этой доли остаётся виден целиком.
 MIN_VISIBLE_SHARE = 2.0 / 3.0
@@ -350,6 +355,7 @@ class GraphView(QGraphicsView):
             self._lane_color(node.lane),
             is_merge=is_merge,
             is_head=is_head,
+            is_compare_base=node.commit_hash == self._compare_base_hash,
             tooltip=self._tooltip(node, commit),
         )
         item.setPos(node.x, node.y)
@@ -406,6 +412,19 @@ class GraphView(QGraphicsView):
         item.setVisible(False)
         item.sync(self.zoom_factor, self._selected_position())
         self._overview_item = item
+        self._sync_overview_compare_base()
+
+    def _sync_overview_compare_base(self) -> None:
+        """Переносит метку A в обзорный режим по положению её узла."""
+        item = self._overview_item
+        if item is None:
+            return
+        node = (
+            self._node_items.get(self._compare_base_hash)
+            if self._compare_base_hash is not None
+            else None
+        )
+        item.set_compare_base(None if node is None else node.scenePos())
 
     def _finish_build(self) -> None:
         """Завершает сборку: считает границы, вписывает граф и сообщает готовность."""
@@ -630,13 +649,19 @@ class GraphView(QGraphicsView):
         return None if label is None else label.label.full_name
 
     def set_compare_base(self, commit_hash: str | None) -> None:
-        """Запоминает точку A для контекстного меню.
+        """Запоминает точку A, помечает её узел и обновляет контекстное меню.
 
-        Граф не хранит результатов сравнения и не запускает Git: значение нужно
-        только для того, чтобы действие «Сравнить с A» было доступно на другом
-        узле и недоступно на самом A (ТЗ §39.3).
+        Метка A — отдельное выделение фиолетовым кольцом: оно не заменяет и не
+        снимает обычный выбор коммита, поэтому один узел может быть выделен
+        обоими сразу. Метка сохраняется при перестройке графа (refresh и догрузка
+        истории), пока её не сбросят через ``None``. Граф не хранит результатов
+        сравнения и не запускает Git: значение нужно ещё и для доступности
+        действия «Сравнить с A» на другом узле (ТЗ §39.3).
         """
         self._compare_base_hash = commit_hash
+        for node_hash, item in self._node_items.items():
+            item.set_compare_base(node_hash == commit_hash)
+        self._sync_overview_compare_base()
 
     @property
     def compare_base_hash(self) -> str | None:
@@ -1318,6 +1343,7 @@ class _CommitNodeItem(QGraphicsItem):
         *,
         is_merge: bool,
         is_head: bool,
+        is_compare_base: bool = False,
         tooltip: str,
     ) -> None:
         super().__init__()
@@ -1325,10 +1351,14 @@ class _CommitNodeItem(QGraphicsItem):
         self.commit_hash = node.commit_hash
         self._is_merge = is_merge
         self._is_head = is_head
+        self._is_compare_base = is_compare_base
         self._radius = NODE_RADIUS + (MERGE_RADIUS_BONUS if is_merge else 0.0)
         # Перья и кисти не меняются за время жизни элемента: создавать их на
         # каждый кадр дорого, когда элементов тысячи.
         self._selection_pen = QPen(QColor("#0f172a"), 2.0)
+        self._compare_base_pen = QPen(
+            QColor(COMPARE_BASE_COLOR), COMPARE_BASE_RING_WIDTH
+        )
         self._head_pen = QPen(color.lighter(140), 2.0)
         self._body_brush = QBrush(color)
         self._body_pen = QPen(color.darker(140), 1.2)
@@ -1340,8 +1370,20 @@ class _CommitNodeItem(QGraphicsItem):
         self.setZValue(2.0)
         self.setToolTip(tooltip)
 
+    def set_compare_base(self, is_compare_base: bool) -> None:
+        """Включает или выключает отдельную метку точки сравнения A."""
+        if self._is_compare_base == is_compare_base:
+            return
+        self._is_compare_base = is_compare_base
+        self.update()
+
+    @property
+    def is_compare_base(self) -> bool:
+        """Помечен ли узел как точка сравнения A."""
+        return self._is_compare_base
+
     def boundingRect(self) -> QRectF:
-        radius = self._radius + 6.0
+        radius = self._radius + 10.0
         return QRectF(-radius, -radius, 2.0 * radius, 2.0 * radius)
 
     def shape(self) -> QPainterPath:
@@ -1360,6 +1402,16 @@ class _CommitNodeItem(QGraphicsItem):
             painter.setPen(self._selection_pen)
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawEllipse(QPointF(0.0, 0.0), self._radius + 4.5, self._radius + 4.5)
+
+        if self._is_compare_base:
+            # Кольцо A снаружи кольца выделения: обычный выбор и метка A видны
+            # одновременно и не перекрывают друг друга.
+            painter.setPen(self._compare_base_pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            offset = COMPARE_BASE_RING_OFFSET
+            painter.drawEllipse(
+                QPointF(0.0, 0.0), self._radius + offset, self._radius + offset
+            )
 
         if self._is_head:
             painter.setPen(self._head_pen)
@@ -1525,12 +1577,15 @@ class _GraphOverviewItem(QGraphicsItem):
         ]
         self._head_position = head_position
         self._selection_position: QPointF | None = None
+        self._compare_base_position: QPointF | None = None
         self._zoom = 1.0
 
         self._head_pen = QPen(QColor("#ffffff"), 2.0)
         self._head_pen.setCosmetic(True)
         self._selection_pen = QPen(QColor("#0f172a"), 2.0)
         self._selection_pen.setCosmetic(True)
+        self._compare_base_pen = QPen(QColor(COMPARE_BASE_COLOR), 2.0)
+        self._compare_base_pen.setCosmetic(True)
 
         self.setZValue(-1.0)
         self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
@@ -1565,8 +1620,13 @@ class _GraphOverviewItem(QGraphicsItem):
         self._selection_position = position
         self.update()
 
+    def set_compare_base(self, position: QPointF | None) -> None:
+        """Показывает метку A отдельным кольцом; с обычным выделением совместима."""
+        self._compare_base_position = position
+        self.update()
+
     def boundingRect(self) -> QRectF:
-        pad = OVERVIEW_MARKER_RADIUS_PX / max(self._zoom, MIN_ZOOM) + 2.0
+        pad = OVERVIEW_MARKER_RADIUS_PX * 2.0 / max(self._zoom, MIN_ZOOM) + 2.0
         return self._rect.adjusted(-pad, -pad, pad, pad)
 
     def paint(
@@ -1590,6 +1650,13 @@ class _GraphOverviewItem(QGraphicsItem):
         if self._head_position is not None:
             painter.setPen(self._head_pen)
             painter.drawEllipse(self._head_position, radius, radius)
+        if self._compare_base_position is not None:
+            # Кольцо A больше кольца выделения: на одном узле видны оба.
+            compare_radius = radius * 1.8
+            painter.setPen(self._compare_base_pen)
+            painter.drawEllipse(
+                self._compare_base_position, compare_radius, compare_radius
+            )
         if self._selection_position is not None:
             painter.setPen(self._selection_pen)
             painter.drawEllipse(self._selection_position, radius, radius)
