@@ -9,16 +9,19 @@
 можно сначала добавить в индекс или убрать из него. Сам diff показывается большой
 панелью поверх окна (``DiffOverlay``), встроенного diff здесь нет.
 
-Кнопки ``Stage``/``Unstage`` действуют на выбранный файл, ``Stage All``/
-``Unstage All`` — на всю секцию. Presentation перед массовой операцией показывает
-её область действия (``scope_summary``/``scope_details``).
+Кнопки ``Stage``/``Unstage`` действуют на выделенные файлы (их может быть
+несколько), ``Stage All``/``Unstage All`` — на всю секцию. Выделение в списке
+множественное: Shift+щелчок и Shift+стрелка добавляют диапазон, Ctrl+щелчок —
+отдельные файлы; выделение в другой секции при этом снимается. ``Diff`` доступен,
+только когда выделен ровно один файл. Presentation перед массовой операцией
+показывает её область действия (``scope_summary``/``scope_details``).
 
-``Discard Changes`` — необратимая отмена незакоммиченных изменений выбранного
-файла (``discard_requested``). У отслеживаемого файла отменяются и индексное, и
+``Discard Changes`` — необратимая отмена незакоммиченных изменений выделенных
+файлов (``discard_requested``). У отслеживаемого файла отменяются и индексное, и
 рабочее изменение, поэтому кнопка одна для обеих секций: она стоит в заголовке
-слева от ``Diff``/``Commit`` и действует на выбранную строку. Подтверждение с
-предупреждением строит MainWindow по текстам ``discard_confirmation``; у
-неотслеживаемого файла оно другое — удаляется сам файл.
+слева от ``Diff``/``Commit``. Подтверждение с предупреждением строит MainWindow по
+текстам ``discard_confirmation``; у неотслеживаемого файла оно другое — удаляется
+сам файл.
 
 Stash — вкладка внутри этой же панели (решение 58), а не отдельная основная
 панель: ``StashPanel`` показывает список записей, создание, Apply/Pop/Drop и
@@ -88,23 +91,23 @@ _UNSTAGED_HINT = "Ещё не в индексе (unstaged)"
 
 _DISCARD_TEXT = "Discard Changes"
 _DISCARD_TOOLTIP = (
-    "Отменить все незакоммиченные изменения выбранного файла (индекс и рабочая "
-    "директория). Действие необратимо и требует подтверждения. У неотслеживаемого "
-    "файла удаляется сам файл. Конфликтующие файлы не затрагиваются."
+    "Отменить все незакоммиченные изменения выбранных файлов (индекс и рабочая "
+    "директория). Действие необратимо и требует подтверждения. У неотслеживаемых "
+    "файлов удаляются сами файлы. Конфликтующие файлы не затрагиваются."
 )
 
 
 class ChangesPanel(QWidget):
     """Изменения рабочей директории: списки Unstaged/Staged, обновление и действия.
 
-    Сигнал ``file_selected(ChangedFile, staged)`` сообщает выбор файла вместе с
-    секцией; ``refresh_requested()`` — просьбу обновить состояние;
+    Сигнал ``file_selected(ChangedFile, staged)`` сообщает текущий файл выбора
+    вместе с секцией; ``refresh_requested()`` — просьбу обновить состояние;
     ``diff_requested(ChangedFile, staged)`` — открыть diff выбранного файла;
-    ``stage_requested(ChangedFile)``/``unstage_requested(ChangedFile)`` — действия с
-    выбранным файлом; ``stage_all_requested()``/``unstage_all_requested()`` —
-    массовые действия; ``discard_requested(ChangedFile)`` — отменить все
-    незакоммиченные изменения выбранного файла; ``commit_requested()`` — открыть
-    окно сообщения коммита.
+    ``stage_requested(tuple[ChangedFile, ...])``/``unstage_requested(...)`` —
+    действия с выделенными файлами; ``stage_all_requested()``/
+    ``unstage_all_requested()`` — массовые действия; ``discard_requested(...)`` —
+    отменить все незакоммиченные изменения выделенных файлов; ``commit_requested()``
+    — открыть окно сообщения коммита.
     Кнопка Commit доступна только при наличии staged-файлов; сообщение вводится в
     отдельном окне главного окна, поэтому сама панель его не хранит. Git отсюда
     не запускается.
@@ -113,11 +116,11 @@ class ChangesPanel(QWidget):
     file_selected = Signal(object, bool)  # ChangedFile, staged
     refresh_requested = Signal()
     diff_requested = Signal(object, bool)  # ChangedFile, staged
-    stage_requested = Signal(object)  # ChangedFile
-    unstage_requested = Signal(object)  # ChangedFile
+    stage_requested = Signal(object)  # tuple[ChangedFile, ...]
+    unstage_requested = Signal(object)  # tuple[ChangedFile, ...]
     stage_all_requested = Signal()
     unstage_all_requested = Signal()
-    discard_requested = Signal(object)  # ChangedFile
+    discard_requested = Signal(object)  # tuple[ChangedFile, ...]
     commit_requested = Signal()  # открыть окно сообщения коммита
     stash_refresh_requested = Signal()
     stash_create_requested = Signal(str)  # сообщение
@@ -135,7 +138,9 @@ class ChangesPanel(QWidget):
         self._changes: tuple[ChangedFile, ...] = ()
         self._unstaged_files: tuple[ChangedFile, ...] = ()
         self._staged_files: tuple[ChangedFile, ...] = ()
+        # Текущий файл выбора (для diff) и все выделенные файлы (для действий).
         self._selected_file: ChangedFile | None = None
+        self._selected_files: tuple[ChangedFile, ...] = ()
         self._selected_is_staged = False
         self._loaded = False
         self._busy = False
@@ -153,7 +158,8 @@ class ChangesPanel(QWidget):
         self.diff_button = QPushButton("Diff", self)
         self.diff_button.setObjectName("changes_diff_button")
         self.diff_button.setToolTip(
-            "Открыть diff выбранного файла (клик по файлу только выбирает его)"
+            "Открыть diff выбранного файла (клик по файлу только выбирает его; "
+            "при выделении нескольких файлов Diff недоступен)"
         )
         self.diff_button.clicked.connect(self._request_diff_selected)
 
@@ -186,7 +192,9 @@ class ChangesPanel(QWidget):
             _UNSTAGED_HINT,
             primary_text="Stage",
             primary_object_name="changes_stage_button",
-            primary_tooltip="Добавить выбранный файл в индекс",
+            primary_tooltip=(
+                "Добавить выделенные файлы в индекс (конфликты пропускаются)"
+            ),
             primary_slot=self._request_stage_selected,
             bulk_text="Stage All",
             bulk_object_name="changes_stage_all_button",
@@ -205,7 +213,7 @@ class ChangesPanel(QWidget):
             primary_text="Unstage",
             primary_object_name="changes_unstage_button",
             primary_tooltip=(
-                "Убрать выбранный файл из индекса, сохранив изменения "
+                "Убрать выделенные файлы из индекса, сохранив изменения "
                 "рабочей директории"
             ),
             primary_slot=self._request_unstage_selected,
@@ -218,10 +226,12 @@ class ChangesPanel(QWidget):
             bulk_slot=self._request_unstage_all,
         )
 
-        self.unstaged_tree.currentItemChanged.connect(
-            self._on_unstaged_item_changed
+        self.unstaged_tree.itemSelectionChanged.connect(
+            self._on_unstaged_selection_changed
         )
-        self.staged_tree.currentItemChanged.connect(self._on_staged_item_changed)
+        self.staged_tree.itemSelectionChanged.connect(
+            self._on_staged_selection_changed
+        )
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
         self.splitter.setObjectName("changes_splitter")
@@ -286,6 +296,7 @@ class ChangesPanel(QWidget):
             change for change in self._changes if change.is_staged
         )
         self._selected_file = None
+        self._selected_files = ()
         self._selected_is_staged = False
         self._loaded = True
         self._busy = False
@@ -338,6 +349,7 @@ class ChangesPanel(QWidget):
         tree = self.staged_tree if staged else self.unstaged_tree
         for index, change in enumerate(files):
             if change.path == path:
+                tree.clearSelection()
                 tree.setCurrentItem(tree.topLevelItem(index))
                 return True
         return False
@@ -345,12 +357,10 @@ class ChangesPanel(QWidget):
     def clear_selection(self) -> None:
         """Снимает выбор в обоих списках (закрытие панели diff)."""
         self._selected_file = None
+        self._selected_files = ()
         self._selected_is_staged = False
         for tree in (self.unstaged_tree, self.staged_tree):
-            tree.blockSignals(True)
-            tree.clearSelection()
-            tree.setCurrentItem(None)
-            tree.blockSignals(False)
+            self._clear_selection(tree)
         self._update_action_buttons()
 
     def clear(self) -> None:
@@ -454,7 +464,13 @@ class ChangesPanel(QWidget):
 
     @property
     def selected_file(self) -> ChangedFile | None:
+        """Текущий файл списка, если он входит в выделение (иначе первый выделенный)."""
         return self._selected_file
+
+    @property
+    def selected_files(self) -> tuple[ChangedFile, ...]:
+        """Все выделенные файлы активной секции в порядке списка."""
+        return self._selected_files
 
     @property
     def selected_is_staged(self) -> bool:
@@ -479,6 +495,7 @@ class ChangesPanel(QWidget):
         self._unstaged_files = ()
         self._staged_files = ()
         self._selected_file = None
+        self._selected_files = ()
         self._selected_is_staged = False
 
     def _make_section(
@@ -509,7 +526,8 @@ class ChangesPanel(QWidget):
         tree.setRootIsDecorated(False)
         tree.setUniformRowHeights(True)
         tree.setAlternatingRowColors(True)
-        tree.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        tree.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        tree.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         header = tree.header()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
@@ -583,19 +601,21 @@ class ChangesPanel(QWidget):
     def _update_action_buttons(self) -> None:
         """Доступность действий: выбрана подходящая секция и нет конфликта."""
         available = self._loaded and not self._busy
+        selected_files = self._selected_files
         selected = self._selected_file
-        self.diff_button.setEnabled(available and selected is not None)
+        single_selection = len(selected_files) == 1 and selected is not None
+        self.diff_button.setEnabled(available and single_selection)
         self.stage_button.setEnabled(
             available
-            and selected is not None
+            and bool(selected_files)
             and not self._selected_is_staged
-            and selected.can_stage
+            and any(change.can_stage for change in selected_files)
         )
         self.unstage_button.setEnabled(
             available
-            and selected is not None
+            and bool(selected_files)
             and self._selected_is_staged
-            and selected.is_staged
+            and any(change.is_staged for change in selected_files)
         )
         self.stage_all_button.setEnabled(
             available and any(change.can_stage for change in self._changes)
@@ -604,9 +624,10 @@ class ChangesPanel(QWidget):
             available and any(change.is_staged for change in self._changes)
         )
         # Отмена затрагивает файл целиком, а не секцию: одна кнопка в заголовке
-        # действует на выбранную строку в любом из двух списков.
+        # действует на все выделенные строки в любом из двух списков.
         self.discard_button.setEnabled(
-            available and selected is not None and selected.can_discard
+            available
+            and any(change.can_discard for change in selected_files)
         )
         self.commit_button.setEnabled(
             available and any(change.is_staged for change in self._changes)
@@ -628,52 +649,101 @@ class ChangesPanel(QWidget):
             return
         self.commit_requested.emit()
 
-    def _on_unstaged_item_changed(
-        self, current: QTreeWidgetItem | None, previous: QTreeWidgetItem | None
-    ) -> None:
-        self._select(current, files=self._unstaged_files, staged=False)
+    def _on_unstaged_selection_changed(self) -> None:
+        self._sync_selection(
+            self.unstaged_tree, files=self._unstaged_files, staged=False
+        )
 
-    def _on_staged_item_changed(
-        self, current: QTreeWidgetItem | None, previous: QTreeWidgetItem | None
-    ) -> None:
-        self._select(current, files=self._staged_files, staged=True)
+    def _on_staged_selection_changed(self) -> None:
+        self._sync_selection(
+            self.staged_tree, files=self._staged_files, staged=True
+        )
 
-    def _select(
+    def _sync_selection(
         self,
-        current: QTreeWidgetItem | None,
+        tree: QTreeWidget,
         *,
         files: Sequence[ChangedFile],
         staged: bool,
     ) -> None:
-        if current is None:
-            return
-        index = current.data(0, Qt.ItemDataRole.UserRole)
-        if not isinstance(index, int) or not 0 <= index < len(files):
+        """Собирает выделенные файлы и текущий файл из списка.
+
+        В режиме ``ExtendedSelection`` Qt сам обрабатывает Shift+стрелку и
+        Shift+щелчок. Активной считается та секция, в которой есть выделение:
+        выбор в другой секции снимается. ``file_selected`` сообщает текущий файл
+        (последний в диапазоне) — по нему открывается diff и обновляется панель;
+        операции получают весь ``selected_files``.
+        """
+        selected_indexes: list[int] = []
+        for item in tree.selectedItems():
+            index = item.data(0, Qt.ItemDataRole.UserRole)
+            if isinstance(index, int) and 0 <= index < len(files):
+                selected_indexes.append(index)
+        selected_indexes.sort()
+
+        if not selected_indexes:
+            self._selected_file = None
+            self._selected_files = ()
+            self._selected_is_staged = staged
+            self._update_action_buttons()
             return
 
-        self._selected_file = files[index]
+        other_tree = self.staged_tree if not staged else self.unstaged_tree
+        self._clear_selection(other_tree)
+
+        current = tree.currentItem()
+        current_index = (
+            current.data(0, Qt.ItemDataRole.UserRole)
+            if current is not None
+            else None
+        )
+        chosen_index = (
+            current_index
+            if current_index in selected_indexes
+            else selected_indexes[0]
+        )
+        self._selected_files = tuple(files[index] for index in selected_indexes)
+        self._selected_file = files[chosen_index]
         self._selected_is_staged = staged
-        self._clear_selection(self.staged_tree if not staged else self.unstaged_tree)
         self._update_action_buttons()
         self.file_selected.emit(self._selected_file, staged)
 
     def _request_diff_selected(self) -> None:
         selected = self._selected_file
-        if selected is None or not self._loaded or self._busy:
+        if (
+            selected is None
+            or len(self._selected_files) != 1
+            or not self._loaded
+            or self._busy
+        ):
             return
         self.diff_requested.emit(selected, self._selected_is_staged)
 
     def _request_stage_selected(self) -> None:
-        selected = self._selected_file
-        if selected is None or self._selected_is_staged or not selected.can_stage:
+        files = tuple(
+            change for change in self._selected_files if change.can_stage
+        )
+        if (
+            not files
+            or self._selected_is_staged
+            or not self._loaded
+            or self._busy
+        ):
             return
-        self.stage_requested.emit(selected)
+        self.stage_requested.emit(files)
 
     def _request_unstage_selected(self) -> None:
-        selected = self._selected_file
-        if selected is None or not self._selected_is_staged or not selected.is_staged:
+        files = tuple(
+            change for change in self._selected_files if change.is_staged
+        )
+        if (
+            not files
+            or not self._selected_is_staged
+            or not self._loaded
+            or self._busy
+        ):
             return
-        self.unstage_requested.emit(selected)
+        self.unstage_requested.emit(files)
 
     def _request_stage_all(self) -> None:
         if self._loaded and not self._busy:
@@ -684,16 +754,13 @@ class ChangesPanel(QWidget):
             self.unstage_all_requested.emit()
 
     def _request_discard_selected(self) -> None:
-        """Запрашивает отмену изменений выбранного файла (подтверждает MainWindow)."""
-        selected = self._selected_file
-        if (
-            selected is None
-            or not self._loaded
-            or self._busy
-            or not selected.can_discard
-        ):
+        """Запрашивает отмену изменений выделенных файлов (подтверждает MainWindow)."""
+        files = tuple(
+            change for change in self._selected_files if change.can_discard
+        )
+        if not files or not self._loaded or self._busy:
             return
-        self.discard_requested.emit(selected)
+        self.discard_requested.emit(files)
 
     @staticmethod
     def _clear_selection(tree: QTreeWidget) -> None:
@@ -807,18 +874,26 @@ class DiscardConfirmation:
 
 
 def discard_confirmation(
-    change: ChangedFile, *, has_head: bool
+    change: ChangedFile | Sequence[ChangedFile], *, has_head: bool
 ) -> DiscardConfirmation:
-    """Подтверждение отмены изменений выбранного файла (ТЗ-дополнение, Discard).
+    """Подтверждение отмены изменений одного или нескольких файлов.
 
-    У отслеживаемого файла отменяются все незакоммиченные изменения (индекс и
-    рабочая директория), поэтому предупреждение обязательно говорит о
-    необратимости. ``has_head=False`` — в репозитории ещё нет коммитов: отменить
-    рабочее изменение к ``HEAD`` нельзя, файл только убирается из индекса и
-    остаётся неотслеживаемым. Staged-добавленного файла нет в ``HEAD``: при
+    Принимает как один ``ChangedFile`` (прежний вызов), так и последовательность
+    выделенных файлов. У отслеживаемого файла отменяются все незакоммиченные
+    изменения (индекс и рабочая директория), поэтому предупреждение обязательно
+    говорит о необратимости. ``has_head=False`` — в репозитории ещё нет коммитов:
+    отменить рабочее изменение к ``HEAD`` нельзя, файл только убирается из индекса
+    и остаётся неотслеживаемым. Staged-добавленного файла нет в ``HEAD``: при
     отмене он удаляется из индекса и рабочей директории. У неотслеживаемого файла
-    подтверждение отдельное — удаляется сам файл, а не изменение.
+    подтверждение отдельное — удаляется сам файл.
     """
+    files = (change,) if isinstance(change, ChangedFile) else tuple(change)
+    if not files:
+        raise ValueError("Discard confirmation requires at least one file")
+    if len(files) > 1:
+        return _many_discard_confirmation(files, has_head=has_head)
+
+    change = files[0]
     if change.is_untracked:
         is_directory = change.path.endswith("/")
         display_path = change.path.removesuffix("/")
@@ -870,3 +945,70 @@ def discard_confirmation(
         warning="\n\n".join(warning_lines),
         details="\n".join(details_lines),
     )
+
+
+def _many_discard_confirmation(
+    changes: Sequence[ChangedFile], *, has_head: bool
+) -> DiscardConfirmation:
+    """Подтверждение отмены изменений сразу нескольких выделенных файлов.
+
+    Одно предупреждение охватывает весь набор: общая необратимость, отдельно
+    отслеживаемые (восстанавливаются к ``HEAD``) и неотслеживаемые (удаляются с
+    диска). Полный список путей и действие по каждому файлу — в «Подробнее».
+    """
+    tracked = tuple(change for change in changes if not change.is_untracked)
+    untracked = tuple(change for change in changes if change.is_untracked)
+    warning_lines = [
+        "Операция необратима: приложение не сможет восстановить отменённые "
+        "изменения."
+    ]
+    if not has_head:
+        warning_lines.append(
+            "В репозитории ещё нет коммитов: отслеживаемые файлы будут убраны из "
+            "индекса и останутся в рабочей директории как неотслеживаемые."
+        )
+    if tracked:
+        warning_lines.append(
+            f"Отслеживаемые файлы ({len(tracked)}): все незакоммиченные изменения "
+            "(в индексе и рабочей директории) будут отменены, файлы вернутся к "
+            "состоянию последнего коммита (HEAD). Файлов, которых нет в HEAD, "
+            "это тоже касается: они будут удалены."
+        )
+    if untracked:
+        warning_lines.append(
+            f"Неотслеживаемые файлы и каталоги ({len(untracked)}): будут удалены "
+            "с диска безвозвратно — восстановить их из коммита невозможно."
+        )
+
+    details_lines = [f"Всего файлов: {len(changes)}"]
+    for change in changes:
+        if change.is_untracked:
+            action = "неотслеживаемый: файл будет удалён с диска"
+        else:
+            action = (
+                "изменения будут отменены "
+                "(git restore --source=HEAD --staged --worktree -- путь)"
+            )
+        details_lines.append(f"• {_display_path(change)} — {action}")
+
+    return DiscardConfirmation(
+        title=(
+            f"Discard Changes — {len(changes)} "
+            f"{_files_word(len(changes))}"
+        ),
+        question=(
+            f"Отменить все незакоммиченные изменения выбранных файлов "
+            f"({len(changes)})?"
+        ),
+        warning="\n\n".join(warning_lines),
+        details="\n".join(details_lines),
+    )
+
+
+def _files_word(count: int) -> str:
+    """Русская форма слова «файл» для заголовка подтверждения."""
+    if count % 10 == 1 and count % 100 != 11:
+        return "файл"
+    if count % 10 in (2, 3, 4) and count % 100 not in (12, 13, 14):
+        return "файла"
+    return "файлов"

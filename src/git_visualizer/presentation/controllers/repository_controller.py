@@ -9,7 +9,7 @@ Application Services.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -921,6 +921,30 @@ class RepositoryController(QObject):
             "stage-all", self._changes_service.stage_all
         )
 
+    def stage_files(self, changed_files: Sequence[ChangedFile]) -> bool:
+        """Добавляет в индекс выбранные файлы в одной фоновой задаче.
+
+        Presentation передаёт только файлы, которые можно добавить в индекс, но
+        Application повторно проверяет каждый. Как и Stage All, операция
+        сериализуется общим ключом с остальными действиями с индексом.
+
+        :return: ``True``, если задача поставлена; ``False`` — репозиторий не
+            открыт или другая операция с индексом уже выполняется.
+        """
+        return self._submit_changes_operation(
+            "stage-files",
+            self._changes_service.stage_files,
+            tuple(changed_files),
+        )
+
+    def unstage_files(self, changed_files: Sequence[ChangedFile]) -> bool:
+        """Убирает из индекса выбранные файлы в одной фоновой задаче."""
+        return self._submit_changes_operation(
+            "unstage-files",
+            self._changes_service.unstage_files,
+            tuple(changed_files),
+        )
+
     def unstage_all(self) -> bool:
         """Убирает из индекса все файлы в фоновой задаче."""
         return self._submit_changes_operation(
@@ -939,6 +963,22 @@ class RepositoryController(QObject):
         """
         return self._submit_changes_operation(
             "discard-file", self._changes_service.discard_file, changed_file
+        )
+
+    def discard_files(self, changed_files: Sequence[ChangedFile]) -> bool:
+        """Отменяет изменения выбранных файлов в одной фоновой задаче.
+
+        Подтверждение и фильтрация конфликтов остаются в Presentation: сюда
+        приходят только файлы с ``can_discard``. После успеха или ошибки статус
+        перечитывается, поэтому частично выполненная отмена видна пользователю.
+
+        :return: ``True``, если задача поставлена; ``False`` — репозиторий не
+            открыт или другая операция уже выполняется.
+        """
+        return self._submit_changes_operation(
+            "discard-files",
+            self._changes_service.discard_files,
+            tuple(changed_files),
         )
 
     def stage_hunk(

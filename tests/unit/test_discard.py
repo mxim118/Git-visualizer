@@ -241,6 +241,19 @@ def test_discard_tracked_file_restores_both_paths_of_rename() -> None:
     assert git.delete_calls == []
 
 
+def test_discard_files_restores_tracked_and_deletes_untracked() -> None:
+    git = FakeGit()
+    tracked = ChangedFile(
+        path="tracked.txt", unstaged_change=FileChangeType.MODIFIED
+    )
+    untracked = ChangedFile(path="new dir/", is_untracked=True)
+
+    build_service(git).discard_files(REPOSITORY, (tracked, untracked))
+
+    assert git.restore_calls == [("tracked.txt",)]
+    assert git.delete_calls == ["new dir/"]
+
+
 def test_discard_file_with_both_changes_restores_it_once() -> None:
     git = FakeGit()
     changed = ChangedFile(

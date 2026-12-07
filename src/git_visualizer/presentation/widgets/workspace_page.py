@@ -80,11 +80,11 @@ class WorkspacePage(QWidget):
     worktree_file_selected = Signal(object, bool)  # ChangedFile, staged
     worktree_diff_requested = Signal(object, bool)  # ChangedFile, staged
     changes_refresh_requested = Signal()
-    changes_stage_requested = Signal(object)  # ChangedFile
-    changes_unstage_requested = Signal(object)  # ChangedFile
+    changes_stage_requested = Signal(object)  # tuple[ChangedFile, ...]
+    changes_unstage_requested = Signal(object)  # tuple[ChangedFile, ...]
     changes_stage_all_requested = Signal()
     changes_unstage_all_requested = Signal()
-    changes_discard_requested = Signal(object)  # ChangedFile
+    changes_discard_requested = Signal(object)  # tuple[ChangedFile, ...]
     changes_commit_requested = Signal()  # открыть окно сообщения коммита
     stash_refresh_requested = Signal()
     stash_create_requested = Signal(str)  # сообщение

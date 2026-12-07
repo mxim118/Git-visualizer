@@ -252,6 +252,30 @@ def test_stage_untracked_directory_passes_directory_path() -> None:
     assert git.stage_calls == [("new dir/",)]
 
 
+def test_stage_files_stages_each_selected_file() -> None:
+    git = FakeGit()
+    first = ChangedFile(
+        path="first.txt", unstaged_change=FileChangeType.MODIFIED
+    )
+    second = ChangedFile(path="second.txt", is_untracked=True)
+
+    build_service(git).stage_files(REPOSITORY, (first, second))
+
+    assert git.stage_calls == [("first.txt",), ("second.txt",)]
+
+
+def test_unstage_files_unstages_each_selected_file() -> None:
+    git = FakeGit()
+    first = ChangedFile(
+        path="first.txt", staged_change=FileChangeType.MODIFIED
+    )
+    second = ChangedFile(path="second.txt", staged_change=FileChangeType.ADDED)
+
+    build_service(git).unstage_files(REPOSITORY, (first, second))
+
+    assert git.unstage_calls == [("first.txt",), ("second.txt",)]
+
+
 @pytest.mark.parametrize(
     "changed",
     [

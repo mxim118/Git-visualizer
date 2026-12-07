@@ -544,10 +544,28 @@ class FakeChangesService:
         if self.after_stage is not None:
             self.changes = self.after_stage
 
+    def stage_files(
+        self, repository: Repository, changed_files: tuple[ChangedFile, ...]
+    ) -> None:
+        for changed_file in changed_files:
+            self.stage_requests.append(changed_file)
+        self._raise_operation_error()
+        if self.after_stage is not None:
+            self.changes = self.after_stage
+
     def unstage_file(
         self, repository: Repository, changed_file: ChangedFile
     ) -> None:
         self.unstage_requests.append(changed_file)
+        self._raise_operation_error()
+        if self.after_unstage is not None:
+            self.changes = self.after_unstage
+
+    def unstage_files(
+        self, repository: Repository, changed_files: tuple[ChangedFile, ...]
+    ) -> None:
+        for changed_file in changed_files:
+            self.unstage_requests.append(changed_file)
         self._raise_operation_error()
         if self.after_unstage is not None:
             self.changes = self.after_unstage
@@ -568,6 +586,15 @@ class FakeChangesService:
         self, repository: Repository, changed_file: ChangedFile
     ) -> None:
         self.discard_requests.append(changed_file)
+        self._raise_operation_error()
+        if self.after_discard is not None:
+            self.changes = self.after_discard
+
+    def discard_files(
+        self, repository: Repository, changed_files: tuple[ChangedFile, ...]
+    ) -> None:
+        for changed_file in changed_files:
+            self.discard_requests.append(changed_file)
         self._raise_operation_error()
         if self.after_discard is not None:
             self.changes = self.after_discard
@@ -1852,6 +1879,40 @@ def test_stage_selected_file_works_without_opening_diff(
         window.close()
 
 
+def test_stage_multiple_selected_files_runs_one_batch_operation(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = ChangedFile(path="first.txt", unstaged_change=FileChangeType.MODIFIED)
+    second = ChangedFile(path="second.txt", is_untracked=True)
+    unstaged = (first, second)
+    staged = (
+        ChangedFile(path="first.txt", staged_change=FileChangeType.MODIFIED),
+        ChangedFile(path="second.txt", staged_change=FileChangeType.ADDED),
+    )
+    changes_service = FakeChangesService(unstaged)
+    changes_service.after_stage = staged
+
+    window, _ = open_workspace_with_changes(
+        qt_app, tmp_path, monkeypatch, changes_service
+    )
+    try:
+        panel = window.workspace_page.changes_panel
+        wait_until(qt_app, lambda: panel.changes == unstaged)
+        tree = panel.unstaged_tree
+        tree.setCurrentItem(tree.topLevelItem(0))
+        tree.topLevelItem(1).setSelected(True)
+        assert not panel.diff_button.isEnabled()
+
+        panel.stage_button.click()
+
+        wait_until(qt_app, lambda: panel.changes == staged)
+        assert changes_service.stage_requests == [first, second]
+        assert window.diff_overlay.isHidden()
+        assert window._changes_operation is None
+    finally:
+        window.close()
+
+
 def test_stage_selected_file_refreshes_status_and_shows_staged_diff(
     qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2048,6 +2109,41 @@ def test_stage_operation_failure_is_reported_and_status_is_refreshed(
 # --- Discard Changes через главное окно ---
 
 
+def test_discard_multiple_selected_files_confirms_whole_selection(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = ChangedFile(path="first.txt", unstaged_change=FileChangeType.MODIFIED)
+    second = ChangedFile(path="second.txt", unstaged_change=FileChangeType.MODIFIED)
+    changes_service = FakeChangesService((first, second))
+    changes_service.after_discard = ()
+
+    window, _ = open_workspace_with_changes(
+        qt_app, tmp_path, monkeypatch, changes_service
+    )
+    try:
+        panel = window.workspace_page.changes_panel
+        wait_until(qt_app, lambda: panel.changes == (first, second))
+        tree = panel.unstaged_tree
+        tree.setCurrentItem(tree.topLevelItem(0))
+        tree.topLevelItem(1).setSelected(True)
+        confirmations: list[tuple[tuple[ChangedFile, ...], bool]] = []
+
+        def confirm(changed_files, *, has_head):
+            confirmations.append((changed_files, has_head))
+            return True
+
+        monkeypatch.setattr(window, "_confirm_discard", confirm)
+
+        panel.discard_button.click()
+
+        wait_until(qt_app, lambda: panel.is_clean)
+        assert confirmations == [((first, second), True)]
+        assert changes_service.discard_requests == [first, second]
+        assert window._changes_operation is None
+    finally:
+        window.close()
+
+
 def test_discard_tracked_file_confirms_warns_and_refreshes(
     qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2067,10 +2163,10 @@ def test_discard_tracked_file_confirms_warns_and_refreshes(
         panel.diff_button.click()
         wait_until(qt_app, lambda: not window.diff_overlay.isHidden())
 
-        confirmations: list[tuple[ChangedFile, bool]] = []
+        confirmations: list[tuple[tuple[ChangedFile, ...], bool]] = []
 
-        def confirm(changed_file, *, has_head):
-            confirmations.append((changed_file, has_head))
+        def confirm(changed_files, *, has_head):
+            confirmations.append((changed_files, has_head))
             return True
 
         monkeypatch.setattr(window, "_confirm_discard", confirm)
@@ -2079,7 +2175,7 @@ def test_discard_tracked_file_confirms_warns_and_refreshes(
 
         wait_until(qt_app, lambda: panel.changes == (other,))
         # Подтверждение показано до запуска Git, для репозитория с HEAD.
-        assert confirmations == [(changed, True)]
+        assert confirmations == [((changed,), True)]
         assert changes_service.discard_requests == [changed]
         # Открытый diff относился к старому содержимому файла.
         assert window.diff_overlay.isHidden()
@@ -2128,10 +2224,10 @@ def test_discard_untracked_file_uses_separate_confirmation(
         panel = window.workspace_page.changes_panel
         wait_until(qt_app, lambda: panel.changes == (untracked,))
         panel.unstaged_tree.setCurrentItem(panel.unstaged_tree.topLevelItem(0))
-        confirmations: list[tuple[ChangedFile, bool]] = []
+        confirmations: list[tuple[tuple[ChangedFile, ...], bool]] = []
 
-        def confirm(changed_file, *, has_head):
-            confirmations.append((changed_file, has_head))
+        def confirm(changed_files, *, has_head):
+            confirmations.append((changed_files, has_head))
             return True
 
         monkeypatch.setattr(window, "_confirm_discard", confirm)
@@ -2140,7 +2236,7 @@ def test_discard_untracked_file_uses_separate_confirmation(
 
         wait_until(qt_app, lambda: panel.is_clean)
         # Для untracked готовится отдельное подтверждение удаления самого файла.
-        assert confirmations == [(untracked, True)]
+        assert confirmations == [((untracked,), True)]
         assert changes_service.discard_requests == [untracked]
     finally:
         window.close()

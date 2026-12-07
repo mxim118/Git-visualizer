@@ -235,6 +235,28 @@ class ChangesService:
         git = self._git_repository_factory(repository.path)
         git.unstage_files(_operation_paths(changed_file))
 
+    def stage_files(
+        self, repository: Repository, changed_files: Sequence[ChangedFile]
+    ) -> None:
+        """Добавляет в индекс несколько выбранных файлов по одному.
+
+        Каждый файл проходит те же проверки и тот же путь Git, что и одиночный
+        Stage: переименование/копирование передаётся обоими путями. Список
+        приходит из Presentation и уже отфильтрован по ``can_stage``; конфликты
+        сюда не попадают. При отказе Git на любом файле операция прерывается,
+        уже добавленные файлы остаются в индексе, а Presentation перечитывает
+        статус.
+        """
+        for changed_file in changed_files:
+            self.stage_file(repository, changed_file)
+
+    def unstage_files(
+        self, repository: Repository, changed_files: Sequence[ChangedFile]
+    ) -> None:
+        """Убирает из индекса несколько выбранных файлов, сохраняя рабочую директорию."""
+        for changed_file in changed_files:
+            self.unstage_file(repository, changed_file)
+
     def stage_all(self, repository: Repository) -> None:
         """Добавляет в индекс все изменения, удаления и неотслеживаемые файлы.
 
@@ -308,6 +330,20 @@ class ChangesService:
                 ) from error
             return
         git.restore_files(_operation_paths(changed_file))
+
+    def discard_files(
+        self, repository: Repository, changed_files: Sequence[ChangedFile]
+    ) -> None:
+        """Отменяет изменения нескольких выбранных файлов по одному.
+
+        Каждый файл обрабатывается как в ``discard_file``: отслеживаемый
+        восстанавливается к ``HEAD``, неотслеживаемый удаляется с диска. Если
+        отмена одного файла завершилась ошибкой, операция прерывается: уже
+        отменённые файлы не возвращаются, а Presentation показывает ошибку и
+        перечитывает фактическое состояние.
+        """
+        for changed_file in changed_files:
+            self.discard_file(repository, changed_file)
 
     # --- Partial Stage / Unstage: только целые hunks (FR-CHANGES-08–10) ---
 

@@ -156,19 +156,25 @@ _WINDOW_TITLE = "Git Visualizer"
 
 _OPERATION_PROGRESS: dict[str, str] = {
     "stage-file": "Добавление файла в индекс…",
+    "stage-files": "Добавление файлов в индекс…",
     "unstage-file": "Удаление файла из индекса…",
+    "unstage-files": "Удаление файлов из индекса…",
     "stage-all": "Добавление всех изменений в индекс…",
     "unstage-all": "Удаление всех изменений из индекса…",
     "discard-file": "Отмена изменений файла…",
+    "discard-files": "Отмена изменений файлов…",
     "stage-hunk": "Добавление hunk в индекс…",
     "unstage-hunk": "Удаление hunk из индекса…",
 }
 _OPERATION_ERROR_TITLES: dict[str, str] = {
     "stage-file": "Не удалось добавить файл в индекс",
+    "stage-files": "Не удалось добавить файлы в индекс",
     "unstage-file": "Не удалось убрать файл из индекса",
+    "unstage-files": "Не удалось убрать файлы из индекса",
     "stage-all": "Не удалось добавить изменения в индекс",
     "unstage-all": "Не удалось убрать изменения из индекса",
     "discard-file": "Не удалось отменить изменения файла",
+    "discard-files": "Не удалось отменить изменения файлов",
     "stage-hunk": "Не удалось добавить hunk в индекс",
     "unstage-hunk": "Не удалось убрать hunk из индекса",
 }
@@ -227,10 +233,13 @@ _CLOSE_TASK_LABELS: dict[str, str] = {
     "tag-create-annotated": "создание annotated-тега",
     "tag-delete-local": "удаление локального тега",
     "stage-file": "добавление файла в индекс",
+    "stage-files": "добавление файлов в индекс",
     "unstage-file": "удаление файла из индекса",
+    "unstage-files": "удаление файлов из индекса",
     "stage-all": "добавление всех изменений в индекс",
     "unstage-all": "удаление всех изменений из индекса",
     "discard-file": "отмена изменений файла",
+    "discard-files": "отмена изменений файлов",
     "stashes": "загрузка списка Stash",
     "stash-create": "сохранение Stash",
     "stash-apply": "применение Stash",
@@ -2215,11 +2224,15 @@ class MainWindow(QMainWindow):
 
     # --- stage/unstage: действия пользователя ---
 
-    def _on_stage_requested(self, changed_file: ChangedFile) -> None:
-        self._start_file_operation("stage", changed_file)
+    def _on_stage_requested(
+        self, changed_files: tuple[ChangedFile, ...]
+    ) -> None:
+        self._start_files_operation("stage", changed_files)
 
-    def _on_unstage_requested(self, changed_file: ChangedFile) -> None:
-        self._start_file_operation("unstage", changed_file)
+    def _on_unstage_requested(
+        self, changed_files: tuple[ChangedFile, ...]
+    ) -> None:
+        self._start_files_operation("unstage", changed_files)
 
     # --- Partial Stage/Unstage: выбранный hunk ---
 
@@ -2310,28 +2323,41 @@ class MainWindow(QMainWindow):
         self.partial_stage.show_diff(changed_file, section, diff)
         self.partial_stage.set_success(message)
 
-    def _start_file_operation(
-        self, operation: str, changed_file: ChangedFile
+    def _start_files_operation(
+        self, operation: str, changed_files: tuple[ChangedFile, ...]
     ) -> None:
-        """Запускает Application-операцию с одним файлом и запоминает refresh diff."""
-        # После stage открытый unstaged-diff станет staged-diff (и наоборот):
-        # ту же строку ищем в противоположной секции, когда придёт новый статус.
+        """Запускает Application-операцию с выделенными файлами.
+
+        Diff переключается только для одиночного выделения: при нескольких
+        файлах непонятно, какой diff показывать, поэтому панель diff закрывается.
+        """
+        files = tuple(changed_files)
+        if not files:
+            return
         target_staged = operation == "stage"
         current_staged = not target_staged
         pending: tuple[str, bool] | None = None
-        if self._diff_overlay_kind == "worktree" and self._is_current_worktree_file(
-            changed_file.path, current_staged
+        if (
+            len(files) == 1
+            and self._diff_overlay_kind == "worktree"
+            and self._is_current_worktree_file(files[0].path, current_staged)
         ):
-            pending = (changed_file.path, target_staged)
+            # После stage открытый unstaged-diff станет staged-diff (и наоборот):
+            # ту же строку ищем в противоположной секции, когда придёт новый статус.
+            pending = (files[0].path, target_staged)
         self._pending_worktree_diff_refresh = pending
-        self._changes_operation = f"{operation}-file"
+        self._changes_operation = (
+            f"{operation}-file" if len(files) == 1 else f"{operation}-files"
+        )
+        if len(files) > 1:
+            self._hide_diff_overlay()
 
         submit = (
-            self._controller.stage_file
+            self._controller.stage_files
             if operation == "stage"
-            else self._controller.unstage_file
+            else self._controller.unstage_files
         )
-        if not submit(changed_file):
+        if not submit(files):
             self._changes_operation = None
             self._pending_worktree_diff_refresh = None
             self.statusBar().showMessage(
@@ -2422,34 +2448,43 @@ class MainWindow(QMainWindow):
         box.setDefaultButton(QMessageBox.StandardButton.No)
         return box.exec() == QMessageBox.StandardButton.Yes
 
-    def _on_discard_requested(self, changed_file: ChangedFile) -> None:
-        """Подтверждает и запускает необратимую отмену изменений выбранного файла."""
+    def _on_discard_requested(
+        self, changed_files: tuple[ChangedFile, ...]
+    ) -> None:
+        """Подтверждает и запускает необратимую отмену изменений выделенных файлов."""
         repository = self._controller.repository
-        if repository is None or not changed_file.can_discard:
+        files = tuple(
+            change for change in changed_files if change.can_discard
+        )
+        if repository is None or not files:
             return
-        if not self._confirm_discard(
-            changed_file, has_head=not repository.is_unborn
-        ):
+        if not self._confirm_discard(files, has_head=not repository.is_unborn):
             return
 
-        # Отменённый файл исчезнет из списков (или перестанет быть отслеживаемым):
-        # открытый diff и запомненное обновление относятся к прежнему состоянию.
+        # Отменённые файлы исчезнут из списков (или перестанут быть
+        # отслеживаемыми): открытый diff и запомненное обновление относятся к
+        # прежнему состоянию.
         self._hide_diff_overlay()
         self._pending_worktree_diff_refresh = None
         self.workspace_page.changes_panel.clear_selection()
-        self._changes_operation = "discard-file"
-        if not self._controller.discard_file(changed_file):
+        self._changes_operation = (
+            "discard-file" if len(files) == 1 else "discard-files"
+        )
+        if not self._controller.discard_files(files):
             self._changes_operation = None
             self.statusBar().showMessage(
                 "Другая операция с индексом уже выполняется…"
             )
 
     def _confirm_discard(
-        self, changed_file: ChangedFile, *, has_head: bool
+        self,
+        changed_files: tuple[ChangedFile, ...],
+        *,
+        has_head: bool,
     ) -> bool:
         """Показывает предупреждение о необратимости отмены изменений."""
         confirmation = discard_confirmation(
-            changed_file, has_head=has_head
+            changed_files, has_head=has_head
         )
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Warning)
@@ -4105,6 +4140,7 @@ class MainWindow(QMainWindow):
         selected = panel.selected_file
         return (
             selected is not None
+            and len(panel.selected_files) == 1
             and selected.path == path
             and panel.selected_is_staged == staged
         )

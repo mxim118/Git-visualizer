@@ -473,10 +473,24 @@ class FakeChangesService:
         self.stage_requests.append(changed_file)
         self._raise_operation_error()
 
+    def stage_files(
+        self, repository: Repository, changed_files: tuple[ChangedFile, ...]
+    ) -> None:
+        for changed_file in changed_files:
+            self.stage_requests.append(changed_file)
+        self._raise_operation_error()
+
     def unstage_file(
         self, repository: Repository, changed_file: ChangedFile
     ) -> None:
         self.unstage_requests.append(changed_file)
+        self._raise_operation_error()
+
+    def unstage_files(
+        self, repository: Repository, changed_files: tuple[ChangedFile, ...]
+    ) -> None:
+        for changed_file in changed_files:
+            self.unstage_requests.append(changed_file)
         self._raise_operation_error()
 
     def stage_all(self, repository: Repository) -> None:
@@ -491,6 +505,15 @@ class FakeChangesService:
         self, repository: Repository, changed_file: ChangedFile
     ) -> None:
         self.discard_requests.append(changed_file)
+        self._raise_operation_error()
+        if self.after_discard is not None:
+            self.changes = self.after_discard
+
+    def discard_files(
+        self, repository: Repository, changed_files: tuple[ChangedFile, ...]
+    ) -> None:
+        for changed_file in changed_files:
+            self.discard_requests.append(changed_file)
         self._raise_operation_error()
         if self.after_discard is not None:
             self.changes = self.after_discard
@@ -1315,6 +1338,33 @@ def test_stage_file_runs_in_background_and_refreshes_status(
     controller.wait_for_done()
 
 
+def test_stage_files_runs_one_background_operation_for_selection(
+    qt_app, tmp_path: Path
+) -> None:
+    first = ChangedFile(path="first.txt", unstaged_change=FileChangeType.MODIFIED)
+    second = ChangedFile(path="second.txt", is_untracked=True)
+    changes_service = FakeChangesService((first, second))
+    commit = make_commit("only")
+    controller, _, _, _ = build_controller(
+        repository=make_repository(tmp_path, head_commit=commit.hash),
+        commits=(commit,),
+        changes_service=changes_service,
+    )
+    started: list[bool] = []
+    succeeded: list[bool] = []
+    controller.changes_operation_started.connect(lambda: started.append(True))
+    controller.changes_operation_succeeded.connect(lambda: succeeded.append(True))
+
+    controller.open_repository(str(tmp_path))
+    wait_until(qt_app, lambda: controller.workspace is not None)
+    assert controller.stage_files((first, second)) is True
+
+    wait_until(qt_app, lambda: bool(succeeded))
+    assert started == [True]
+    assert changes_service.stage_requests == [first, second]
+    controller.wait_for_done()
+
+
 def test_unstage_and_bulk_operations_are_submitted(
     qt_app, tmp_path: Path
 ) -> None:
@@ -1484,10 +1534,13 @@ def test_changes_operations_require_open_repository(qt_app) -> None:
     changed = ChangedFile(path="file.txt", unstaged_change=FileChangeType.MODIFIED)
 
     assert controller.stage_file(changed) is False
+    assert controller.stage_files((changed,)) is False
     assert controller.unstage_file(changed) is False
+    assert controller.unstage_files((changed,)) is False
     assert controller.stage_all() is False
     assert controller.unstage_all() is False
     assert controller.discard_file(changed) is False
+    assert controller.discard_files((changed,)) is False
 
 
 # --- создание коммита через контроллер ---

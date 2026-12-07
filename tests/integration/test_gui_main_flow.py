@@ -1,4 +1,4 @@
-﻿"""Integration-тесты основного потока на реальном Git и реальных репозиториях."""
+"""Integration-тесты основного потока на реальном Git и реальных репозиториях."""
 
 from __future__ import annotations
 
@@ -377,7 +377,7 @@ def test_gui_discard_changes_flow(
     )
     controller = build_controller()
     window = MainWindow(controller, app_settings)
-    confirmations: list[tuple[str, bool]] = []
+    confirmations: list[tuple[tuple[str, ...], bool]] = []
 
     try:
         window.start_screen.open_button.click()
@@ -388,8 +388,10 @@ def test_gui_discard_changes_flow(
         panel = window.workspace_page.changes_panel
         wait_until(qt_app, lambda: len(panel.changes) == 2)
 
-        def confirm(changed_file, *, has_head):
-            confirmations.append((changed_file.path, has_head))
+        def confirm(changed_files, *, has_head):
+            confirmations.append(
+                (tuple(change.path for change in changed_files), has_head)
+            )
             return True
 
         monkeypatch.setattr(window, "_confirm_discard", confirm)
@@ -424,7 +426,10 @@ def test_gui_discard_changes_flow(
         assert git(path, "status", "--porcelain") == ""
         assert "Изменений нет" in window.statusBar().currentMessage()
         assert panel.staged_files == ()
-        assert confirmations == [("file0.txt", True), ("untracked.txt", True)]
+        assert confirmations == [
+            (("file0.txt",), True),
+            (("untracked.txt",), True),
+        ]
     finally:
         window.close()
 

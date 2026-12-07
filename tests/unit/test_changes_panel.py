@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 
 from git_visualizer.domain.enums import FileChangeType
 from git_visualizer.domain.models import ChangedFile
@@ -236,7 +237,7 @@ def test_diff_button_requires_selection_and_emits_request(qt_app) -> None:
 def test_selected_unstaged_file_can_be_staged(qt_app) -> None:
     panel = ChangesPanel()
     panel.set_changes(CHANGES)
-    stage_requests: list[ChangedFile] = []
+    stage_requests: list[tuple[ChangedFile, ...]] = []
     panel.stage_requested.connect(stage_requests.append)
 
     panel.unstaged_tree.setCurrentItem(panel.unstaged_tree.topLevelItem(0))
@@ -245,13 +246,13 @@ def test_selected_unstaged_file_can_be_staged(qt_app) -> None:
     assert not panel.unstage_button.isEnabled()
     panel.stage_button.click()
 
-    assert stage_requests == [CHANGES[1]]
+    assert stage_requests == [(CHANGES[1],)]
 
 
 def test_selected_staged_file_can_be_unstaged(qt_app) -> None:
     panel = ChangesPanel()
     panel.set_changes(CHANGES)
-    unstage_requests: list[ChangedFile] = []
+    unstage_requests: list[tuple[ChangedFile, ...]] = []
     panel.unstage_requested.connect(unstage_requests.append)
 
     panel.staged_tree.setCurrentItem(panel.staged_tree.topLevelItem(0))
@@ -260,7 +261,87 @@ def test_selected_staged_file_can_be_unstaged(qt_app) -> None:
     assert not panel.stage_button.isEnabled()
     panel.unstage_button.click()
 
-    assert unstage_requests == [CHANGES[0]]
+    assert unstage_requests == [(CHANGES[0],)]
+
+
+def test_multiple_selection_stages_only_selected_files_and_disables_diff(
+    qt_app,
+) -> None:
+    panel = ChangesPanel()
+    panel.set_changes(CHANGES)
+    stage_requests: list[tuple[ChangedFile, ...]] = []
+    panel.stage_requested.connect(stage_requests.append)
+
+    tree = panel.unstaged_tree
+    tree.setCurrentItem(tree.topLevelItem(0))
+    tree.topLevelItem(1).setSelected(True)
+
+    # В Unstaged: unstaged.txt, both.txt, ...
+    assert panel.selected_files == (CHANGES[1], CHANGES[2])
+    assert not panel.diff_button.isEnabled()
+    assert panel.stage_button.isEnabled()
+
+    panel.stage_button.click()
+
+    assert stage_requests == [(CHANGES[1], CHANGES[2])]
+
+
+def test_multiple_selection_unstages_only_selected_files(qt_app) -> None:
+    panel = ChangesPanel()
+    panel.set_changes(CHANGES)
+    unstage_requests: list[tuple[ChangedFile, ...]] = []
+    panel.unstage_requested.connect(unstage_requests.append)
+
+    tree = panel.staged_tree
+    tree.setCurrentItem(tree.topLevelItem(0))
+    tree.topLevelItem(2).setSelected(True)
+
+    assert panel.selected_files == (CHANGES[0], CHANGES[3])
+    assert not panel.diff_button.isEnabled()
+
+    panel.unstage_button.click()
+
+    assert unstage_requests == [(CHANGES[0], CHANGES[3])]
+
+
+def test_multiple_selection_discards_only_selected_files(qt_app) -> None:
+    panel = ChangesPanel()
+    panel.set_changes(CHANGES)
+    requests: list[tuple[ChangedFile, ...]] = []
+    panel.discard_requested.connect(requests.append)
+
+    tree = panel.unstaged_tree
+    tree.setCurrentItem(tree.topLevelItem(0))
+    tree.topLevelItem(1).setSelected(True)
+
+    assert panel.discard_button.isEnabled()
+    panel.discard_button.click()
+
+    assert requests == [(CHANGES[1], CHANGES[2])]
+
+
+def test_shift_arrow_extends_selection_and_disables_diff(qt_app) -> None:
+    panel = ChangesPanel()
+    panel.set_changes(CHANGES)
+    panel.resize(900, 500)
+    panel.show()
+    tree = panel.unstaged_tree
+    tree.setFocus()
+    tree.setCurrentItem(tree.topLevelItem(0))
+    qt_app.processEvents()
+
+    QTest.keyClick(
+        tree, Qt.Key.Key_Down, Qt.KeyboardModifier.ShiftModifier
+    )
+    qt_app.processEvents()
+
+    assert [change.path for change in panel.selected_files] == [
+        "unstaged.txt",
+        "both.txt",
+    ]
+    assert panel.selected_file is CHANGES[2]
+    assert not panel.diff_button.isEnabled()
+    panel.close()
 
 
 def test_conflicted_and_untracked_files_have_expected_stage_availability(qt_app) -> None:
@@ -465,7 +546,7 @@ def test_clear_disables_commit_button(qt_app) -> None:
 def test_discard_button_works_for_both_sections_and_emits_request(qt_app) -> None:
     panel = ChangesPanel()
     panel.set_changes(CHANGES)
-    requests: list[ChangedFile] = []
+    requests: list[tuple[ChangedFile, ...]] = []
     panel.discard_requested.connect(requests.append)
 
     assert panel.discard_button.text() == "Discard Changes"
@@ -476,18 +557,18 @@ def test_discard_button_works_for_both_sections_and_emits_request(qt_app) -> Non
     panel.unstaged_tree.setCurrentItem(panel.unstaged_tree.topLevelItem(0))
     assert panel.discard_button.isEnabled()
     panel.discard_button.click()
-    assert requests == [CHANGES[1]]
+    assert requests == [(CHANGES[1],)]
 
     panel.staged_tree.setCurrentItem(panel.staged_tree.topLevelItem(0))
     assert panel.discard_button.isEnabled()
     panel.discard_button.click()
-    assert requests == [CHANGES[1], CHANGES[0]]
+    assert requests == [(CHANGES[1],), (CHANGES[0],)]
 
 
 def test_discard_is_available_for_untracked_but_not_conflicted_file(qt_app) -> None:
     panel = ChangesPanel()
     panel.set_changes(CHANGES)
-    requests: list[ChangedFile] = []
+    requests: list[tuple[ChangedFile, ...]] = []
     panel.discard_requested.connect(requests.append)
 
     # Unstaged: unstaged.txt, both.txt, untracked.txt, conflict.txt.
@@ -571,6 +652,24 @@ def test_discard_confirmation_for_untracked_file_and_directory() -> None:
     assert "неотслеживаемый каталог" in directory_confirmation.question
     assert "«new dir»" in directory_confirmation.question
     assert "всё его содержимое" in directory_confirmation.warning
+
+
+def test_discard_confirmation_for_multiple_files_lists_all_paths() -> None:
+    tracked = ChangedFile(
+        path="src/файл.py", unstaged_change=FileChangeType.MODIFIED
+    )
+    untracked = ChangedFile(path="заметки.txt", is_untracked=True)
+
+    confirmation = discard_confirmation((tracked, untracked), has_head=True)
+
+    assert "2 файла" in confirmation.title
+    assert "выбранных файлов (2)" in confirmation.question
+    assert "необратима" in confirmation.warning
+    assert "Отслеживаемые файлы (1)" in confirmation.warning
+    assert "Неотслеживаемые файлы и каталоги (1)" in confirmation.warning
+    assert "src/файл.py" in confirmation.details
+    assert "заметки.txt" in confirmation.details
+    assert "удалён с диска" in confirmation.details
 
 
 def test_discard_confirmation_for_rename_shows_both_paths() -> None:
