@@ -2,11 +2,10 @@
 
 > Russian version: [USER_GUIDE.md](USER_GUIDE.md)
 
-This guide describes working with application version **0.3.0**: running from source. A
-ready-made 0.3.0 build was not produced for this delivery; the last published portable
-build is 0.2.0. Installation and launching are described in the
-[README](README.en.md); known limitations are listed there as well, in the "Known 0.3.0
-limitations" section.
+This guide describes working with application version **0.3.0**: running from source or
+using the ready-made portable build from release `v0.3.0` (a `.zip` archive on the releases
+page). Installation and launching are described in the [README](README.en.md); known
+limitations are listed there as well, in the "Known 0.3.0 limitations" section.
 
 > Note: the application interface is currently in Russian. Interface element names in this
 > guide are English translations of the Russian labels.
@@ -15,9 +14,8 @@ limitations" section.
 
 - The application runs on Windows 10/11 x64. Git 2.23 or newer is required in `PATH`; Python
   is not needed for the ready-made build.
-- The v0.2.0 build was rebuilt on 2026-12-03 and contains the 0.2.0 features;
-  `git_visualizer.spec` was not changed (decisions 38, 63). The 0.2.0 build does not
-  include the 0.3.0 features; for 0.3.0 run the application from source.
+- The v0.3.0 build is included in the release and published as a `.zip` archive on the
+  releases page; `git_visualizer.spec` was not changed (decisions 38, 63).
 - On startup the application checks Git. If Git is not found or its version is lower than
   2.23, the start screen shows a message offering to install or update Git
   (<https://git-scm.com/downloads>). The application does not close in that case.
@@ -429,5 +427,5 @@ compute a merge-base; file history is limited to the ancestry and does not fetch
 management, including rename and remove, works on Git 2.23. Real GCM/SSH authentication and
 visual GUI checks on a real screen/DPI were not performed for the 0.2.0 final verification
 or R030-04; the new Git scenarios were checked on Git 2.23.0 and 2.56.1, and GUI scenarios
-are covered by offscreen tests. No 0.3.0 build was produced; the last built portable release
-is 0.2.0 (2026-12-03, decision 63).
+are covered by offscreen tests. The 0.3.0 portable build is published in release `v0.3.0`
+as a `.zip` archive (decision 63).

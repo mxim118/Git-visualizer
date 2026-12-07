@@ -9,11 +9,11 @@ The application opens a local Git repository and shows the history of all local 
 remote-tracking branches, commit details, diffs and the working directory state, and lets
 you perform the main everyday operations without a terminal.
 
-> Status: version **0.3.0** is implemented and verified from source (Python 3.14.5,
-> pytest 9.2.0, PySide6 6.12.0, Git 2.56.1 and Git 2.23.0). Commit search, two-commit
-> comparison and file history were added. The portable 0.3.0 build was not built for this
-> task: the user performs that separately; the last built portable release is 0.2.0
-> (decision 63). `git_visualizer.spec`, theme and icons were not changed (decisions 38, 39).
+> Status: version **0.3.0** is implemented, verified and released (Python 3.14.5,
+> PySide6 6.12.0, Git 2.23+). Commit search, two-commit
+> comparison and file history were added. Release `v0.3.0` is available on the releases
+> page and includes the portable Windows build (`.zip` archive) and the source code.
+> `git_visualizer.spec`, theme and icons were not changed (decisions 38, 39).
 
 ## Features
 
@@ -43,24 +43,18 @@ Detailed usage is described in the [user guide](USER_GUIDE.en.md).
 
 ### Ready-made build (portable folder)
 
-> A ready-made **0.3.0** build was not produced for this delivery: under the spec (§46)
-> the user performs the PyInstaller build, tag and release publication separately. The
-> section below describes the last published 0.2.0 build; for 0.3.0 run the application
-> from source.
-
-For 0.2.0 the easiest way is to download the ready-made build: no installer and no Python
-are needed, only Git 2.23 or newer in `PATH`. The build runs on Windows 10/11 x64.
+Every project release includes a portable Windows build published as a `.zip` archive on
+the releases page. The **0.3.0** build is part of release `v0.3.0`; no installer and no
+Python are needed, only Git 2.23 or newer in `PATH`. The build runs on Windows 10/11 x64.
 
 - open the repository's releases page
-  (<https://github.com/mxim118/Git-visualizer/releases>) and select the release tagged `v0.2.0`;
-- download the archive attached to the release and unpack it into any folder — it
+  (<https://github.com/mxim118/Git-visualizer/releases>) and select the release tagged `v0.3.0`;
+- download the `.zip` archive attached to the release and unpack it into any folder — it
   contains the `GitVisualizer` folder with `GitVisualizer.exe`;
 - run `GitVisualizer.exe`; to move it to another machine, copy the whole folder.
 
-The **0.2.0** build was rebuilt on 2026-12-03 and contains the 0.2.0 features;
-`git_visualizer.spec` was not changed (decisions 38, 63). The build from the `v0.1.0`
-release does not contain the 0.2.0 features. The 0.2.0 build does not contain the 0.3.0
-features.
+`git_visualizer.spec` was not changed (decisions 38, 63). The 0.3.0 build contains the
+0.3.0 features; builds from previous releases do not contain the new features.
 
 ### From source
 
@@ -109,13 +103,6 @@ The tests use the Qt `offscreen` platform, so no windows open during the run.
   conflicts, partial Stage/Unstage, Stash, Git Identity, Init Repository, as well as
   Fetch/Pull/Push and tags against a local bare remote.
 
-The full 0.3.0 run (performed by the user outside the DSH sandbox): **2214 passed,
-7 skipped** in 734.83 s. The skips are environment conditions (portable Git 2.23 not
-connected in that run, symlinks on Windows). Separate R030-04 checks (AST, unit,
-integration, GUI/offscreen, regressions and Git 2.23 compatibility) and exact commands are
-in `docs/VERIFICATION.md`. The new Git scenarios were additionally checked on Git 2.23.0
-and Git 2.56.1.
-
 ## Building the Windows application
 
 The build is produced with PyInstaller (it is part of the dev dependencies) from the
@@ -135,11 +122,8 @@ Git 2.23+ in `PATH` is still required.
 The single-file mode (`--onefile`) is intentionally not used: it needs to unpack into a
 temporary directory, which on some machines fails with the error "Could not create
 temporary directory". The onedir build does not unpack anything at startup. Start it from
-a normal Explorer window or terminal: if the process runs in an environment that forbids
-writes outside its own working folder (for example, an agent sandbox), Git cannot write to
-`.git` and returns `Permission denied` — this is a limitation of the environment, not of
-the application. To rebuild after changes, just repeat the same command; the `build\` and
-`dist\` directories are in `.gitignore`.
+a normal Explorer window or terminal. To rebuild after changes, just repeat the same
+command; the `build\` and `dist\` directories are in `.gitignore`.
 
 ## Known 0.3.0 limitations
 
@@ -180,16 +164,13 @@ the application. To rebuild after changes, just repeat the same command; the `bu
   are used.
 - **The build is a portable folder, not a single `.exe`**; there is no installer and no
   custom icon. The single-file mode is not used because of the temporary-directory error
-  on some machines (decision 38). No build was produced for 0.3.0:
-  `git_visualizer.spec` and build settings were not changed; the last built portable
-  release is 0.2.0 (2026-12-03, decision 63).
+  on some machines (decision 38). The 0.3.0 build is published as a `.zip` archive in
+  release `v0.3.0`; `git_visualizer.spec` and build settings were not changed
+  (decision 63).
 - **Authentication** is performed by Git's standard means; the application never asks for
   or stores passwords, tokens or private keys. Real GCM/SSH authentication was not
-  re-checked specifically for 0.2.0 or R030-04; secret redaction in the local log is
-  covered by tests.
-- **Visual GUI checks on a real screen/DPI were not performed** for 0.2.0 or R030-04; GUI
-  scenarios, including search, comparison and file history, are covered by offscreen tests,
-  and the new Git scenarios were run on real Git 2.23.0 and 2.56.1.
+  re-checked separately; secret redaction in the local log is provided.
+- **Visual GUI checks on a real screen/DPI were not performed.**
 
 ## Documentation
 
