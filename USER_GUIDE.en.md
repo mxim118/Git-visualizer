@@ -2,10 +2,10 @@
 
 > Russian version: [USER_GUIDE.md](USER_GUIDE.md)
 
-This guide describes working with application version **0.3.0**: running from source or
-using the ready-made portable build from release `v0.3.0` (a `.zip` archive on the releases
+This guide describes working with application version **0.3.1**: running from source or
+using the ready-made portable build from release `v0.3.1` (a `.zip` archive on the releases
 page). Installation and launching are described in the [README](README.en.md); known
-limitations are listed there as well, in the "Known 0.3.0 limitations" section.
+limitations are listed there as well, in the "Known 0.3.1 limitations" section.
 
 > Note: the application interface is currently in Russian. Interface element names in this
 > guide are English translations of the Russian labels.
@@ -14,7 +14,7 @@ limitations are listed there as well, in the "Known 0.3.0 limitations" section.
 
 - The application runs on Windows 10/11 x64. Git 2.23 or newer is required in `PATH`; Python
   is not needed for the ready-made build.
-- The v0.3.0 build is included in the release and published as a `.zip` archive on the
+- The v0.3.1 build is included in the release and published as a `.zip` archive on the
   releases page; `git_visualizer.spec` was not changed (decisions 38, 63).
 - On startup the application checks Git. If Git is not found or its version is lower than
   2.23, the start screen shows a message offering to install or update Git
@@ -150,7 +150,9 @@ It opens a non-modal search window over the workspace; `Esc` closes it.
 ## 7. Comparing two commits
 
 1. In the graph node context menu choose **"Select as A"**. A compact `A: <hash>` label
-   appears in the top panel; the button next to it clears the selection.
+   appears in the top panel; the button next to it clears the selection. Node A is
+   highlighted on the graph with a separate violet ring — this highlight does not replace
+   the normal commit selection and remains until the A mark is cleared.
 2. On another node choose **"Compare with A"**. Comparing a commit with itself is not
    allowed — the item is unavailable for the selected point A.
 3. The **"Commit comparison A → B"** window opens: points A and B, a summary (files, added
@@ -193,21 +195,22 @@ modified again.
 
 Actions:
 
-- **Selecting a file** — a single click on a row (the file is only selected, the diff does
-  not open by itself).
+- **Selecting files** — a single click selects a row; `Shift` + arrows, `Shift` + click
+  and `Ctrl` + click select multiple files. The diff does not open by itself. Selection
+  applies to one section: selecting in the other section clears it.
 - **"Diff"** in the panel header — open the diff of the selected file for its section
-  (staged — index against HEAD, unstaged — working directory against the index). For an
-  untracked file the diff is unavailable until it is added to the index, and the
-  application shows an explanation.
-- **Stage / Unstage** — add the selected file to the index or remove it from there. Working
-  directory changes are preserved.
+  (staged — index against HEAD, unstaged — working directory against the index). The
+  button is available only with exactly one file selected. For an untracked file the diff
+  is unavailable until it is added to the index, and the application shows an explanation.
+- **Stage / Unstage** — add the selected files to the index or remove them from there.
+  Working directory changes are preserved; conflicting files are skipped.
 - **Stage All / Unstage All** — a bulk operation for the whole section. Before executing,
   the application asks for confirmation: the number of files, categories and (under
   "Details") the list. "No" is selected by default. Conflicting files are not touched by
   bulk operations.
-- **Discard Changes** — revert all uncommitted changes of the selected file. The operation
-  is irreversible and always asks for confirmation; for an untracked file the file itself
-  is deleted from disk. Conflicting files cannot be discarded this way.
+- **Discard Changes** — revert all uncommitted changes of the selected files. The
+  operation is irreversible and always asks for confirmation; for untracked files the
+  files themselves are deleted from disk. Conflicting files cannot be discarded this way.
 - **"Refresh"** — request the working directory state again.
 
 The status is updated automatically after stage/unstage, a commit, a branch switch and
@@ -221,7 +224,7 @@ For a tracked text file with an unambiguous diff you can select **whole hunks**:
 1. Open the file diff in the required section (unstaged for Stage, staged for Unstage).
 2. In the hunk selection panel choose one block from the list. Exactly one hunk is
    applied per operation; selecting several hunks at once is not supported. Selecting
-   individual lines is out of scope for 0.3.0.
+   individual lines is out of scope for 0.3.1.
 3. Click **"Stage hunk"** or **"Unstage hunk"**. Only the index changes; the working
    directory stays byte-for-byte the same.
 4. If the file changed after the diff was opened, the application refuses and asks you to
@@ -418,8 +421,8 @@ there is no automatic rollback.
 
 ## 18. Limitations
 
-The full list of 0.3.0 limitations is given in the [README](README.en.md), section "Known
-0.3.0 limitations". In short: no merge/rebase or conflict resolution, Pull is
+The full list of 0.3.1 limitations is given in the [README](README.en.md), section "Known
+0.3.1 limitations". In short: no merge/rebase or conflict resolution, Pull is
 fast-forward only, no force push or forced branch deletion, partial Stage is whole-hunk
 only for supported text files, no cloning, single-file `.exe`, theme or icons; history is
 limited by the load limit. Search is literal-substring only; A/B comparison does not
@@ -427,5 +430,5 @@ compute a merge-base; file history is limited to the ancestry and does not fetch
 management, including rename and remove, works on Git 2.23. Real GCM/SSH authentication and
 visual GUI checks on a real screen/DPI were not performed for the 0.2.0 final verification
 or R030-04; the new Git scenarios were checked on Git 2.23.0 and 2.56.1, and GUI scenarios
-are covered by offscreen tests. The 0.3.0 portable build is published in release `v0.3.0`
+are covered by offscreen tests. The 0.3.1 portable build is published in release `v0.3.1`
 as a `.zip` archive (decision 63).

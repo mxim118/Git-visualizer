@@ -9,11 +9,12 @@ The application opens a local Git repository and shows the history of all local 
 remote-tracking branches, commit details, diffs and the working directory state, and lets
 you perform the main everyday operations without a terminal.
 
-> Status: version **0.3.0** is implemented, verified and released (Python 3.14.5,
-> PySide6 6.12.0, Git 2.23+). Commit search, two-commit
-> comparison and file history were added. Release `v0.3.0` is available on the releases
-> page and includes the portable Windows build (`.zip` archive) and the source code.
-> `git_visualizer.spec`, theme and icons were not changed (decisions 38, 39).
+> Status: version **0.3.1** is implemented, verified and released (Python 3.14.5,
+> PySide6 6.12.0, Git 2.23+). 0.3.0 added commit search, two-commit
+> comparison and file history; 0.3.1 adds multi-file selection in Changes and a
+> persistent highlight for comparison point A on the graph. Release `v0.3.1` is
+> available on the releases page and includes the portable Windows build (`.zip`
+> archive) and the source code.
 
 ## Features
 
@@ -23,10 +24,10 @@ you perform the main everyday operations without a terminal.
 - interactive graph: root, regular and merge commits, local/remote branch and tag labels, current branch highlight, wheel zoom, panning, "Fit graph"; large histories are built in chunks without blocking the window;
 - commit details (full and short hash, author, dates, message, refs) and a list of changed files with statuses;
 - commit search by literal substring, case-insensitive, across all available local/remote branch, tag and `HEAD` history, with pagination and "show on graph" navigation;
-- comparison of two commits A → B: changed files with statistics and a separate diff of the selected file; point A is selected from the graph context menu;
+- comparison of two commits A → B: changed files with statistics and a separate diff of the selected file; point A is selected from the graph context menu, and its node is highlighted with a separate ring until the mark is cleared;
 - history of a specific file from the selected commit: rename chain, merge entries and a historical diff;
 - diff of a file in a commit and of a working-directory file (staged/unstaged) with highlighted added and removed lines, a message for binary files and a size limit;
-- Changes panel: staged, unstaged, untracked and conflicting files; Stage/Unstage per file and per selected hunk, Stage All/Unstage All, Discard Changes;
+- Changes panel: staged, unstaged, untracked and conflicting files; select one or more files (Shift/Ctrl) and Stage/Unstage the selection, Stage/Unstage a selected hunk, Stage All/Unstage All, Discard Changes for the selection; Diff is available with exactly one file selected;
 - commit creation from the index only, with the message entered in a separate window;
 - local branches: create, switch, rename, safe delete (`git branch --delete`, no `-D`), create a tracking branch from a remote-tracking branch;
 - Upstream: set/unset and Ahead/Behind display based on the last Fetch;
@@ -44,17 +45,17 @@ Detailed usage is described in the [user guide](USER_GUIDE.en.md).
 ### Ready-made build (portable folder)
 
 Every project release includes a portable Windows build published as a `.zip` archive on
-the releases page. The **0.3.0** build is part of release `v0.3.0`; no installer and no
+the releases page. The **0.3.1** build is part of release `v0.3.1`; no installer and no
 Python are needed, only Git 2.23 or newer in `PATH`. The build runs on Windows 10/11 x64.
 
 - open the repository's releases page
-  (<https://github.com/mxim118/Git-visualizer/releases>) and select the release tagged `v0.3.0`;
+  (<https://github.com/mxim118/Git-visualizer/releases>) and select the release tagged `v0.3.1`;
 - download the `.zip` archive attached to the release and unpack it into any folder — it
   contains the `GitVisualizer` folder with `GitVisualizer.exe`;
 - run `GitVisualizer.exe`; to move it to another machine, copy the whole folder.
 
-`git_visualizer.spec` was not changed (decisions 38, 63). The 0.3.0 build contains the
-0.3.0 features; builds from previous releases do not contain the new features.
+`git_visualizer.spec` was not changed (decisions 38, 63). The 0.3.1 build contains the
+0.3.0–0.3.1 features; builds from previous releases do not contain the new features.
 
 ### From source
 
@@ -125,7 +126,7 @@ temporary directory". The onedir build does not unpack anything at startup. Star
 a normal Explorer window or terminal. To rebuild after changes, just repeat the same
 command; the `build\` and `dist\` directories are in `.gitignore`.
 
-## Known 0.3.0 limitations
+## Known 0.3.1 limitations
 
 - **Merge, rebase, cherry-pick, amend, revert and conflict resolution are not implemented.**
   Conflicting (unmerged) files are only displayed: Stage/Discard are unavailable for them,
@@ -164,8 +165,8 @@ command; the `build\` and `dist\` directories are in `.gitignore`.
   are used.
 - **The build is a portable folder, not a single `.exe`**; there is no installer and no
   custom icon. The single-file mode is not used because of the temporary-directory error
-  on some machines (decision 38). The 0.3.0 build is published as a `.zip` archive in
-  release `v0.3.0`; `git_visualizer.spec` and build settings were not changed
+  on some machines (decision 38). The 0.3.1 build is published as a `.zip` archive in
+  release `v0.3.1`; `git_visualizer.spec` and build settings were not changed
   (decision 63).
 - **Authentication** is performed by Git's standard means; the application never asks for
   or stores passwords, tokens or private keys. Real GCM/SSH authentication was not
