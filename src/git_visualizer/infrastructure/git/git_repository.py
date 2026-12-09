@@ -17,10 +17,16 @@ pull только с ``--ff-only``, push в upstream и первый push с ``-
 
 import re
 import shutil
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 
-from git_visualizer.domain.enums import DiffSource, IdentityField, IdentityScope
+from git_visualizer.domain.enums import (
+    DiffSource,
+    FileChangeType,
+    IdentityField,
+    IdentityScope,
+)
 from git_visualizer.domain.models import (
     Branch,
     ChangedFile,
@@ -32,10 +38,18 @@ from git_visualizer.domain.models import (
     FileHistoryEntry,
     GitIdentity,
     GitIdentityValue,
+    GitOperationKind,
+    GitOperationState,
     Remote,
     SearchQuery,
     StashEntry,
     Tag,
+)
+from git_visualizer.domain.models.operation import (
+    REASON_AMBIGUOUS_MARKERS,
+    REASON_BISECT,
+    REASON_REBASE,
+    REASON_SEQUENCER,
 )
 from git_visualizer.domain.models.diff import (
     UNSUPPORTED_BINARY,
@@ -76,6 +90,24 @@ from git_visualizer.infrastructure.git.git_runner import GitResult, GitRunner
 # настроек вывода. Формат записи собирает ``history_log_format`` — он один и для
 # обычной истории, и для истории файла.
 _LOG_ENCODING_OPTIONS = ("--encoding=UTF-8", "--no-color", "--no-show-signature")
+
+# Маркеры незавершённых операций (FR-GITOPS-01, решение 79). Порядок фиксирован:
+# вывод ``git rev-parse --git-path`` сопоставляется с ним по индексу.
+_OPERATION_MARKERS: tuple[str, ...] = (
+    "MERGE_HEAD",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "rebase-merge",
+    "rebase-apply",
+    "BISECT_LOG",
+    "sequencer",
+)
+
+_MARKER_KINDS: dict[str, GitOperationKind] = {
+    "MERGE_HEAD": GitOperationKind.MERGE,
+    "CHERRY_PICK_HEAD": GitOperationKind.CHERRY_PICK,
+    "REVERT_HEAD": GitOperationKind.REVERT,
+}
 
 
 def build_history_arguments(
@@ -463,6 +495,98 @@ def build_stage_all_arguments() -> list[str]:
     обрабатывает всё дерево (начиная с Git 2.0), а не только текущий каталог.
     """
     return ["add", "-A", "--"]
+
+
+def build_stage_conflict_arguments(paths: Sequence[str]) -> list[str]:
+    """Аргументы отметки разрешённых конфликтных путей (FR-GITOPS-02).
+
+    ``--literal-pathspecs`` (глобальная опция, поэтому перед подкомандой)
+    отключает glob/magic-разбор: путь из ``git status`` — имя файла, а не
+    шаблон. ``-A`` записывает и удаление, поэтому путь удалённой стороны
+    конфликта (``DD``) снимается без существующего файла. ``--`` отделяет пути
+    от опций. Передаются ровно пути одной конфликтной записи; Stage All не
+    выполняется.
+    """
+    if not paths:
+        raise ValueError("At least one conflict path is required")
+    if any(not path for path in paths):
+        raise ValueError("Conflict path must not be empty")
+    return ["--literal-pathspecs", "add", "-A", "--", *paths]
+
+
+# Команды продолжения, отмены и пропуска поддерживаемых операций (FR-GITOPS-02/03).
+_OPERATION_COMMANDS: dict[GitOperationKind, str] = {
+    GitOperationKind.MERGE: "merge",
+    GitOperationKind.REVERT: "revert",
+    GitOperationKind.CHERRY_PICK: "cherry-pick",
+}
+
+
+def _operation_command(kind: GitOperationKind) -> str:
+    """Имя Git-подкоманды для поддерживаемого типа операции.
+
+    Тип приходит из Application как ``GitOperationKind`` (не произвольная
+    строка Presentation). ``UNSUPPORTED``/``UNKNOWN`` сюда не относятся: для них
+    приложение не запускает Continue/Skip/Abort.
+    """
+    try:
+        return _OPERATION_COMMANDS[kind]
+    except KeyError:
+        raise ValueError(
+            f"Git operation is not supported: {kind!r}"
+        ) from None
+
+
+def build_operation_continue_arguments(kind: GitOperationKind) -> list[str]:
+    """Аргументы продолжения операции: ``git -c core.editor=true <op> --continue``.
+
+    ``core.editor=true`` не даёт Git открыть интерактивный редактор для
+    сообщения merge/revert/cherry-pick. ``GIT_EDITOR`` имеет приоритет над
+    ``core.editor``, поэтому ``GitRunner`` дополнительно передаёт
+    ``GIT_EDITOR=true`` в окружении дочернего процесса (решение 79).
+    """
+    return ["-c", "core.editor=true", _operation_command(kind), "--continue"]
+
+
+def build_operation_abort_arguments(kind: GitOperationKind) -> list[str]:
+    """Аргументы штатной отмены операции: ``git <op> --abort``."""
+    return [_operation_command(kind), "--abort"]
+
+
+def build_operation_skip_arguments(kind: GitOperationKind) -> list[str]:
+    """Аргументы пропуска текущего шага: ``git <op> --skip``.
+
+    Skip поддерживают только Cherry-pick и Revert; для Merge Git такой
+    подкоманды не имеет, поэтому запрос отклоняется до процесса.
+    """
+    if kind not in (GitOperationKind.CHERRY_PICK, GitOperationKind.REVERT):
+        raise ValueError(f"Git operation does not support skip: {kind!r}")
+    return [_operation_command(kind), "--skip"]
+
+
+def build_operation_markers_arguments() -> list[str]:
+    """Аргументы ``git rev-parse --git-path`` для всех известных маркеров.
+
+    Возвращаются пути в том же порядке, в каком запрошены. Относительный путь
+    разрешается от cwd репозитория, абсолютный (linked worktree) используется
+    как есть; предположение «``.git`` — каталог» не делается.
+    """
+    arguments = ["rev-parse"]
+    for marker in _OPERATION_MARKERS:
+        arguments += ["--git-path", marker]
+    return arguments
+
+
+def build_rename_status_arguments(*, base: str, source: str) -> list[str]:
+    """Аргументы read-only запроса переименований между двумя ревизиями.
+
+    ``git diff --name-status -z -M <base> <source>`` возвращает пары старый/новый
+    путь для rename/delete и rename/rename; ``-z`` сохраняет пути целиком.
+    Используется только для восстановления старого пути конфликтной записи.
+    """
+    if not base or not source:
+        raise ValueError("Both revisions are required for rename detection")
+    return ["diff", "--name-status", "-z", "-M", base, source]
 
 
 def build_unstage_arguments(*, paths: Sequence[str], has_head: bool) -> list[str]:
@@ -2168,6 +2292,254 @@ class GitRepository:
             base_commit_hash=base_hash,
         )
 
+    def get_operation_state(
+        self, *, timeout: float
+    ) -> GitOperationState | None:
+        """Обнаруживает незавершённую Git-операцию (FR-GITOPS-01).
+
+        Маркеры читаются только через ``git rev-parse --git-path <marker>``:
+        относительный путь разрешается от cwd репозитория, абсолютный (linked
+        worktree) используется как есть. ``MERGE_HEAD``/``CHERRY_PICK_HEAD``/
+        ``REVERT_HEAD`` дают соответствующий тип; Rebase и Bisect — ``UNSUPPORTED``;
+        любое существующее ``sequencer`` (внешняя многошаговая последовательность)
+        — тоже ``UNSUPPORTED``; несколько несовместимых поддерживаемых маркеров —
+        ``UNKNOWN``. ``None`` означает, что операции нет.
+
+        Для найденного состояния читается актуальный status: ``conflicted_paths``
+        заполняются unmerged-записями, а старый путь rename/delete восстанавливается
+        read-only запросом ``git diff --name-status -z -M`` (обе стороны merge либо
+        ``target^``..``target`` для Cherry-pick/Revert). Возможности
+        Continue/Skip/Abort здесь не вычисляются — это делает Application.
+
+        :raises GitError: команда Git завершилась с ошибкой.
+        :raises GitOutputParseError: вывод Git не соответствует формату.
+        """
+        markers = self._read_operation_markers(timeout=timeout)
+        state = _classify_operation_markers(markers)
+        if state is None:
+            return None
+        changes = self._read_status(timeout=timeout)
+        changes = self._restore_conflicted_old_paths(
+            changes, kind=state.kind, markers=markers, timeout=timeout
+        )
+        return replace(
+            state,
+            conflicted_paths=tuple(
+                change.path for change in changes if change.is_conflicted
+            ),
+        )
+
+    def stage_conflict_paths(
+        self, *, paths: Sequence[str], timeout: float
+    ) -> None:
+        """Отмечает разрешёнными ровно переданные конфликтные пути.
+
+        Команда — ``git --literal-pathspecs add -A -- <path...>``; Stage All не
+        выполняется, посторонние пользовательские изменения не затрагиваются.
+        Для rename/delete Application передаёт пару старый/новый путь; для
+        rename/rename каждый из трёх путей отмечается отдельно.
+
+        :raises ValueError: список путей пуст или содержит пустой путь.
+        :raises GitError: команда Git завершилась с ошибкой.
+        """
+        self._run(
+            build_stage_conflict_arguments(paths), timeout=timeout
+        )
+
+    def continue_operation(
+        self, *, kind: GitOperationKind, timeout: float
+    ) -> None:
+        """Продолжает поддерживаемую операцию без интерактивного редактора.
+
+        :raises ValueError: тип операции не поддерживает Continue.
+        :raises GitError: Git отказал (конфликты, hook, identity).
+        """
+        self._run(
+            build_operation_continue_arguments(kind), timeout=timeout
+        )
+
+    def abort_operation(
+        self, *, kind: GitOperationKind, timeout: float
+    ) -> None:
+        """Отменяет поддерживаемую операцию штатной командой Git.
+
+        :raises ValueError: тип операции не поддерживает Abort.
+        :raises GitError: Git отказал; маркеры и status перечитывает вызывающий.
+        """
+        self._run(build_operation_abort_arguments(kind), timeout=timeout)
+
+    def skip_operation(
+        self, *, kind: GitOperationKind, timeout: float
+    ) -> None:
+        """Пропускает текущий шаг Cherry-pick/Revert без пустого коммита.
+
+        :raises ValueError: для Merge Skip не поддерживается.
+        :raises GitError: Git отказал в текущем состоянии.
+        """
+        self._run(build_operation_skip_arguments(kind), timeout=timeout)
+
+    def _read_operation_markers(
+        self, *, timeout: float | None
+    ) -> Mapping[str, Path]:
+        """Разрешает все маркеры через ``git rev-parse --git-path``.
+
+        Результат сопоставляется с ``_OPERATION_MARKERS`` по порядку вывода.
+        Относительный путь присоединяется к cwd репозитория, абсолютный берётся
+        как есть. Существование проверяет вызывающий.
+        """
+        result = self._run(build_operation_markers_arguments(), timeout=timeout)
+        lines = result.stdout.splitlines()
+        if len(lines) != len(_OPERATION_MARKERS):
+            raise GitOutputParseError(
+                "Cannot parse git rev-parse --git-path output: expected "
+                f"{len(_OPERATION_MARKERS)} paths, got {len(lines)}",
+                command=result.command,
+            )
+        markers: dict[str, Path] = {}
+        for marker, line in zip(_OPERATION_MARKERS, lines, strict=True):
+            resolved = Path(line)
+            markers[marker] = (
+                resolved if resolved.is_absolute() else self._path / resolved
+            )
+        return markers
+
+    def _read_status(
+        self, *, timeout: float | None = None
+    ) -> tuple[ChangedFile, ...]:
+        """Читает status для operation state/восстановления старых путей."""
+        result = self._run(build_status_arguments(), timeout=timeout)
+        return parse_status(result.stdout, command=result.command)
+
+    def _restore_conflicted_old_paths(
+        self,
+        changes: tuple[ChangedFile, ...],
+        *,
+        kind: GitOperationKind,
+        markers: Mapping[str, Path],
+        timeout: float | None,
+    ) -> tuple[ChangedFile, ...]:
+        """Восстанавливает старый путь rename/delete у unmerged-записей.
+
+        В ``porcelain=v2 -z`` unmerged-запись rename/delete содержит только новый
+        путь. Пары переименований читаются read-only запросом
+        ``git diff --name-status -z -M``: для Merge проверяются обе стороны от
+        merge-base до ``HEAD`` и ``MERGE_HEAD``, для Cherry-pick/Revert —
+        ``target^``..``target``. Rename/rename приходит тремя отдельными
+        ``u``-записями; в этом случае пути не связываются, чтобы каждую запись
+        можно было отметить отдельно.
+
+        Восстановление вспомогательное: если Git не смог выдать пары (например,
+        merge-base недоступен), status возвращается без старого пути, а не падает.
+        """
+        if not any(change.is_conflicted for change in changes):
+            return changes
+        conflict_paths = {
+            change.path for change in changes if change.is_conflicted
+        }
+        try:
+            pairs = self._conflict_rename_pairs(
+                kind, markers, timeout=timeout
+            )
+        except GitCommandError:
+            return changes
+        matched: dict[str, str] = {}
+        for old_path, new_path in pairs:
+            if new_path not in conflict_paths:
+                continue
+            if old_path in conflict_paths:
+                # rename/rename: каждая из трёх записей отмечается отдельно.
+                continue
+            matched.setdefault(new_path, old_path)
+        if not matched:
+            return changes
+        return tuple(
+            replace(change, old_path=matched[change.path])
+            if change.is_conflicted
+            and change.old_path is None
+            and change.path in matched
+            else change
+            for change in changes
+        )
+
+    def _conflict_rename_pairs(
+        self,
+        kind: GitOperationKind,
+        markers: Mapping[str, Path],
+        *,
+        timeout: float | None,
+    ) -> tuple[tuple[str, str], ...]:
+        """Пары старый/новый путь, которые могли породить unmerged-записи."""
+        if kind is GitOperationKind.MERGE:
+            base = self._merge_base("HEAD", "MERGE_HEAD", timeout=timeout)
+            if base is None:
+                return ()
+            pairs = (
+                *self._rename_pairs(base, "HEAD", timeout=timeout),
+                *self._rename_pairs(base, "MERGE_HEAD", timeout=timeout),
+            )
+            return pairs
+        if kind in (GitOperationKind.CHERRY_PICK, GitOperationKind.REVERT):
+            marker = (
+                "CHERRY_PICK_HEAD"
+                if kind is GitOperationKind.CHERRY_PICK
+                else "REVERT_HEAD"
+            )
+            target = _read_marker_hash(markers.get(marker))
+            if target is None:
+                return ()
+            parent = self._resolve_revision(f"{target}^", timeout)
+            if parent is None:
+                return ()
+            return self._rename_pairs(parent, target, timeout=timeout)
+        return ()
+
+    def _rename_pairs(
+        self, base: str, source: str, *, timeout: float | None
+    ) -> tuple[tuple[str, str], ...]:
+        """Переименования между ревизиями как пары (старый, новый) путь."""
+        if base == source:
+            return ()
+        result = self._run(
+            build_rename_status_arguments(base=base, source=source),
+            timeout=timeout,
+        )
+        changes = parse_name_status(result.stdout, command=result.command)
+        return tuple(
+            (change.old_path, change.path)
+            for change in changes
+            if change.change_type is FileChangeType.RENAMED
+            and change.old_path is not None
+        )
+
+    def _resolve_revision(
+        self, revision: str, timeout: float | None
+    ) -> str | None:
+        """Разрешает одну ревизию; ``None`` — ревизия не существует."""
+        # Строка составная только из фиксированных литералов и hash из маркера;
+        # пользовательский ввод сюда не попадает. ``--end-of-options`` появился
+        # позже Git 2.23, поэтому revision начинается с известного литерала.
+        result = self._run(
+            ["rev-parse", "--verify", "-q", revision],
+            check=False,
+            timeout=timeout,
+        )
+        if result.returncode != 0:
+            return None
+        value = result.stdout.strip()
+        return value or None
+
+    def _merge_base(
+        self, left: str, right: str, *, timeout: float | None
+    ) -> str | None:
+        """Merge-base двух ревизий; ``None`` — общего предка нет."""
+        result = self._run(
+            ["merge-base", left, right], check=False, timeout=timeout
+        )
+        if result.returncode != 0:
+            return None
+        value = result.stdout.strip()
+        return value or None
+
     def get_status(self) -> tuple[ChangedFile, ...]:
         """Состояние индекса и рабочей директории (``git status --porcelain=v2 -z``).
 
@@ -2178,7 +2550,21 @@ class GitRepository:
         :raises GitOutputParseError: вывод Git не соответствует формату v2.
         """
         result = self._run(build_status_arguments())
-        return parse_status(result.stdout, command=result.command)
+        changes = parse_status(result.stdout, command=result.command)
+        if any(change.is_conflicted for change in changes):
+            # Rename/delete: в porcelain v2 у unmerged-записи есть только новый
+            # путь. Пары переименований читаются дополнительным read-only
+            # запросом, только пока есть конфликтующие записи.
+            markers = self._read_operation_markers(timeout=None)
+            state = _classify_operation_markers(markers)
+            if state is not None:
+                changes = self._restore_conflicted_old_paths(
+                    changes,
+                    kind=state.kind,
+                    markers=markers,
+                    timeout=None,
+                )
+        return changes
 
     def get_worktree_diff(
         self,
@@ -2449,3 +2835,66 @@ def _truncate_diff(text: str, max_chars: int) -> tuple[str, bool]:
     if newline >= 0:
         cut = cut[: newline + 1]
     return cut, True
+
+
+def _classify_operation_markers(
+    markers: Mapping[str, Path],
+) -> GitOperationState | None:
+    """Классифицирует существующие маркеры операции (FR-GITOPS-01).
+
+    Приоритет правил:
+    1. любое существующее ``sequencer`` — ``UNSUPPORTED`` (внешняя
+       многошаговая последовательность; одиночные операции приложения его не
+       создают);
+    2. Rebase (``rebase-merge``/``rebase-apply``) и Bisect — ``UNSUPPORTED``;
+    3. больше одного поддерживаемого маркера — ``UNKNOWN``;
+    4. ровно один поддерживаемый маркер — соответствующий тип;
+    5. маркеров нет — ``None``.
+    """
+    present = {name for name, path in markers.items() if path.exists()}
+    if "sequencer" in present:
+        return GitOperationState(
+            kind=GitOperationKind.UNSUPPORTED, reason=REASON_SEQUENCER
+        )
+    if "rebase-merge" in present or "rebase-apply" in present:
+        return GitOperationState(
+            kind=GitOperationKind.UNSUPPORTED, reason=REASON_REBASE
+        )
+    if "BISECT_LOG" in present:
+        return GitOperationState(
+            kind=GitOperationKind.UNSUPPORTED, reason=REASON_BISECT
+        )
+    found = [
+        kind
+        for marker, kind in _MARKER_KINDS.items()
+        if marker in present
+    ]
+    if not found:
+        return None
+    if len(found) > 1:
+        return GitOperationState(
+            kind=GitOperationKind.UNKNOWN, reason=REASON_AMBIGUOUS_MARKERS
+        )
+    return GitOperationState(kind=found[0])
+
+
+def _read_marker_hash(path: Path | None) -> str | None:
+    """Читает hash коммита из marker-файла (``CHERRY_PICK_HEAD``/``REVERT_HEAD``).
+
+    Путь получен через ``git rev-parse --git-path``; содержимое — обычный
+    текстовый файл Git. Некорректное содержимое не считается ошибкой: без hash
+    старый путь просто не восстанавливается.
+    """
+    if path is None:
+        return None
+    try:
+        content = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    tokens = content.split()
+    if not tokens:
+        return None
+    value = tokens[0]
+    if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value):
+        return value
+    return None

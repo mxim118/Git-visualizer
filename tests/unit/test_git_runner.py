@@ -141,7 +141,11 @@ def test_environment_forces_c_locale_and_disables_terminal_prompt(
     assert env["GV_TEST_MARKER"] == "kept"  # остальное окружение унаследовано
     # Окружение самого приложения не изменяется.
     assert os.environ["LC_ALL"] == "ru_RU.UTF-8"
-    assert dict(GIT_ENV_OVERRIDES) == {"LC_ALL": "C", "GIT_TERMINAL_PROMPT": "0"}
+    assert dict(GIT_ENV_OVERRIDES) == {
+        "LC_ALL": "C",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_EDITOR": "true",
+    }
 
 
 def test_stdin_is_closed_when_no_data(runner: GitRunner, fake: FakeProcess) -> None:

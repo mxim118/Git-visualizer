@@ -12,6 +12,7 @@ from git_visualizer.application.errors import (
     BranchAlreadyExistsError,
     BranchInUseError,
     BranchNotFoundError,
+    ConflictPathNotUnmergedError,
     IdentityValueInvalidError,
     InitAlreadyRepositoryError,
     InitConfirmationRequiredError,
@@ -21,6 +22,9 @@ from git_visualizer.application.errors import (
     InvalidTagMessageError,
     InvalidTagNameError,
     NotAGitRepositoryError,
+    OperationIncompleteError,
+    OperationNotAvailableError,
+    OperationWriteBlockedError,
     PartialDiffStaleError,
     PartialPatchError,
     PartialStageRefreshError,
@@ -46,6 +50,11 @@ from git_visualizer.infrastructure.git.git_errors import (
     GitNotFoundError,
     GitOutputParseError,
     GitTimeoutError,
+)
+from git_visualizer.presentation.operation_texts import (
+    operation_kind_text,
+    operation_write_blocked_text,
+    reason_text,
 )
 from git_visualizer.presentation.partial_texts import (
     refresh_after_success_error_text,
@@ -217,6 +226,24 @@ def user_message(error: BaseException) -> str:
         return (
             "Не удалось подготовить частичное изменение: выбранный hunk или "
             "структура diff некорректны. Обновите diff и повторите выбор."
+        )
+    if isinstance(error, OperationWriteBlockedError):
+        return operation_write_blocked_text(error.state)
+    if isinstance(error, OperationNotAvailableError):
+        return (
+            "Действие с незавершённой Git-операцией сейчас недоступно: "
+            f"{reason_text(error.reason)}"
+        )
+    if isinstance(error, OperationIncompleteError):
+        return (
+            f"{operation_kind_text(error.state.kind)} не завершена: Git оставил "
+            "операцию активной. Действия записи остаются заблокированными; "
+            "проверьте состояние и повторите."
+        )
+    if isinstance(error, ConflictPathNotUnmergedError):
+        return (
+            f"Файл «{error.path}» больше не входит в список конфликтов. "
+            "Обновите статус и выберите актуальный конфликтующий файл."
         )
 
     if isinstance(error, GitNotFoundError):

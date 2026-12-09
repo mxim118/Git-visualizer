@@ -20,6 +20,24 @@ class FileChangeType(Enum):
     TYPE_CHANGED = "type_changed"
 
 
+class ConflictType(Enum):
+    """Тип unmerged-записи ``git status --porcelain=v2`` (FR-GITOPS-02).
+
+    Значения соответствуют семи подтверждённым кодам ``XY`` (решение 79):
+    ``AA``, ``UU``, ``DD``, ``AU``, ``UA``, ``DU``, ``UD``. Rename/delete и
+    rename/rename не являются отдельным кодом: Git представляет их набором
+    ``u``-записей, а старый путь rename/delete восстанавливает Infrastructure.
+    """
+
+    BOTH_ADDED = "both_added"  # AA
+    BOTH_MODIFIED = "both_modified"  # UU
+    BOTH_DELETED = "both_deleted"  # DD
+    ADDED_BY_US = "added_by_us"  # AU
+    ADDED_BY_THEM = "added_by_them"  # UA
+    DELETED_BY_US = "deleted_by_us"  # DU
+    DELETED_BY_THEM = "deleted_by_them"  # UD
+
+
 class IdentityScope(Enum):
     """Область Git Identity, которую приложение может изменять.
 

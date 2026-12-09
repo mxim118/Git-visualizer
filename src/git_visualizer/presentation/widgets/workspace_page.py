@@ -86,6 +86,10 @@ class WorkspacePage(QWidget):
     changes_unstage_all_requested = Signal()
     changes_discard_requested = Signal(object)  # tuple[ChangedFile, ...]
     changes_commit_requested = Signal()  # открыть окно сообщения коммита
+    changes_mark_resolved_requested = Signal(str)  # путь конфликтующего файла
+    operation_continue_requested = Signal()
+    operation_skip_requested = Signal()
+    operation_abort_requested = Signal()
     stash_refresh_requested = Signal()
     stash_create_requested = Signal(str)  # сообщение
     stash_show_requested = Signal(object)  # StashEntry
@@ -241,6 +245,18 @@ class WorkspacePage(QWidget):
         self.changes_panel.commit_requested.connect(
             self.changes_commit_requested
         )
+        self.changes_panel.mark_resolved_requested.connect(
+            self.changes_mark_resolved_requested
+        )
+        self.changes_panel.operation_continue_requested.connect(
+            self.operation_continue_requested
+        )
+        self.changes_panel.operation_skip_requested.connect(
+            self.operation_skip_requested
+        )
+        self.changes_panel.operation_abort_requested.connect(
+            self.operation_abort_requested
+        )
         self.changes_panel.stash_refresh_requested.connect(
             self.stash_refresh_requested
         )
@@ -382,6 +398,14 @@ class WorkspacePage(QWidget):
     def set_busy(self, busy: bool, message: str | None = None) -> None:
         self.top_bar.set_busy(busy, message)
         self.branches_panel.set_busy(busy)
+
+    def set_operation_state(self, state) -> None:
+        """Передаёт состояние операции в существующую панель Changes."""
+        self.changes_panel.set_operation_state(state)
+
+    def set_operation_status(self, message: str, *, error: bool = False) -> None:
+        """Показывает итог действия с операцией в блоке Changes."""
+        self.changes_panel.set_operation_status(message, error=error)
 
     def clear(self) -> None:
         """Сбрасывает рабочую область (закрытие репозитория или ошибка открытия)."""

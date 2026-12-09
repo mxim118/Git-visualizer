@@ -8,7 +8,7 @@
 from pathlib import Path
 
 from git_visualizer.domain.enums import IdentityField, IdentityScope, PatchDirection
-from git_visualizer.domain.models import GitIdentity, StashEntry
+from git_visualizer.domain.models import GitIdentity, GitOperationState, StashEntry
 
 
 class RepositoryOpenError(Exception):
@@ -660,3 +660,84 @@ def _partial_technical_details(
         else:
             lines.append(f"{type(cause).__name__}: {cause}")
     return "\n".join(lines)
+
+
+# --- Незавершённые Git-операции (FR-GITOPS-01–03, решение 79) ---
+
+
+class OperationWriteBlockedError(Exception):
+    """Действие записи отклонено: обнаружена незавершённая Git-операция.
+
+    Проверка выполняется в фоновом worker непосредственно перед Git, а не
+    только по состоянию UI. ``state`` — свежее обнаруженное состояние.
+    """
+
+    def __init__(self, state: GitOperationState) -> None:
+        super().__init__(
+            f"Git operation is in progress, write actions are blocked: "
+            f"{state.kind.value}"
+        )
+        self.state = state
+
+    def technical_details(self) -> str:
+        lines = [
+            str(self),
+            f"Kind: {self.state.kind.value}",
+            f"Conflicted paths: {len(self.state.conflicted_paths)}",
+        ]
+        if self.state.reason:
+            lines.append(f"Reason: {self.state.reason}")
+        return "\n".join(lines)
+
+
+class OperationNotAvailableError(Exception):
+    """Continue/Skip/Abort недоступны для текущего состояния операции.
+
+    ``reason`` — стабильный код (``domain.models.operation.REASON_*``).
+    До запуска Git состояние перечитывается, поэтому устаревшая кнопка не
+    выполняет команду.
+    """
+
+    def __init__(self, *, reason: str) -> None:
+        super().__init__(f"Git operation action is not available: {reason}")
+        self.reason = reason
+
+    def technical_details(self) -> str:
+        return f"{self}\nReason: {self.reason}"
+
+
+class OperationIncompleteError(Exception):
+    """Git завершился, но операция осталась активной.
+
+    Приложение не показывает успех: marker-файлы перечитаны, состояние
+    остаётся блокирующим. ``state`` — фактическое состояние после команды.
+    """
+
+    def __init__(self, state: GitOperationState) -> None:
+        super().__init__(
+            "Git did not complete the operation: "
+            f"{state.kind.value}, conflicts: {len(state.conflicted_paths)}"
+        )
+        self.state = state
+
+    def technical_details(self) -> str:
+        lines = [
+            str(self),
+            f"Kind: {self.state.kind.value}",
+            f"Conflicted paths: {len(self.state.conflicted_paths)}",
+        ]
+        if self.state.reason:
+            lines.append(f"Reason: {self.state.reason}")
+        return "\n".join(lines)
+
+
+class ConflictPathNotUnmergedError(ValueError):
+    """Путь больше не входит в актуальный список unmerged-записей.
+
+    Действие «Отметить разрешённым» разрешено только для пути из свежего
+    ``git status``; произвольные и обычные файлы не индексируются.
+    """
+
+    def __init__(self, path: str) -> None:
+        super().__init__(f"Path is not an unmerged conflict: {path!r}")
+        self.path = path

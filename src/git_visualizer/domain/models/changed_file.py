@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from git_visualizer.domain.enums import FileChangeType
+from git_visualizer.domain.enums import ConflictType, FileChangeType
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -19,7 +19,11 @@ class ChangedFile:
     * ``unstaged_change`` — изменение в рабочей директории относительно индекса (``None`` — нет);
     * ``is_untracked`` — файл не отслеживается Git (оба изменения при этом ``None``);
     * ``is_conflicted`` — файл в состоянии unmerged (оба изменения при этом ``None``);
-    * ``old_path`` — прежний путь при переименовании или копировании.
+    * ``conflict_type`` — вид unmerged-конфликта (``AA``/``UU``/...) для
+      конфликтующей записи, иначе ``None`` (FR-GITOPS-02);
+    * ``old_path`` — прежний путь при переименовании или копировании. Для
+      rename/delete конфликтующей записи Infrastructure восстанавливает его
+      отдельным read-only запросом к Git.
 
     Пути хранятся как есть (``str``), без потери Unicode; пробелы и спецсимволы допустимы.
     """
@@ -30,6 +34,7 @@ class ChangedFile:
     old_path: str | None = None
     is_untracked: bool = False
     is_conflicted: bool = False
+    conflict_type: ConflictType | None = None
 
     @property
     def is_staged(self) -> bool:

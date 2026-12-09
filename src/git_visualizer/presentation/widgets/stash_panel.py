@@ -46,6 +46,9 @@ _CREATE_TOOLTIP = (
 _REFRESH_TOOLTIP = "Перечитать список Stash из Git"
 _SHOW_TOOLTIP = "Показать содержимое выбранной записи поверх окна"
 _SHOW_UNAVAILABLE = "Выберите запись Stash."
+_OPERATION_BLOCKED_HINT = (
+    "Пока Git-операция не завершена, действия Stash заблокированы."
+)
 _DROP_TOOLTIP = "Удалить выбранную запись Stash (с подтверждением)"
 _APPLY_TOOLTIP = (
     "Применить Stash с восстановлением индекса (--index). Запись останется в списке."
@@ -88,6 +91,7 @@ class StashPanel(QWidget):
         self._has_head = False
         self._has_changes = False
         self._has_unmerged = False
+        self._operation_blocked = False
 
         self.message_edit = QLineEdit(self)
         self.message_edit.setObjectName("stash_message_edit")
@@ -275,6 +279,16 @@ class StashPanel(QWidget):
             self.status_label.setText("")
         self._update_actions()
 
+    def set_operation_blocked(self, blocked: bool) -> None:
+        """Блокирует действия Stash, пока Git-операция не завершена.
+
+        Отдельный признак нужен, потому что ``busy`` описывает конкретную
+        выполняющуюся задачу, а операция может быть активной без задачи.
+        Просмотр содержимого и обновление списка остаются read-only и доступны.
+        """
+        self._operation_blocked = blocked
+        self._update_actions()
+
     def set_status(self, message: str) -> None:
         """Показывает итог операции (после перечитывания списка)."""
         self.status_label.setText(message)
@@ -294,6 +308,7 @@ class StashPanel(QWidget):
         self._has_head = False
         self._has_changes = False
         self._has_unmerged = False
+        self._operation_blocked = False
         self.message_edit.clear()
         self.hint_label.setText("")
         self.hint_label.hide()
@@ -343,22 +358,30 @@ class StashPanel(QWidget):
         self.selection_changed.emit()
 
     def _update_actions(self) -> None:
-        idle = not self._busy and not self._loading
+        idle = (
+            not self._busy
+            and not self._loading
+            and not self._operation_blocked
+        )
         selected = self._selected
 
-        self.message_edit.setEnabled(not self._busy)
+        self.message_edit.setEnabled(not self._busy and not self._operation_blocked)
         create_reason = stash_availability_hint(
             has_head=self._has_head,
             has_changes=self._has_changes,
             has_unmerged=self._has_unmerged,
         )
+        if self._operation_blocked:
+            create_reason = _OPERATION_BLOCKED_HINT
         if not create_reason and not self.message_edit.text().strip():
             create_reason = "Введите сообщение Stash (одна строка)."
         self.create_button.setEnabled(idle and not create_reason)
         self.create_button.setToolTip(create_reason or _CREATE_TOOLTIP)
 
         show_reason = "" if selected is not None else _SHOW_UNAVAILABLE
-        self.show_button.setEnabled(idle and selected is not None)
+        self.show_button.setEnabled(
+            not self._busy and not self._loading and selected is not None
+        )
         self.show_button.setToolTip(show_reason or _SHOW_TOOLTIP)
 
         restore_reason = stash_restore_unavailable_reason(
@@ -367,6 +390,8 @@ class StashPanel(QWidget):
             has_unmerged=self._has_unmerged,
             has_selection=selected is not None,
         )
+        if self._operation_blocked:
+            restore_reason = _OPERATION_BLOCKED_HINT
         can_restore = idle and selected is not None and not restore_reason
         self.apply_button.setEnabled(can_restore)
         self.pop_button.setEnabled(can_restore)
@@ -375,7 +400,8 @@ class StashPanel(QWidget):
 
         self.drop_button.setEnabled(idle and selected is not None)
         self.drop_button.setToolTip(
-            _DROP_TOOLTIP if selected is not None else _SHOW_UNAVAILABLE
+            (_OPERATION_BLOCKED_HINT if self._operation_blocked else None)
+            or (_DROP_TOOLTIP if selected is not None else _SHOW_UNAVAILABLE)
         )
         self.refresh_button.setEnabled(not self._busy and not self._loading)
 

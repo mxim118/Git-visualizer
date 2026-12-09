@@ -6,7 +6,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from git_visualizer.domain.enums import DiffLineType, FileChangeType
+from git_visualizer.domain.enums import ConflictType, DiffLineType, FileChangeType
 from git_visualizer.domain.models import (
     Branch,
     ChangedFile,
@@ -896,7 +896,16 @@ _STATUS_TYPES: dict[str, FileChangeType] = {
     "C": FileChangeType.COPIED,
     "T": FileChangeType.TYPE_CHANGED,
 }
-_UNMERGED_TYPES = frozenset("UAD")
+# Семь подтверждённых unmerged-кодов XY (FR-GITOPS-02, решение 79).
+_UNMERGED_CONFLICT_TYPES: dict[str, ConflictType] = {
+    "AA": ConflictType.BOTH_ADDED,
+    "UU": ConflictType.BOTH_MODIFIED,
+    "DD": ConflictType.BOTH_DELETED,
+    "AU": ConflictType.ADDED_BY_US,
+    "UA": ConflictType.ADDED_BY_THEM,
+    "DU": ConflictType.DELETED_BY_US,
+    "UD": ConflictType.DELETED_BY_THEM,
+}
 
 
 def parse_status(
@@ -988,11 +997,17 @@ def parse_status(
                     f"expected 11 fields in unmerged entry, got {len(fields)}",
                     command,
                 )
-            _validate_unmerged_xy(fields[1], command)
+            conflict_type = _parse_conflict_type(fields[1], command)
             path = fields[10]
             if not path:
                 raise _status_error("empty path in unmerged entry", command)
-            files.append(ChangedFile(path=path, is_conflicted=True))
+            files.append(
+                ChangedFile(
+                    path=path,
+                    is_conflicted=True,
+                    conflict_type=conflict_type,
+                )
+            )
             continue
 
         raise _status_error(f"unknown record type {record_type!r}", command)
@@ -1027,10 +1042,12 @@ def _parse_status_char(
     return change_type
 
 
-def _validate_unmerged_xy(xy: str, command: Sequence[str]) -> None:
-    """Проверяет статус unmerged-записи (``DD``, ``AU``, ``UD``, ``UU``, ...)."""
-    if len(xy) != 2 or any(char not in _UNMERGED_TYPES for char in xy):
+def _parse_conflict_type(xy: str, command: Sequence[str]) -> ConflictType:
+    """Проверяет unmerged-код ``XY`` и возвращает доменный ``ConflictType``."""
+    conflict_type = _UNMERGED_CONFLICT_TYPES.get(xy)
+    if conflict_type is None:
         raise _status_error(f"invalid unmerged status {xy!r}", command)
+    return conflict_type
 
 
 def _status_error(problem: str, command: Sequence[str]) -> GitOutputParseError:

@@ -561,6 +561,7 @@ def build_controller():
     )
     from git_visualizer.application.services.graph_service import GraphService
     from git_visualizer.application.services.identity_service import IdentityService
+    from git_visualizer.application.services.operation_service import GitOperationService
     from git_visualizer.presentation.controllers.repository_controller import (
         RepositoryController,
     )
@@ -579,6 +580,7 @@ def build_controller():
         diff_service=DiffService(factory),
         changes_service=ChangesService(factory),
         commit_service=CommitService(factory),
+        operation_service=GitOperationService(factory),
         remote_service=RemoteService(factory),
         identity_service=IdentityService(factory),
         git_environment_service=GitEnvironmentService(runner),

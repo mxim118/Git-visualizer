@@ -20,6 +20,7 @@ from git_visualizer.application.services.git_environment_service import (
 from git_visualizer.application.services.graph_service import GraphService
 from git_visualizer.application.services.history_service import HistoryService
 from git_visualizer.application.services.identity_service import IdentityService
+from git_visualizer.application.services.operation_service import GitOperationService
 from git_visualizer.application.services.repository_service import RepositoryService
 from git_visualizer.application.services.tag_service import TagService
 from git_visualizer.application.services.remote_service import RemoteService
@@ -65,6 +66,7 @@ def build_controller() -> RepositoryController:
         diff_service=DiffService(factory),
         changes_service=ChangesService(factory),
         commit_service=CommitService(factory),
+        operation_service=GitOperationService(factory),
         remote_service=RemoteService(factory),
         identity_service=IdentityService(factory),
         git_environment_service=GitEnvironmentService(runner),
@@ -734,28 +736,20 @@ def test_gui_conflicted_file_flow(
         assert not panel.stage_button.isEnabled()
         assert not panel.discard_button.isEnabled()
 
-        # Stage All пропускает конфликт: добавляется только untracked-файл.
-        confirmations: list[
-            tuple[str, tuple[ChangedFile, ...], tuple[ChangedFile, ...]]
-        ] = []
-
-        def confirm(operation, files, conflicts):
-            confirmations.append((operation, files, conflicts))
-            return True
-
-        monkeypatch.setattr(window, "_confirm_bulk_operation", confirm)
+        # Активная Git-операция блокирует все действия записи: Stage All,
+        # Commit и обычный Stage недоступны, конфликтующие маркеры не меняются.
+        wait_until(qt_app, lambda: panel.operation_state is not None)
+        assert not panel.operation_group.isHidden()
+        assert not panel.stage_all_button.isEnabled()
+        assert not panel.stage_button.isEnabled()
+        assert not panel.discard_button.isEnabled()
+        assert not panel.commit_button.isEnabled()
         panel.stage_all_button.click()
-        wait_until(
-            qt_app,
-            lambda: {change.path for change in panel.staged_files}
-            == {"notes.txt", "staged.txt"},
-        )
-        assert len(confirmations) == 1
-        operation, files, conflicts = confirmations[0]
-        assert operation == "stage"
-        assert {change.path for change in files} == {"notes.txt"}
-        assert {change.path for change in conflicts} == {"file0.txt"}
-        # Маркеры конфликта в рабочем файле не тронуты: Stage All его пропустил.
+        panel.commit_button.click()
+        qt_app.processEvents()
+        assert {change.path for change in panel.staged_files} == {"staged.txt"}
+        assert window.commit_overlay.isHidden()
+        # Маркеры конфликта в рабочем файле не тронуты: Stage All не выполнялся.
         assert conflict_file.read_text(encoding="utf-8") == conflicted_content
 
         status = {
@@ -763,38 +757,10 @@ def test_gui_conflicted_file_flow(
             for line in git(path, "status", "--porcelain").splitlines()
         }
         assert status["file0.txt"] == "UU"
-        assert status["notes.txt"] == "A "
+        assert status["notes.txt"] == "??"
         assert status["staged.txt"] == "A "
-
-        # Коммит при неразрешённом конфликте: типизированная ошибка, окно открыто.
-        shown: list[tuple[str, BaseException, dict[str, object]]] = []
-
-        def show_error(title, error, **kwargs):
-            shown.append((title, error, kwargs))
-
-        monkeypatch.setattr(window, "_show_error", show_error)
-        panel.commit_button.click()
-        wait_until(qt_app, lambda: not window.commit_overlay.isHidden())
-        window.commit_overlay.message_edit.setPlainText("Commit with conflict")
-        window.commit_overlay.commit_button.click()
-        wait_until(qt_app, lambda: bool(shown))
-
-        title, error, kwargs = shown[0]
-        assert title == "Не удалось создать коммит"
-        assert isinstance(error, GitCommandError)
-        assert error.kind is GitErrorKind.UNMERGED_FILES
-        assert "неразрешённые конфликты" in str(kwargs.get("message"))
-        # Окно осталось открытым с введённым сообщением, приложение работает.
-        assert not window.commit_overlay.isHidden()
-        assert window.commit_overlay.message_edit.toPlainText() == (
-            "Commit with conflict"
-        )
-        assert controller.repository is not None
-        # После отказа Git панель перечитывает статус: конфликт по-прежнему виден.
-        wait_until(
-            qt_app,
-            lambda: any(change.is_conflicted for change in panel.changes),
-        )
+        # Read-only действия остаются доступны.
+        assert panel.refresh_button.isEnabled()
         assert git(path, "rev-parse", "HEAD").strip() == head_before
     finally:
         window.close()

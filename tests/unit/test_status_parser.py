@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from git_visualizer.domain.enums import FileChangeType
+from git_visualizer.domain.enums import ConflictType, FileChangeType
 from git_visualizer.infrastructure.git.git_errors import GitOutputParseError
 from git_visualizer.infrastructure.git.git_parser import parse_status
 from git_visualizer.infrastructure.git.git_repository import build_status_arguments
@@ -150,6 +150,41 @@ def test_paths_with_spaces_and_unicode_are_not_split() -> None:
     assert files[0].path == path
     assert files[1].path == "b c.txt"
     assert files[1].old_path == "a b.txt"
+
+
+@pytest.mark.parametrize(
+    ("xy", "conflict_type"),
+    [
+        ("AA", ConflictType.BOTH_ADDED),
+        ("UU", ConflictType.BOTH_MODIFIED),
+        ("DD", ConflictType.BOTH_DELETED),
+        ("AU", ConflictType.ADDED_BY_US),
+        ("UA", ConflictType.ADDED_BY_THEM),
+        ("DU", ConflictType.DELETED_BY_US),
+        ("UD", ConflictType.DELETED_BY_THEM),
+    ],
+)
+def test_all_seven_unmerged_codes_map_to_conflict_type(
+    xy: str, conflict_type: ConflictType
+) -> None:
+    files = parse_status("\0".join([_unmerged(xy, "conflict.txt"), ""]))
+
+    assert files[0].conflict_type is conflict_type
+    assert files[0].is_conflicted
+
+
+def test_ordinary_entries_have_no_conflict_type() -> None:
+    files = parse_status("\0".join([_ordinary("MM", "both.txt"), ""]))
+
+    assert files[0].conflict_type is None
+
+
+def test_unmerged_path_is_nul_safe_and_keeps_newlines_and_leading_dash() -> None:
+    path = "-dash\tfile\nwith newline.txt"
+    files = parse_status("\0".join([_unmerged("UU", path), ""]))
+
+    assert files[0].path == path
+    assert files[0].conflict_type is ConflictType.BOTH_MODIFIED
 
 
 @pytest.mark.parametrize(

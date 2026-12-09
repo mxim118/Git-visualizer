@@ -1,0 +1,282 @@
+"""Сценарии незавершённых Git-операций (FR-GITOPS-01–03, решение 79).
+
+Узкий сервис Application: читает состояние операции и конфликтующие записи,
+отмечает разрешённые пути, продолжает, пропускает и отменяет поддерживаемые
+Merge/Revert/Cherry-pick. Возможности Continue/Skip/Abort рассчитываются здесь
+по свежему ``git status``, а не в Presentation. Все Git-вызовы идут через
+``GitRepositoryPort``; второй runner, parser или operation framework не
+создаются.
+
+Границы:
+- ``UNSUPPORTED`` (Rebase/Bisect/``sequencer``) и ``UNKNOWN`` блокируют записи,
+  но не предлагают Continue/Skip/Abort;
+- отметка разрешённым допустима только для пути из актуального списка unmerged;
+- после Continue/Skip/Abort состояние и status перечитываются, и успех не
+  показывается, пока marker-файлы не исчезли.
+"""
+
+from dataclasses import dataclass, replace
+
+from git_visualizer.application.errors import (
+    ConflictPathNotUnmergedError,
+    OperationIncompleteError,
+    OperationNotAvailableError,
+    OperationWriteBlockedError,
+)
+from git_visualizer.application.ports import GitRepositoryFactory
+from git_visualizer.domain.models import ChangedFile, Repository
+from git_visualizer.domain.models.operation import (
+    REASON_NO_STAGED_CHANGES,
+    REASON_NOT_ACTIVE,
+    REASON_NOT_ALLOWED,
+    REASON_UNMERGED_CONFLICTS,
+    GitOperationKind,
+    GitOperationState,
+)
+
+# Таймаут операций состояния/конфликтов и Continue/Skip/Abort (ТЗ 0.4.0 §54).
+DEFAULT_GIT_OPERATION_TIMEOUT_SECONDS = 120.0
+
+
+@dataclass(frozen=True, kw_only=True)
+class GitOperationSnapshot:
+    """Согласованный снимок status и состояния операции для Presentation.
+
+    ``changes`` — полный список ``ChangedFile``; ``state`` — рассчитанное
+    состояние с возможностями или ``None``, если операции нет.
+    """
+
+    changes: tuple[ChangedFile, ...]
+    state: GitOperationState | None
+
+
+@dataclass(frozen=True, kw_only=True)
+class ConflictResolutionResult:
+    """Итог отметки конфликтного пути.
+
+    ``resolved=True`` только если Git после команды действительно больше не
+    сообщает путь как unmerged. ``snapshot`` — перечитанные status и состояние,
+    которые Presentation применяет вместо собственного вычисления.
+    """
+
+    path: str
+    resolved: bool
+    snapshot: GitOperationSnapshot
+
+
+class GitOperationService:
+    """Читает состояние операции и выполняет разрешённые действия с ней."""
+
+    def __init__(
+        self,
+        git_repository_factory: GitRepositoryFactory,
+        *,
+        timeout: float = DEFAULT_GIT_OPERATION_TIMEOUT_SECONDS,
+    ) -> None:
+        if timeout <= 0:
+            raise ValueError(f"Operation timeout must be positive, got {timeout}")
+        self._git_repository_factory = git_repository_factory
+        self._timeout = timeout
+
+    @property
+    def timeout(self) -> float:
+        return self._timeout
+
+    def get_snapshot(self, repository: Repository) -> GitOperationSnapshot:
+        """Читает status и состояние операции, рассчитывает возможности.
+
+        Сначала определяются markers (``get_operation_state``), затем читается
+        полный status: список unmerged-записей и наличие staged changes влияют
+        на Continue/Skip. Возможности не хранятся в Git metadata — они каждый
+        раз выводятся из фактического состояния.
+        """
+        git = self._git_repository_factory(repository.path)
+        state = git.get_operation_state(timeout=self._timeout)
+        changes = git.get_status()
+        return GitOperationSnapshot(
+            changes=changes,
+            state=self._with_capabilities(state, changes),
+        )
+
+    def ensure_writes_allowed(self, repository: Repository) -> None:
+        """Проверяет отсутствие операции непосредственно перед записью.
+
+        Вызывается в фоновом worker внутри общего ключа
+        ``changes-operation:<session>``. Любая обнаруженная операция —
+        поддерживаемая, ``UNSUPPORTED`` или ``UNKNOWN`` — блокирует запись.
+
+        :raises OperationWriteBlockedError: операция не завершена.
+        """
+        git = self._git_repository_factory(repository.path)
+        state = git.get_operation_state(timeout=self._timeout)
+        if state is not None:
+            raise OperationWriteBlockedError(state)
+
+    def mark_resolved(
+        self, repository: Repository, path: str
+    ) -> ConflictResolutionResult:
+        """Отмечает разрешённым ровно один конфликтный путь.
+
+        Путь обязан присутствовать в свежем списке unmerged-записей. Для
+        rename/delete передаются старый и новый пути одной записи; для
+        rename/rename каждый путь отмечается отдельно. После ``git add -A --``
+        status и состояние перечитываются, а ``resolved`` отражает фактический
+        вывод Git, а не код возврата.
+
+        :raises OperationNotAvailableError: операции нет или она неподдерживаемая.
+        :raises ConflictPathNotUnmergedError: путь не является конфликтным.
+        :raises GitError: Git отказал.
+        """
+        git = self._git_repository_factory(repository.path)
+        state = git.get_operation_state(timeout=self._timeout)
+        if state is None or not state.is_supported:
+            raise OperationNotAvailableError(
+                reason=state.reason if state is not None else REASON_NOT_ACTIVE
+            )
+        changes = git.get_status()
+        entry = next(
+            (
+                change
+                for change in changes
+                if change.is_conflicted and change.path == path
+            ),
+            None,
+        )
+        if entry is None:
+            raise ConflictPathNotUnmergedError(path)
+
+        # В индекс добавляется путь самой unmerged-записи. Для rename/delete это
+        # новый путь: Git снимает конфликт, хотя старый путь уже отсутствует в
+        # index (передавать его в argv нельзя — pathspec не совпал бы). Старый
+        # путь сохранён в ``ChangedFile.old_path`` только для отображения.
+        git.stage_conflict_paths(paths=(entry.path,), timeout=self._timeout)
+
+        snapshot = self.get_snapshot(repository)
+        resolved = not any(
+            change.is_conflicted and change.path == path
+            for change in snapshot.changes
+        )
+        return ConflictResolutionResult(
+            path=path, resolved=resolved, snapshot=snapshot
+        )
+
+    def continue_operation(self, repository: Repository) -> GitOperationSnapshot:
+        """Продолжает поддерживаемую операцию после разрешения конфликтов.
+
+        Continue разрешён только при отсутствии unmerged paths; для
+        Cherry-pick/Revert дополнительно нужны staged changes, иначе Git создал
+        бы пустой коммит (для Merge merge-коммит допустим и без изменений).
+
+        :raises OperationNotAvailableError: действие недоступно.
+        :raises OperationIncompleteError: Git завершился, но marker остался.
+        :raises GitError: Git отказал (конфликты, hook, identity).
+        """
+        snapshot = self.get_snapshot(repository)
+        state = snapshot.state
+        if state is None or not state.is_supported:
+            raise OperationNotAvailableError(
+                reason=state.reason if state is not None else REASON_NOT_ACTIVE
+            )
+        if not state.can_continue:
+            raise OperationNotAvailableError(
+                reason=state.reason or REASON_NOT_ALLOWED
+            )
+        git = self._git_repository_factory(repository.path)
+        git.continue_operation(kind=state.kind, timeout=self._timeout)
+        return self._completed_snapshot(repository)
+
+    def skip_operation(self, repository: Repository) -> GitOperationSnapshot:
+        """Пропускает текущий шаг Cherry-pick/Revert.
+
+        :raises OperationNotAvailableError: Skip недоступен (в том числе Merge).
+        :raises OperationIncompleteError: Git завершился, но marker остался.
+        :raises GitError: Git отказал.
+        """
+        snapshot = self.get_snapshot(repository)
+        state = snapshot.state
+        if state is None or not state.is_supported:
+            raise OperationNotAvailableError(
+                reason=state.reason if state is not None else REASON_NOT_ACTIVE
+            )
+        if not state.can_skip:
+            raise OperationNotAvailableError(reason=REASON_NOT_ALLOWED)
+        git = self._git_repository_factory(repository.path)
+        git.skip_operation(kind=state.kind, timeout=self._timeout)
+        return self._completed_snapshot(repository)
+
+    def abort_operation(self, repository: Repository) -> GitOperationSnapshot:
+        """Отменяет операцию её штатной Git-командой.
+
+        :raises OperationNotAvailableError: Abort недоступен.
+        :raises OperationIncompleteError: Git завершился, но marker остался.
+        :raises GitError: Git отказал.
+        """
+        snapshot = self.get_snapshot(repository)
+        state = snapshot.state
+        if state is None or not state.is_supported:
+            raise OperationNotAvailableError(
+                reason=state.reason if state is not None else REASON_NOT_ACTIVE
+            )
+        if not state.can_abort:
+            raise OperationNotAvailableError(reason=REASON_NOT_ALLOWED)
+        git = self._git_repository_factory(repository.path)
+        git.abort_operation(kind=state.kind, timeout=self._timeout)
+        return self._completed_snapshot(repository)
+
+    def _completed_snapshot(self, repository: Repository) -> GitOperationSnapshot:
+        """Перечитывает состояние после команды и проверяет завершение."""
+        snapshot = self.get_snapshot(repository)
+        if snapshot.state is not None:
+            raise OperationIncompleteError(snapshot.state)
+        return snapshot
+
+    @staticmethod
+    def _with_capabilities(
+        state: GitOperationState | None,
+        changes: tuple[ChangedFile, ...],
+    ) -> GitOperationState | None:
+        """Рассчитывает Continue/Skip/Abort по типу операции и свежему status."""
+        if state is None:
+            return None
+        conflicted_paths = tuple(
+            change.path for change in changes if change.is_conflicted
+        )
+        if not state.is_supported:
+            return replace(
+                state,
+                conflicted_paths=conflicted_paths,
+                can_continue=False,
+                can_abort=False,
+                can_skip=False,
+            )
+
+        has_conflicts = bool(conflicted_paths)
+        if state.kind is GitOperationKind.MERGE:
+            can_continue = not has_conflicts
+            return replace(
+                state,
+                conflicted_paths=conflicted_paths,
+                can_continue=can_continue,
+                can_abort=True,
+                can_skip=False,
+                reason=None if can_continue else REASON_UNMERGED_CONFLICTS,
+            )
+
+        # Cherry-pick/Revert: пустой результат (нет staged changes) не должен
+        # превращаться в пустой коммит; такой шаг завершается через Skip.
+        has_staged_changes = any(change.is_staged for change in changes)
+        can_continue = not has_conflicts and has_staged_changes
+        if can_continue:
+            reason = None
+        elif has_conflicts:
+            reason = REASON_UNMERGED_CONFLICTS
+        else:
+            reason = REASON_NO_STAGED_CHANGES
+        return replace(
+            state,
+            conflicted_paths=conflicted_paths,
+            can_continue=can_continue,
+            can_abort=True,
+            can_skip=True,
+            reason=reason,
+        )

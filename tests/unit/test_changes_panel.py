@@ -5,8 +5,12 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 
-from git_visualizer.domain.enums import FileChangeType
+from git_visualizer.domain.enums import ConflictType, FileChangeType
 from git_visualizer.domain.models import ChangedFile
+from git_visualizer.domain.models.operation import (
+    GitOperationKind,
+    GitOperationState,
+)
 from git_visualizer.presentation.widgets.changes_panel import (
     ChangesPanel,
     discard_confirmation,
@@ -684,3 +688,167 @@ def test_discard_confirmation_for_rename_shows_both_paths() -> None:
     assert "старый.txt → новый.txt" in confirmation.question
     assert "старый.txt" in confirmation.details
     assert "новый.txt" in confirmation.details
+
+
+# --- незавершённая Git-операция (FR-GITOPS-01/02) ---
+
+
+def _operation_state(
+    kind: GitOperationKind = GitOperationKind.MERGE,
+    *,
+    conflicted_paths: tuple[str, ...] = ("conflict.txt",),
+    can_continue: bool = False,
+    can_abort: bool = True,
+    can_skip: bool = False,
+) -> GitOperationState:
+    return GitOperationState(
+        kind=kind,
+        conflicted_paths=conflicted_paths,
+        can_continue=can_continue,
+        can_abort=can_abort,
+        can_skip=can_skip,
+        reason=None if can_continue else "unmerged-conflicts",
+    )
+
+
+def test_operation_block_is_hidden_without_operation(qt_app) -> None:
+    panel = ChangesPanel()
+    panel.set_changes(
+        (ChangedFile(path="file.txt", unstaged_change=FileChangeType.MODIFIED),)
+    )
+
+    assert panel.operation_group.isHidden()
+    assert panel.conflicts_group.isHidden()
+    assert panel.writes_blocked is False
+
+
+def test_operation_block_shows_kind_paths_and_actions(qt_app) -> None:
+    panel = ChangesPanel()
+    conflicts = (
+        ChangedFile(
+            path="conflict.txt",
+            is_conflicted=True,
+            conflict_type=ConflictType.BOTH_MODIFIED,
+        ),
+    )
+    panel.set_changes(conflicts)
+    panel.set_operation_state(_operation_state())
+
+    assert not panel.operation_group.isHidden()
+    assert "Слияние" in panel.operation_title_label.text()
+    assert "Конфликтующих файлов: 1" in panel.operation_details_label.text()
+    assert panel.operation_state.kind is GitOperationKind.MERGE
+    assert not panel.conflicts_group.isHidden()
+    assert panel.conflicts_tree.topLevelItem(0).text(0) == "conflict.txt"
+    assert "UU" in panel.conflicts_tree.topLevelItem(0).text(1)
+
+    assert panel.continue_operation_button.isEnabled() is False
+    assert panel.skip_operation_button.isEnabled() is False
+    assert panel.abort_operation_button.isEnabled() is True
+
+
+def test_operation_block_enables_continue_skip_abort_by_capabilities(qt_app) -> None:
+    panel = ChangesPanel()
+    panel.set_changes(())
+    panel.set_operation_state(
+        _operation_state(
+            GitOperationKind.CHERRY_PICK,
+            conflicted_paths=(),
+            can_continue=True,
+            can_skip=True,
+        )
+    )
+
+    assert panel.continue_operation_button.isEnabled() is True
+    assert panel.skip_operation_button.isEnabled() is True
+    assert panel.abort_operation_button.isEnabled() is True
+
+
+def test_unsupported_operation_hides_actions_and_blocks_writes(qt_app) -> None:
+    panel = ChangesPanel()
+    panel.set_changes(
+        (
+            ChangedFile(path="staged.txt", staged_change=FileChangeType.ADDED),
+            ChangedFile(path="modified.txt", unstaged_change=FileChangeType.MODIFIED),
+        )
+    )
+    panel.set_operation_state(
+        GitOperationState(
+            kind=GitOperationKind.UNSUPPORTED, reason="rebase-in-progress"
+        )
+    )
+
+    assert "Неподдерживаемая" in panel.operation_title_label.text()
+    assert panel.continue_operation_button.isHidden()
+    assert panel.skip_operation_button.isHidden()
+    assert panel.abort_operation_button.isHidden()
+    assert panel.writes_blocked is True
+    assert panel.stage_all_button.isEnabled() is False
+    assert panel.unstage_all_button.isEnabled() is False
+    assert panel.commit_button.isEnabled() is False
+    assert panel.discard_button.isEnabled() is False
+    assert panel.refresh_button.isEnabled() is True
+
+
+def test_active_operation_disables_all_write_buttons_but_keeps_read_only(qt_app) -> None:
+    panel = ChangesPanel()
+    panel.set_changes(CHANGES)
+    panel.set_operation_state(_operation_state())
+
+    panel.unstaged_tree.setCurrentItem(panel.unstaged_tree.topLevelItem(0))
+    assert panel.stage_button.isEnabled() is False
+    assert panel.stage_all_button.isEnabled() is False
+    assert panel.unstage_all_button.isEnabled() is False
+    assert panel.commit_button.isEnabled() is False
+    assert panel.diff_button.isEnabled() is True
+
+    panel.staged_tree.setCurrentItem(panel.staged_tree.topLevelItem(0))
+    assert panel.unstage_button.isEnabled() is False
+
+
+def test_operation_state_none_restores_write_buttons(qt_app) -> None:
+    panel = ChangesPanel()
+    panel.set_changes(CHANGES)
+    panel.set_operation_state(_operation_state())
+    panel.set_operation_state(None)
+
+    assert panel.operation_group.isHidden()
+    assert panel.conflicts_group.isHidden()
+    assert panel.writes_blocked is False
+    assert panel.stage_all_button.isEnabled() is True
+    assert panel.commit_button.isEnabled() is True
+
+
+def test_mark_resolved_context_menu_emits_the_conflict_path(qt_app, monkeypatch) -> None:
+    panel = ChangesPanel()
+    conflicts = (
+        ChangedFile(
+            path="conflict.txt",
+            is_conflicted=True,
+            conflict_type=ConflictType.DELETED_BY_US,
+        ),
+    )
+    panel.set_changes(conflicts)
+    panel.set_operation_state(_operation_state())
+    requested: list[str] = []
+    panel.mark_resolved_requested.connect(requested.append)
+
+    class FakeMenu:
+        def __init__(self, _parent) -> None:
+            self._action = None
+
+        def addAction(self, _text):  # noqa: N802 - повторяет API QMenu
+            self._action = object()
+            return self._action
+
+        def exec(self, _position):  # noqa: A003 - повторяет API QMenu
+            return self._action
+
+    import git_visualizer.presentation.widgets.changes_panel as changes_module
+
+    monkeypatch.setattr(changes_module, "QMenu", FakeMenu)
+    item = panel.conflicts_tree.topLevelItem(0)
+    rect = panel.conflicts_tree.visualItemRect(item)
+    panel._show_conflicts_menu(rect.center())
+
+    assert requested == ["conflict.txt"]

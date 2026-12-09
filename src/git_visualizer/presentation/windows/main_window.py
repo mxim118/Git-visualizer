@@ -66,6 +66,7 @@ from git_visualizer.domain.models import (
     FileChange,
     FileHistoryEntry,
     GitIdentity,
+    GitOperationState,
     Repository,
     StashEntry,
     Tag,
@@ -100,6 +101,17 @@ from git_visualizer.presentation.identity_texts import (
     identity_update_progress_text,
     identity_update_result_text,
     identity_write_error_message,
+)
+from git_visualizer.presentation.operation_texts import (
+    abort_confirmation,
+    conflict_resolution_status_text,
+    operation_blocks_writes,
+    operation_kind_text,
+    operation_progress_text,
+    operation_status_text,
+    operation_success_text,
+    operation_write_blocked_text,
+    skip_confirmation,
 )
 from git_visualizer.presentation.partial_texts import partial_success_text
 from git_visualizer.presentation.remote_texts import (
@@ -413,6 +425,9 @@ class MainWindow(QMainWindow):
         # показывать до того, как интерфейс увидел новое состояние (ТЗ 24).
         self._pending_stash_success: str | None = None
         self._pending_stash_partial: str | None = None
+        # Итог Stash уже показан, но следующий status может прийти позже списка
+        # записей. Один общий счётчик изменений не должен его перетирать.
+        self._stash_status_holds = False
         # Начальная точка создаваемой ветки для текста ошибки, если Git не нашёл коммит.
         self._branch_start_point: str | None = None
         # Upstream, который назначается выбранной ветке: нужен для отчёта об успехе
@@ -453,6 +468,9 @@ class MainWindow(QMainWindow):
         # Окно закрывается: повторные closeEvent игнорируются, а модальные
         # диалоги ошибок не открываются (они заблокировали бы завершение).
         self._closing = False
+        # Последнее состояние незавершённой Git-операции: пока оно не None,
+        # действия записи из UI не запускаются (Application проверяет повторно).
+        self._operation_state: GitOperationState | None = None
 
         self._connect_signals()
         self.statusBar().showMessage("Проверка Git…")
@@ -639,9 +657,15 @@ class MainWindow(QMainWindow):
         self.start_screen.settings_requested.connect(self._open_settings_dialog)
         self.workspace_page.refresh_requested.connect(self._refresh_history)
         self.workspace_page.close_repository_requested.connect(self._close_repository)
-        self.workspace_page.fetch_requested.connect(self._on_fetch_requested)
-        self.workspace_page.pull_requested.connect(self._on_pull_requested)
-        self.workspace_page.push_requested.connect(self._on_push_requested)
+        self.workspace_page.fetch_requested.connect(
+            self._write_action(self._on_fetch_requested)
+        )
+        self.workspace_page.pull_requested.connect(
+            self._write_action(self._on_pull_requested)
+        )
+        self.workspace_page.push_requested.connect(
+            self._write_action(self._on_push_requested)
+        )
         self.workspace_page.remote_settings_requested.connect(
             self._open_remote_settings_dialog
         )
@@ -661,22 +685,34 @@ class MainWindow(QMainWindow):
         )
         self.workspace_page.changes_refresh_requested.connect(self._refresh_changes)
         self.workspace_page.changes_stage_requested.connect(
-            self._on_stage_requested
+            self._write_action(self._on_stage_requested)
         )
         self.workspace_page.changes_unstage_requested.connect(
-            self._on_unstage_requested
+            self._write_action(self._on_unstage_requested)
         )
         self.workspace_page.changes_stage_all_requested.connect(
-            self._on_stage_all_requested
+            self._write_action(self._on_stage_all_requested)
         )
         self.workspace_page.changes_unstage_all_requested.connect(
-            self._on_unstage_all_requested
+            self._write_action(self._on_unstage_all_requested)
         )
         self.workspace_page.changes_discard_requested.connect(
-            self._on_discard_requested
+            self._write_action(self._on_discard_requested)
         )
         self.workspace_page.changes_commit_requested.connect(
-            self._open_commit_overlay
+            self._write_action(self._open_commit_overlay)
+        )
+        self.workspace_page.changes_mark_resolved_requested.connect(
+            self._on_mark_resolved_requested
+        )
+        self.workspace_page.operation_continue_requested.connect(
+            self._on_operation_continue_requested
+        )
+        self.workspace_page.operation_skip_requested.connect(
+            self._on_operation_skip_requested
+        )
+        self.workspace_page.operation_abort_requested.connect(
+            self._on_operation_abort_requested
         )
         self.workspace_page.stash_tab_activated.connect(
             self._on_stash_tab_activated
@@ -685,56 +721,58 @@ class MainWindow(QMainWindow):
             self._on_stash_refresh_requested
         )
         self.workspace_page.stash_create_requested.connect(
-            self._on_stash_create_requested
+            self._write_action(self._on_stash_create_requested)
         )
         self.workspace_page.stash_show_requested.connect(
             self._on_stash_show_requested
         )
         self.workspace_page.stash_apply_requested.connect(
-            self._on_stash_apply_requested
+            self._write_action(self._on_stash_apply_requested)
         )
         self.workspace_page.stash_pop_requested.connect(
-            self._on_stash_pop_requested
+            self._write_action(self._on_stash_pop_requested)
         )
         self.workspace_page.stash_drop_requested.connect(
-            self._on_stash_drop_requested
+            self._write_action(self._on_stash_drop_requested)
         )
         self.workspace_page.stash_selection_changed.connect(
             self._on_stash_selection_changed
         )
         self.workspace_page.branch_create_requested.connect(
-            self._on_branch_create_requested
+            self._write_action(self._on_branch_create_requested)
         )
         self.workspace_page.branch_switch_requested.connect(
-            self._on_branch_switch_requested
+            self._write_action(self._on_branch_switch_requested)
         )
         self.workspace_page.branch_track_requested.connect(
-            self._on_branch_track_requested
+            self._write_action(self._on_branch_track_requested)
         )
         self.workspace_page.branch_set_upstream_requested.connect(
-            self._on_branch_set_upstream_requested
+            self._write_action(self._on_branch_set_upstream_requested)
         )
         self.workspace_page.branch_unset_upstream_requested.connect(
-            self._on_branch_unset_upstream_requested
+            self._write_action(self._on_branch_unset_upstream_requested)
         )
         self.workspace_page.branch_rename_requested.connect(
-            self._on_branch_rename_requested
+            self._write_action(self._on_branch_rename_requested)
         )
         self.workspace_page.branch_delete_requested.connect(
-            self._on_branch_delete_requested
+            self._write_action(self._on_branch_delete_requested)
         )
         self.workspace_page.branch_delete_remote_requested.connect(
-            self._on_branch_delete_remote_requested
+            self._write_action(self._on_branch_delete_remote_requested)
         )
         self.workspace_page.tag_create_requested.connect(
-            self._on_tag_create_requested
+            self._write_action(self._on_tag_create_requested)
         )
         self.workspace_page.tag_delete_requested.connect(
-            self._on_tag_delete_requested
+            self._write_action(self._on_tag_delete_requested)
         )
-        self.workspace_page.tag_push_requested.connect(self._on_tag_push_requested)
+        self.workspace_page.tag_push_requested.connect(
+            self._write_action(self._on_tag_push_requested)
+        )
         self.workspace_page.tag_delete_remote_requested.connect(
-            self._on_tag_delete_remote_requested
+            self._write_action(self._on_tag_delete_remote_requested)
         )
         self.workspace_page.tag_show_on_graph_requested.connect(
             self._on_tag_show_on_graph_requested
@@ -770,7 +808,9 @@ class MainWindow(QMainWindow):
         self.workspace_page.older_history_requested.connect(
             self._on_load_older_history
         )
-        self.commit_overlay.submitted.connect(self._on_commit_submitted)
+        self.commit_overlay.submitted.connect(
+            self._write_action(self._on_commit_submitted)
+        )
         self.diff_overlay.close_requested.connect(self._close_file_diff)
         self.search_overlay.search_requested.connect(self._on_search_requested)
         self.search_overlay.load_more_requested.connect(
@@ -780,7 +820,7 @@ class MainWindow(QMainWindow):
             self._on_search_show_on_graph_requested
         )
         self.partial_stage.hunk_action_requested.connect(
-            self._on_hunk_action_requested
+            self._write_action(self._on_hunk_action_requested)
         )
 
         self._controller.git_environment_ready.connect(self._on_git_environment_ready)
@@ -844,6 +884,24 @@ class MainWindow(QMainWindow):
         self._controller.changes_loading.connect(self._on_changes_loading)
         self._controller.changes_loaded.connect(self._on_changes_loaded)
         self._controller.changes_failed.connect(self._on_changes_failed)
+        self._controller.operation_state_changed.connect(
+            self._on_operation_state_changed
+        )
+        self._controller.operation_action_started.connect(
+            self._on_operation_action_started
+        )
+        self._controller.operation_action_succeeded.connect(
+            self._on_operation_action_succeeded
+        )
+        self._controller.operation_action_failed.connect(
+            self._on_operation_action_failed
+        )
+        self._controller.conflict_mark_started.connect(
+            self._on_conflict_mark_started
+        )
+        self._controller.conflict_resolution_finished.connect(
+            self._on_conflict_resolution_finished
+        )
         self._controller.changes_operation_started.connect(
             self._on_changes_operation_started
         )
@@ -1037,9 +1095,15 @@ class MainWindow(QMainWindow):
             return
 
         dialog = RemoteSettingsDialog(remotes=data.remotes, parent=self)
-        dialog.add_requested.connect(self._on_remote_add_requested)
-        dialog.edit_requested.connect(self._on_remote_edit_requested)
-        dialog.remove_requested.connect(self._on_remote_remove_requested)
+        dialog.add_requested.connect(
+            self._write_action(self._on_remote_add_requested)
+        )
+        dialog.edit_requested.connect(
+            self._write_action(self._on_remote_edit_requested)
+        )
+        dialog.remove_requested.connect(
+            self._write_action(self._on_remote_remove_requested)
+        )
         dialog.finished.connect(self._on_remote_settings_dialog_finished)
         self._remote_settings_dialog = dialog
         dialog.show()
@@ -1145,10 +1209,10 @@ class MainWindow(QMainWindow):
 
         dialog = IdentityDialog(parent=self)
         dialog.local_save_requested.connect(
-            self._on_local_identity_save_requested
+            self._write_action(self._on_local_identity_save_requested)
         )
         dialog.global_save_requested.connect(
-            self._on_global_identity_save_requested
+            self._write_action(self._on_global_identity_save_requested)
         )
         dialog.finished.connect(self._on_identity_dialog_finished)
         self._identity_dialog = dialog
@@ -1358,8 +1422,10 @@ class MainWindow(QMainWindow):
         self._pending_worktree_diff_refresh = None
         self._changes_operation = None
         self._partial_operation = None
+        self._operation_state = None
         self._pending_stash_success = None
         self._pending_stash_partial = None
+        self._stash_status_holds = False
         self._reset_branch_operation()
         self._pending_workspace_status = None
         self._pending_reveal = None
@@ -1451,6 +1517,7 @@ class MainWindow(QMainWindow):
     def _on_open_failed(self, failure: TaskFailure) -> None:
         self.stack.setCurrentWidget(self.start_screen)
         self.start_screen.set_open_enabled(True)
+        self._operation_state = None
         self.statusBar().showMessage("Не удалось открыть репозиторий.")
         error = failure.exception
         if isinstance(error, NotAGitRepositoryError):
@@ -1472,8 +1539,10 @@ class MainWindow(QMainWindow):
         self._pending_worktree_diff_refresh = None
         self._changes_operation = None
         self._partial_operation = None
+        self._operation_state = None
         self._pending_stash_success = None
         self._pending_stash_partial = None
+        self._stash_status_holds = False
         self._reset_branch_operation()
         self._pending_workspace_status = None
         self._pending_reveal = None
@@ -2201,6 +2270,12 @@ class MainWindow(QMainWindow):
         self._update_stash_context()
         self.commit_overlay.update_staged_count(len(panel.staged_files))
         self._apply_pending_diff_refresh()
+        if self._pending_stash_success is not None or self._stash_status_holds:
+            # Итог Stash показывается после перечитывания списка записей
+            # (_apply_pending_stash_result); общий счётчик изменений не должен
+            # перетирать его, даже если status пришёл позже списка Stash.
+            self._stash_status_holds = False
+            return
         if changes:
             self.statusBar().showMessage(f"Изменений: {len(changes)}.")
         else:
@@ -2221,6 +2296,124 @@ class MainWindow(QMainWindow):
         self._update_stash_context()
         self.statusBar().showMessage("Не удалось загрузить изменения.")
         self._show_error("Не удалось загрузить изменения", failure.exception)
+
+    # --- незавершённая Git-операция: состояние и действия ---
+
+    def _write_action(self, handler):
+        """Оборачивает действие записи проверкой активной операции.
+
+        UI-проверка — дополнительная защита: Application повторно читает markers
+        в фоновом worker непосредственно перед Git. При активной операции
+        действие не запускается, а пользователь видит причину в панели Changes и
+        строке состояния.
+        """
+        def guarded(*args, **kwargs):
+            if operation_blocks_writes(self._operation_state):
+                self._announce_operation_blocks_writes()
+                return None
+            return handler(*args, **kwargs)
+
+        return guarded
+
+    def _announce_operation_blocks_writes(self) -> None:
+        state = self._operation_state
+        if state is None:
+            return
+        message = operation_write_blocked_text(state)
+        self.workspace_page.changes_panel.set_operation_status(message, error=True)
+        self.statusBar().showMessage(message)
+
+    def _on_operation_state_changed(self, state) -> None:
+        """Показывает компактный блок операции в существующей ChangesPanel."""
+        self._operation_state = state
+        self.workspace_page.set_operation_state(state)
+        if state is None:
+            return
+        self.statusBar().showMessage(operation_status_text(state))
+
+    def _on_operation_action_started(self, action: str) -> None:
+        text = operation_progress_text(action)
+        self.workspace_page.changes_panel.set_busy(True)
+        self.workspace_page.changes_panel.set_operation_status(text)
+        self.statusBar().showMessage(text)
+
+    def _on_operation_action_succeeded(self, action: str) -> None:
+        self.workspace_page.changes_panel.set_busy(False)
+        text = operation_success_text(action)
+        self.statusBar().showMessage(text)
+
+    def _on_operation_action_failed(self, action: str, failure: TaskFailure) -> None:
+        self.workspace_page.changes_panel.set_busy(False)
+        titles = {
+            "continue": "Не удалось продолжить Git-операцию",
+            "skip": "Не удалось пропустить шаг Git-операции",
+            "abort": "Не удалось отменить Git-операцию",
+        }
+        title = titles.get(action, "Не удалось выполнить действие с Git-операцией")
+        self.statusBar().showMessage(f"{title}.")
+        self._show_error(title, failure.exception)
+
+    def _on_conflict_mark_started(self, path: str) -> None:
+        self.workspace_page.changes_panel.set_busy(True)
+        message = f"Отметка разрешённого файла: {path}…"
+        self.workspace_page.changes_panel.set_operation_status(message)
+        self.statusBar().showMessage(message)
+
+    def _on_conflict_resolution_finished(self, path: str, resolved: bool) -> None:
+        self.workspace_page.changes_panel.set_busy(False)
+        message = conflict_resolution_status_text(path, resolved=resolved)
+        self.workspace_page.changes_panel.set_operation_status(
+            message, error=not resolved
+        )
+        self.statusBar().showMessage(message)
+
+    def _on_mark_resolved_requested(self, path: str) -> None:
+        if not self._controller.mark_conflict_resolved(path):
+            self._announce_changes_busy()
+
+    def _on_operation_continue_requested(self) -> None:
+        if not self._controller.continue_operation():
+            self._announce_changes_busy()
+
+    def _on_operation_skip_requested(self) -> None:
+        state = self._operation_state
+        if state is None or not state.can_skip:
+            return
+        if not self._confirm_operation(skip_confirmation(state)):
+            return
+        if not self._controller.skip_operation():
+            self._announce_changes_busy()
+
+    def _on_operation_abort_requested(self) -> None:
+        state = self._operation_state
+        if state is None or not state.can_abort:
+            return
+        if not self._confirm_operation(abort_confirmation(state)):
+            return
+        if not self._controller.abort_operation():
+            self._announce_changes_busy()
+
+    def _confirm_operation(self, confirmation) -> bool:
+        """Подтверждение Abort/Skip с безопасной кнопкой по умолчанию."""
+        box = QMessageBox(self)
+        box.setWindowTitle(confirmation.title)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setText(confirmation.question)
+        box.setInformativeText(confirmation.warning)
+        box.setDetailedText(confirmation.details)
+        box.setStandardButtons(
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        box.button(QMessageBox.StandardButton.Yes).setText("Да, выполнить")
+        box.button(QMessageBox.StandardButton.No).setText("Нет, отмена")
+        return box.exec() == QMessageBox.StandardButton.Yes
+
+    def _announce_changes_busy(self) -> None:
+        message = "Другая операция Git уже выполняется…"
+        self.workspace_page.changes_panel.set_busy(False)
+        self.workspace_page.changes_panel.set_operation_status(message, error=True)
+        self.statusBar().showMessage(message)
 
     # --- stage/unstage: действия пользователя ---
 
@@ -2727,6 +2920,7 @@ class MainWindow(QMainWindow):
             return
         self.workspace_page.changes_panel.set_stash_status(message)
         self.statusBar().showMessage(message)
+        self._stash_status_holds = True
         if partial is not None:
             self._show_notice("Stash применён частично", partial)
 

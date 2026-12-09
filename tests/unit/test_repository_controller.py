@@ -32,10 +32,15 @@ from git_visualizer.application.services.identity_service import (
     IdentityUpdateResult,
 )
 from git_visualizer.domain.enums import (
+    ConflictType,
     FileChangeType,
     IdentityScope,
     PatchDirection,
     RefKind,
+)
+from git_visualizer.domain.models.operation import (
+    GitOperationKind,
+    GitOperationState,
 )
 from git_visualizer.domain.models import (
     Branch,
@@ -49,6 +54,7 @@ from git_visualizer.domain.models import (
     GitIdentityValue,
     Remote,
     Repository,
+    StashEntry,
     Tag,
 )
 from git_visualizer.infrastructure.git.git_errors import GitCommandError, GitNotFoundError
@@ -518,6 +524,21 @@ class FakeChangesService:
         if self.after_discard is not None:
             self.changes = self.after_discard
 
+    # Stash-операции нужны общему тесту блокировки всех записей; guard
+    # отклоняет их до вызова, поэтому тела остаются пустыми.
+    def create_stash(self, repository: Repository, message: str) -> None:
+        self._raise_operation_error()
+
+    def apply_stash(self, repository: Repository, entry) -> None:
+        self._raise_operation_error()
+
+    def pop_stash(self, repository: Repository, entry):
+        self._raise_operation_error()
+        return None
+
+    def drop_stash(self, repository: Repository, entry) -> None:
+        self._raise_operation_error()
+
 
 class FakeCommitService:
     def __init__(
@@ -689,6 +710,18 @@ class FakeRemoteService:
             operation="delete-tag", remote=remote_name, tag=tag_name
         )
 
+    def delete_remote_branch(
+        self, repository: Repository, remote_name: str, branch_name: str
+    ) -> RemoteOperationResult:
+        self._wait()
+        if self.error is not None:
+            raise self.error
+        return RemoteOperationResult(
+            operation="delete-branch",
+            remote=remote_name,
+            branch=branch_name,
+        )
+
 
 class FakeIdentityService:
     def __init__(
@@ -739,6 +772,98 @@ class FakeIdentityService:
         )
 
 
+class FakeGitOperationService:
+    """Состояние операции и snapshot для unit-тестов контроллера."""
+
+    def __init__(
+        self,
+        changes_service,
+        *,
+        state=None,
+        snapshot_error: BaseException | None = None,
+        operation_error: BaseException | None = None,
+        resolved: bool = True,
+        operation_snapshot=None,
+    ) -> None:
+        self.changes_service = changes_service
+        self.state = state
+        self.snapshot_error = snapshot_error
+        self.operation_error = operation_error
+        self.resolved = resolved
+        self.operation_snapshot = operation_snapshot
+        self.snapshot_requests = 0
+        self.continue_requests = 0
+        self.skip_requests = 0
+        self.abort_requests = 0
+        self.mark_requests: list[str] = []
+
+    def get_snapshot(self, repository: Repository):
+        from git_visualizer.application.services.operation_service import (
+            GitOperationSnapshot,
+        )
+
+        self.snapshot_requests += 1
+        if self.snapshot_error is not None:
+            raise self.snapshot_error
+        return GitOperationSnapshot(
+            changes=self.changes_service.get_status(repository),
+            state=self.state,
+        )
+
+    def ensure_writes_allowed(self, repository: Repository) -> None:
+        from git_visualizer.application.errors import OperationWriteBlockedError
+
+        if self.state is not None:
+            raise OperationWriteBlockedError(self.state)
+
+    def mark_resolved(self, repository: Repository, path: str):
+        from git_visualizer.application.services.operation_service import (
+            ConflictResolutionResult,
+        )
+
+        self.mark_requests.append(path)
+        if self.operation_error is not None:
+            raise self.operation_error
+        snapshot = self.operation_snapshot or self.get_snapshot(repository)
+        return ConflictResolutionResult(
+            path=path, resolved=self.resolved, snapshot=snapshot
+        )
+
+    def continue_operation(self, repository: Repository):
+        return self._run_operation(repository, "continue")
+
+    def skip_operation(self, repository: Repository):
+        return self._run_operation(repository, "skip")
+
+    def abort_operation(self, repository: Repository):
+        return self._run_operation(repository, "abort")
+
+    def _run_operation(self, repository: Repository, action: str):
+        from git_visualizer.application.services.operation_service import (
+            GitOperationSnapshot,
+        )
+
+        if action == "continue":
+            self.continue_requests += 1
+        elif action == "skip":
+            self.skip_requests += 1
+        else:
+            self.abort_requests += 1
+        if self.operation_error is not None:
+            raise self.operation_error
+        if self.operation_snapshot is not None:
+            return self.operation_snapshot
+        self.state = None
+        return GitOperationSnapshot(
+            changes=(
+                self.changes_service.get_status(repository)
+                if hasattr(self.changes_service, "get_status")
+                else ()
+            ),
+            state=None,
+        )
+
+
 def build_controller(
     *,
     repository: Repository,
@@ -762,6 +887,7 @@ def build_controller(
     history_limit: int = DEFAULT_HISTORY_LIMIT,
     branch_service: FakeBranchService | None = None,
     tag_service: FakeTagService | None = None,
+    operation_service: FakeGitOperationService | None = None,
     tags: tuple[Tag, ...] = (),
 ) -> tuple[
     RepositoryController,
@@ -780,6 +906,8 @@ def build_controller(
     diff_service = FakeDiffService(
         files, diff, files_error=files_error, diff_error=diff_error
     )
+    fake_changes = changes_service or FakeChangesService()
+    operation_service = operation_service or FakeGitOperationService(fake_changes)
     controller = RepositoryController(
         repository_service=repository_service,
         history_service=history_service,
@@ -787,8 +915,9 @@ def build_controller(
         tag_service=tag_service or FakeTagService(tags),
         graph_service=GraphService(),
         diff_service=diff_service,
-        changes_service=changes_service or FakeChangesService(),
+        changes_service=fake_changes,
         commit_service=commit_service or FakeCommitService(),
+        operation_service=operation_service,
         remote_service=remote_service or FakeRemoteService(),
         identity_service=identity_service or FakeIdentityService(),
         git_environment_service=FakeEnvironmentService(
@@ -3142,3 +3271,338 @@ def test_file_history_diff_is_loaded_for_the_entry_commit(
     assert loaded == [(entry_commit.hash, "file.txt", diff)]
     controller.wait_for_done()
 
+
+
+# --- незавершённая Git-операция (FR-GITOPS-01–03) ---
+
+
+def _operation_state(
+    kind=GitOperationKind.CHERRY_PICK,
+    *,
+    conflicted_paths: tuple[str, ...] = ("conflict.txt",),
+    can_continue: bool = False,
+    can_abort: bool = True,
+    can_skip: bool = True,
+):
+    return GitOperationState(
+        kind=kind,
+        conflicted_paths=conflicted_paths,
+        can_continue=can_continue,
+        can_abort=can_abort,
+        can_skip=can_skip,
+        reason="unmerged-conflicts",
+    )
+
+
+def test_load_changes_publishes_operation_state(qt_app, tmp_path: Path) -> None:
+    repository = make_repository(tmp_path, head_commit="a" * 40)
+    conflict = ChangedFile(
+        path="conflict.txt",
+        is_conflicted=True,
+        conflict_type=ConflictType.BOTH_MODIFIED,
+    )
+    changes = FakeChangesService((conflict,))
+    state = _operation_state()
+    operation = FakeGitOperationService(changes, state=state)
+    controller, _, _, _ = build_controller(
+        repository=repository,
+        changes_service=changes,
+        operation_service=operation,
+    )
+    controller.open_repository(str(tmp_path))
+    wait_until(qt_app, lambda: controller.repository is not None)
+    states: list[object] = []
+    loaded: list[object] = []
+    controller.operation_state_changed.connect(states.append)
+    controller.changes_loaded.connect(loaded.append)
+
+    assert controller.load_changes() is True
+
+    wait_until(qt_app, lambda: bool(states and loaded))
+    assert states == [state]
+    assert loaded == [(conflict,)]
+    assert controller.operation_state is state
+    assert controller.changes == (conflict,)
+
+
+def test_stale_session_does_not_apply_operation_snapshot(qt_app, tmp_path: Path) -> None:
+    repository = make_repository(tmp_path, head_commit="a" * 40)
+    controller, _, _, _ = build_controller(repository=repository)
+    controller.open_repository(str(tmp_path))
+    wait_until(qt_app, lambda: controller.repository is not None)
+    published: list[object] = []
+    controller.operation_state_changed.connect(published.append)
+    from git_visualizer.application.services.operation_service import (
+        GitOperationSnapshot,
+    )
+
+    snapshot = GitOperationSnapshot(changes=(), state=_operation_state())
+
+    controller._handle_changes_snapshot_loaded(controller._session - 1, snapshot)
+
+    assert published == []
+
+
+def test_stale_operation_id_does_not_apply_mark_resolved(qt_app, tmp_path: Path) -> None:
+    repository = make_repository(tmp_path, head_commit="a" * 40)
+    controller, _, _, _ = build_controller(repository=repository)
+    controller.open_repository(str(tmp_path))
+    wait_until(qt_app, lambda: controller.repository is not None)
+    published: list[str] = []
+    finished: list[tuple[str, bool]] = []
+    controller.operation_state_changed.connect(published.append)
+    controller.conflict_resolution_finished.connect(
+        lambda path, resolved: finished.append((path, resolved))
+    )
+    from git_visualizer.application.services.operation_service import (
+        ConflictResolutionResult,
+        GitOperationSnapshot,
+    )
+
+    result = ConflictResolutionResult(
+        path="conflict.txt",
+        resolved=True,
+        snapshot=GitOperationSnapshot(changes=(), state=None),
+    )
+
+    controller._handle_conflict_resolved(
+        controller._session, controller._operation_id + 1, "conflict.txt", result
+    )
+
+    assert published == []
+    assert finished == []
+
+
+def test_active_operation_blocks_stage_and_commit_in_worker(
+    qt_app, tmp_path: Path
+) -> None:
+    from git_visualizer.application.errors import OperationWriteBlockedError
+
+    repository = make_repository(tmp_path, head_commit="a" * 40)
+    changes = FakeChangesService(
+        (ChangedFile(path="file.txt", unstaged_change=FileChangeType.MODIFIED),)
+    )
+    commit_service = FakeCommitService()
+    operation = FakeGitOperationService(changes, state=_operation_state())
+    controller, _, _, _ = build_controller(
+        repository=repository,
+        changes_service=changes,
+        commit_service=commit_service,
+        operation_service=operation,
+    )
+    controller.open_repository(str(tmp_path))
+    wait_until(qt_app, lambda: controller.repository is not None)
+    failures: list[TaskFailure] = []
+    controller.changes_operation_failed.connect(failures.append)
+
+    assert controller.stage_file(changes.changes[0]) is True
+    wait_until(qt_app, lambda: bool(failures))
+    assert isinstance(failures[0].exception, OperationWriteBlockedError)
+    assert changes.stage_requests == []
+
+    commit_failures: list[TaskFailure] = []
+    controller.commit_failed.connect(commit_failures.append)
+    assert controller.commit("message") is True
+    wait_until(qt_app, lambda: bool(commit_failures))
+    assert isinstance(commit_failures[0].exception, OperationWriteBlockedError)
+    assert commit_service.requests == []
+
+
+def test_mark_resolved_publishes_snapshot(qt_app, tmp_path: Path) -> None:
+    from git_visualizer.application.services.operation_service import (
+        GitOperationSnapshot,
+    )
+
+    repository = make_repository(tmp_path, head_commit="a" * 40)
+    conflict = ChangedFile(path="conflict.txt", is_conflicted=True)
+    changes = FakeChangesService((conflict,))
+    operation = FakeGitOperationService(
+        changes,
+        state=_operation_state(),
+        operation_snapshot=GitOperationSnapshot(changes=(), state=None),
+    )
+    controller, _, _, _ = build_controller(
+        repository=repository,
+        changes_service=changes,
+        operation_service=operation,
+    )
+    controller.open_repository(str(tmp_path))
+    wait_until(qt_app, lambda: controller.repository is not None)
+    finished: list[tuple[str, bool]] = []
+    controller.conflict_resolution_finished.connect(
+        lambda path, resolved: finished.append((path, resolved))
+    )
+
+    assert controller.mark_conflict_resolved("conflict.txt") is True
+
+    wait_until(qt_app, lambda: bool(finished))
+    assert operation.mark_requests == ["conflict.txt"]
+    assert finished == [("conflict.txt", True)]
+    assert controller.operation_state is None
+
+
+def test_continue_operation_emits_result_and_reloads(qt_app, tmp_path: Path) -> None:
+    repository = make_repository(tmp_path, head_commit="a" * 40)
+    changes = FakeChangesService(())
+    operation = FakeGitOperationService(changes, state=_operation_state())
+    controller, _, _, _ = build_controller(
+        repository=repository,
+        changes_service=changes,
+        operation_service=operation,
+    )
+    controller.open_repository(str(tmp_path))
+    wait_until(qt_app, lambda: controller.repository is not None)
+    succeeded: list[str] = []
+    reloaded: list[object] = []
+    controller.operation_action_succeeded.connect(succeeded.append)
+    controller.repository_loaded.connect(reloaded.append)
+
+    assert controller.continue_operation() is True
+    wait_until(qt_app, lambda: bool(reloaded))
+
+    assert operation.continue_requests == 1
+    assert succeeded == ["continue"]
+    assert controller.operation_state is None
+
+
+def test_skip_and_abort_are_submitted_with_common_key(qt_app, tmp_path: Path) -> None:
+    repository = make_repository(tmp_path, head_commit="a" * 40)
+    operation = FakeGitOperationService(FakeChangesService(()), state=_operation_state())
+    controller, _, _, _ = build_controller(
+        repository=repository,
+        operation_service=operation,
+    )
+    controller.open_repository(str(tmp_path))
+    wait_until(qt_app, lambda: controller.repository is not None)
+
+    assert controller.skip_operation() is True
+    wait_until(
+        qt_app,
+        lambda: operation.skip_requests == 1
+        and not controller.active_task_names(),
+    )
+    assert operation.skip_requests == 1
+
+    operation.state = _operation_state()
+    assert controller.abort_operation() is True
+    wait_until(
+        qt_app,
+        lambda: operation.abort_requests == 1
+        and not controller.active_task_names(),
+    )
+    assert operation.abort_requests == 1
+
+
+def test_every_existing_write_action_is_blocked_by_an_active_operation(
+    qt_app, tmp_path: Path
+) -> None:
+    """Все существующие записи идут через общий guard и отклоняются операцией."""
+    from git_visualizer.application.errors import OperationWriteBlockedError
+    from git_visualizer.domain.enums import FileChangeType
+    from git_visualizer.domain.models import ChangedFile, StashEntry
+
+    repository = make_repository(tmp_path, head_commit="a" * 40)
+    changes = FakeChangesService(
+        (ChangedFile(path="file.txt", unstaged_change=FileChangeType.MODIFIED),)
+    )
+    operation = FakeGitOperationService(changes, state=_operation_state())
+    controller, _, _, _ = build_controller(
+        repository=repository,
+        changes_service=changes,
+        operation_service=operation,
+    )
+    controller.open_repository(str(tmp_path))
+    wait_until(qt_app, lambda: controller.repository is not None)
+    file = changes.changes[0]
+    entry = StashEntry(selector="stash@{0}", commit_hash="b" * 40, message="s")
+
+    signals = {
+        "changes": [],
+        "commit": [],
+        "branch": [],
+        "tag": [],
+        "remote": [],
+        "remote_config": [],
+        "stash": [],
+        "identity": [],
+    }
+    controller.changes_operation_failed.connect(signals["changes"].append)
+    controller.commit_failed.connect(signals["commit"].append)
+    controller.branch_operation_failed.connect(
+        lambda _op, _name, failure: signals["branch"].append(failure)
+    )
+    controller.tag_operation_failed.connect(
+        lambda _op, _name, failure: signals["tag"].append(failure)
+    )
+    controller.remote_operation_failed.connect(
+        lambda _context, failure: signals["remote"].append(failure)
+    )
+    controller.remote_configuration_failed.connect(
+        lambda _context, failure: signals["remote_config"].append(failure)
+    )
+    controller.stash_operation_failed.connect(
+        lambda _context, failure: signals["stash"].append(failure)
+    )
+    controller.identity_update_failed.connect(
+        lambda _scope, failure: signals["identity"].append(failure)
+    )
+
+    actions = [
+        ("changes", lambda: controller.stage_file(file)),
+        ("changes", lambda: controller.unstage_file(file)),
+        ("changes", lambda: controller.stage_files((file,))),
+        ("changes", lambda: controller.unstage_files((file,))),
+        ("changes", lambda: controller.stage_all()),
+        ("changes", lambda: controller.unstage_all()),
+        ("changes", lambda: controller.discard_file(file)),
+        ("changes", lambda: controller.discard_files((file,))),
+        ("changes", lambda: controller.stage_hunk(file, hunk_index=0, source_fingerprint="f")),
+        ("changes", lambda: controller.unstage_hunk(file, hunk_index=0, source_fingerprint="f")),
+        ("commit", lambda: controller.commit("message")),
+        ("branch", lambda: controller.create_branch("feature")),
+        ("branch", lambda: controller.switch_branch("main")),
+        ("branch", lambda: controller.rename_branch("main", "other")),
+        ("branch", lambda: controller.delete_branch("feature")),
+        ("branch", lambda: controller.create_tracking_branch("origin/main", "local")),
+        ("branch", lambda: controller.set_upstream("main", "origin/main")),
+        ("branch", lambda: controller.unset_upstream("main")),
+        ("tag", lambda: controller.create_lightweight_tag("v1", "a" * 40)),
+        ("tag", lambda: controller.create_annotated_tag("v1", "a" * 40, "msg")),
+        ("tag", lambda: controller.delete_tag("v1")),
+        ("remote", lambda: controller.fetch("origin")),
+        ("remote", lambda: controller.pull()),
+        ("remote", lambda: controller.push()),
+        ("remote", lambda: controller.push_initial("origin")),
+        ("remote", lambda: controller.delete_remote_branch("origin", "feature")),
+        ("remote", lambda: controller.push_tag("origin", "v1")),
+        ("remote", lambda: controller.delete_remote_tag("origin", "v1")),
+        ("remote_config", lambda: controller.add_remote("origin", "https://example.com/r.git")),
+        ("remote_config", lambda: controller.edit_remote("origin", new_name="o2", url="https://example.com/r.git")),
+        ("remote_config", lambda: controller.remove_remote("origin")),
+        ("stash", lambda: controller.create_stash("message")),
+        ("stash", lambda: controller.apply_stash(entry)),
+        ("stash", lambda: controller.pop_stash(entry)),
+        ("stash", lambda: controller.drop_stash(entry)),
+        ("identity", lambda: controller.update_local_identity("Test", "test@example.com")),
+        ("identity", lambda: controller.update_global_identity("Test", "test@example.com")),
+    ]
+
+    for channel, action in actions:
+        before = len(signals[channel])
+        assert action() is True
+        wait_until(
+            qt_app,
+            lambda: len(signals[channel]) == before + 1,
+            timeout=10.0,
+        )
+        controller.wait_for_done()
+        assert isinstance(
+            signals[channel][-1].exception, OperationWriteBlockedError
+        )
+
+    # Ни один подменённый сервис не получил запрос: guard выполнился до Git.
+    assert changes.stage_requests == []
+    assert changes.unstage_requests == []
+    assert changes.stage_all_requests == 0
+    assert changes.unstage_all_requests == 0
+    assert changes.discard_requests == []

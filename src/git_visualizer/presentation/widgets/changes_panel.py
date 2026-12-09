@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QMenu,
     QPushButton,
     QSplitter,
     QTabWidget,
@@ -52,8 +53,18 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from git_visualizer.domain.enums import FileChangeType
-from git_visualizer.domain.models import ChangedFile, StashEntry
+from git_visualizer.domain.enums import ConflictType, FileChangeType
+from git_visualizer.domain.models import ChangedFile, GitOperationState, StashEntry
+from git_visualizer.presentation.operation_texts import (
+    conflict_type_text,
+    operation_abort_unavailable_text,
+    operation_blocks_writes,
+    operation_continue_unavailable_text,
+    operation_details_text,
+    operation_kind_text,
+    operation_skip_unavailable_text,
+    operation_title_text,
+)
 from git_visualizer.presentation.widgets.stash_panel import StashPanel
 
 _CHANGE_LABELS: dict[FileChangeType, str] = {
@@ -96,6 +107,16 @@ _DISCARD_TOOLTIP = (
     "файлов удаляются сами файлы. Конфликтующие файлы не затрагиваются."
 )
 
+_OPERATION_BLOCKED_HINT = (
+    "Пока Git-операция не завершена, изменять индекс, файлы и refs нельзя. "
+    "Доступны Diff, обновление статуса и действия с конфликтами."
+)
+_MARK_RESOLVED_TEXT = "Отметить разрешённым"
+_CONFLICT_SECTION_HINT = (
+    "Конфликтующие файлы (unmerged). Разрешите конфликт во внешнем редакторе, "
+    "затем отметьте готовый файл разрешённым."
+)
+
 
 class ChangesPanel(QWidget):
     """Изменения рабочей директории: списки Unstaged/Staged, обновление и действия.
@@ -122,6 +143,10 @@ class ChangesPanel(QWidget):
     unstage_all_requested = Signal()
     discard_requested = Signal(object)  # tuple[ChangedFile, ...]
     commit_requested = Signal()  # открыть окно сообщения коммита
+    mark_resolved_requested = Signal(str)  # путь конфликтующего файла
+    operation_continue_requested = Signal()
+    operation_skip_requested = Signal()
+    operation_abort_requested = Signal()
     stash_refresh_requested = Signal()
     stash_create_requested = Signal(str)  # сообщение
     stash_show_requested = Signal(object)  # StashEntry
@@ -144,6 +169,10 @@ class ChangesPanel(QWidget):
         self._selected_is_staged = False
         self._loaded = False
         self._busy = False
+        # Состояние незавершённой операции приходит из Application. Любое
+        # состояние (включая UNSUPPORTED/UNKNOWN) блокирует действия записи.
+        self._operation_state: GitOperationState | None = None
+        self._conflicted_files: tuple[ChangedFile, ...] = ()
 
         self.status_label = QLabel(_NOT_LOADED_TEXT)
         self.status_label.setObjectName("changes_status")
@@ -171,6 +200,98 @@ class ChangesPanel(QWidget):
         self.commit_button = QPushButton("Commit", self)
         self.commit_button.setObjectName("changes_commit_button")
         self.commit_button.clicked.connect(self._request_commit)
+
+        # Компактный блок незавершённой операции: тип/причина и Continue/Skip/
+        # Abort. При отсутствии операции блок скрыт; новых панелей и splitter-ов
+        # не создаётся.
+        self.operation_group = QGroupBox("Операция Git", self)
+        self.operation_group.setObjectName("changes_operation_group")
+        self.operation_title_label = QLabel(self)
+        self.operation_title_label.setObjectName("changes_operation_title")
+        self.operation_title_label.setWordWrap(True)
+        self.operation_details_label = QLabel(self)
+        self.operation_details_label.setObjectName("changes_operation_details")
+        self.operation_details_label.setWordWrap(True)
+        self.operation_details_label.setStyleSheet("color: #475569;")
+        self.operation_status_label = QLabel(self)
+        self.operation_status_label.setObjectName("changes_operation_status")
+        self.operation_status_label.setWordWrap(True)
+        self.operation_status_label.hide()
+
+        self.continue_operation_button = QPushButton("Continue", self)
+        self.continue_operation_button.setObjectName(
+            "changes_operation_continue_button"
+        )
+        self.continue_operation_button.clicked.connect(
+            self._request_operation_continue
+        )
+        self.skip_operation_button = QPushButton("Skip", self)
+        self.skip_operation_button.setObjectName("changes_operation_skip_button")
+        self.skip_operation_button.clicked.connect(self._request_operation_skip)
+        self.abort_operation_button = QPushButton("Abort", self)
+        self.abort_operation_button.setObjectName(
+            "changes_operation_abort_button"
+        )
+        self.abort_operation_button.clicked.connect(
+            self._request_operation_abort
+        )
+        operation_buttons = QHBoxLayout()
+        operation_buttons.setContentsMargins(0, 0, 0, 0)
+        operation_buttons.setSpacing(6)
+        operation_buttons.addWidget(self.continue_operation_button)
+        operation_buttons.addWidget(self.skip_operation_button)
+        operation_buttons.addWidget(self.abort_operation_button)
+        operation_buttons.addStretch(1)
+
+        operation_layout = QVBoxLayout(self.operation_group)
+        operation_layout.setContentsMargins(6, 4, 6, 4)
+        operation_layout.setSpacing(2)
+        operation_layout.addWidget(self.operation_title_label)
+        operation_layout.addWidget(self.operation_details_label)
+        operation_layout.addLayout(operation_buttons)
+        operation_layout.addWidget(self.operation_status_label)
+        self.operation_group.hide()
+
+        # Отдельная группа конфликтующих файлов внутри той же панели. Пока
+        # конфликтов нет, группа скрыта; «Отметить разрешённым» доступно только
+        # для пути из актуального списка unmerged-записей.
+        self.conflicts_group = QGroupBox("Конфликтующие файлы", self)
+        self.conflicts_group.setObjectName("changes_conflicts_group")
+        conflicts_hint = QLabel(_CONFLICT_SECTION_HINT, self)
+        conflicts_hint.setObjectName("changes_conflicts_hint")
+        conflicts_hint.setWordWrap(True)
+        conflicts_hint.setStyleSheet("color: #94a3b8;")
+        self.conflicts_tree = QTreeWidget(self)
+        self.conflicts_tree.setObjectName("changes_conflicts_tree")
+        self.conflicts_tree.setHeaderLabels(["Файл", "Конфликт"])
+        self.conflicts_tree.setRootIsDecorated(False)
+        self.conflicts_tree.setUniformRowHeights(True)
+        self.conflicts_tree.setAlternatingRowColors(True)
+        self.conflicts_tree.setSelectionMode(
+            QAbstractItemView.SelectionMode.SingleSelection
+        )
+        self.conflicts_tree.setSelectionBehavior(
+            QAbstractItemView.SelectionBehavior.SelectRows
+        )
+        self.conflicts_tree.setContextMenuPolicy(
+            Qt.ContextMenuPolicy.CustomContextMenu
+        )
+        self.conflicts_tree.customContextMenuRequested.connect(
+            self._show_conflicts_menu
+        )
+        conflicts_header = self.conflicts_tree.header()
+        conflicts_header.setSectionResizeMode(
+            0, QHeaderView.ResizeMode.Stretch
+        )
+        conflicts_header.setSectionResizeMode(
+            1, QHeaderView.ResizeMode.ResizeToContents
+        )
+        conflicts_layout = QVBoxLayout(self.conflicts_group)
+        conflicts_layout.setContentsMargins(4, 4, 4, 4)
+        conflicts_layout.setSpacing(2)
+        conflicts_layout.addWidget(conflicts_hint)
+        conflicts_layout.addWidget(self.conflicts_tree, 1)
+        self.conflicts_group.hide()
 
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
@@ -248,6 +369,8 @@ class ChangesPanel(QWidget):
         changes_layout.setContentsMargins(0, 0, 0, 0)
         changes_layout.setSpacing(6)
         changes_layout.addLayout(header)
+        changes_layout.addWidget(self.operation_group)
+        changes_layout.addWidget(self.conflicts_group)
         changes_layout.addWidget(self.splitter, 1)
 
         self.stash_panel = StashPanel(self)
@@ -282,6 +405,7 @@ class ChangesPanel(QWidget):
         self._replace_tree(self.unstaged_tree, (), staged=False, text=_LOADING_TEXT)
         self._replace_tree(self.staged_tree, (), staged=True, text=_LOADING_TEXT)
         self._update_group_titles(loaded=False)
+        self._update_conflicts()
         self._update_action_buttons()
         self.status_label.setText(_LOADING_TEXT)
         self.refresh_button.setEnabled(False)
@@ -294,6 +418,9 @@ class ChangesPanel(QWidget):
         )
         self._staged_files = tuple(
             change for change in self._changes if change.is_staged
+        )
+        self._conflicted_files = tuple(
+            change for change in self._changes if change.is_conflicted
         )
         self._selected_file = None
         self._selected_files = ()
@@ -314,6 +441,7 @@ class ChangesPanel(QWidget):
             text="Нет файлов в индексе",
         )
         self._update_group_titles(loaded=True)
+        self._update_conflicts()
         self._update_action_buttons()
         self.status_label.setText(_summary_text(self._unstaged_files, self._staged_files))
         self.refresh_button.setEnabled(True)
@@ -330,6 +458,7 @@ class ChangesPanel(QWidget):
             self.staged_tree, (), staged=True, text="Не удалось загрузить"
         )
         self._update_group_titles(loaded=False)
+        self._update_conflicts()
         self._update_action_buttons()
         self.status_label.setText(message)
         self.refresh_button.setEnabled(True)
@@ -338,6 +467,74 @@ class ChangesPanel(QWidget):
         """Блокирует действия, пока Application выполняет операцию с индексом."""
         self._busy = busy
         self._update_action_buttons()
+
+    def set_operation_state(self, state: GitOperationState | None) -> None:
+        """Показывает компактный блок операции и отдельную группу конфликтов.
+
+        ``None`` скрывает блок. Для ``UNSUPPORTED``/``UNKNOWN`` показывается
+        причина и предупреждение, а Continue/Skip/Abort скрыты; все действия
+        записи панели блокируются. Presentation не вычисляет возможности — они
+        приходят в ``GitOperationState`` из Application.
+        """
+        self._operation_state = state
+        if state is None:
+            self.operation_group.hide()
+            self.conflicts_group.hide()
+            self.operation_status_label.hide()
+            self.operation_status_label.clear()
+            self.stash_panel.set_operation_blocked(False)
+            self._update_action_buttons()
+            return
+
+        self.operation_title_label.setText(operation_title_text(state))
+        self.operation_details_label.setText(operation_details_text(state))
+        supported = state.is_supported
+        self.abort_operation_button.setVisible(supported)
+        self.continue_operation_button.setVisible(supported)
+        self.skip_operation_button.setVisible(supported)
+        if not supported:
+            self.operation_details_label.setStyleSheet(
+                "color: #b91c1c; font-weight: 600;"
+            )
+        else:
+            self.operation_details_label.setStyleSheet("color: #475569;")
+        self.operation_group.show()
+        self.stash_panel.set_operation_blocked(True)
+        self._update_conflicts()
+        self._update_action_buttons()
+
+    def set_operation_status(self, message: str, *, error: bool = False) -> None:
+        """Показывает итог действия с операцией (в том числе «конфликт не снят»)."""
+        if not message:
+            self.operation_status_label.clear()
+            self.operation_status_label.hide()
+            return
+        self.operation_status_label.setText(message)
+        self.operation_status_label.setStyleSheet(
+            "color: #b91c1c;" if error else "color: #15803d;"
+        )
+        self.operation_status_label.show()
+
+    def set_operation_blocked(self, blocked: bool) -> None:
+        """Блокирует вкладку Stash на время активной операции.
+
+        Отдельный признак нужен, потому что ``busy`` описывает конкретную
+        выполняющуюся задачу, а операция может быть активной без задачи.
+        """
+        self.stash_panel.set_operation_blocked(blocked)
+
+    @property
+    def operation_state(self) -> GitOperationState | None:
+        return self._operation_state
+
+    @property
+    def conflicted_files(self) -> tuple[ChangedFile, ...]:
+        return self._conflicted_files
+
+    @property
+    def writes_blocked(self) -> bool:
+        """Действия записи блокируются любой обнаруженной операцией."""
+        return operation_blocks_writes(self._operation_state)
 
     def select_file(self, path: str, *, staged: bool) -> bool:
         """Выбирает файл в указанной секции (обновление diff после операции).
@@ -368,11 +565,18 @@ class ChangesPanel(QWidget):
         self._reset_files()
         self._loaded = False
         self._busy = False
+        self._operation_state = None
+        self.operation_group.hide()
+        self.conflicts_group.hide()
+        self.operation_status_label.clear()
+        self.operation_status_label.hide()
+        self.stash_panel.set_operation_blocked(False)
         self._replace_tree(
             self.unstaged_tree, (), staged=False, text=_NOT_LOADED_TEXT
         )
         self._replace_tree(self.staged_tree, (), staged=True, text=_NOT_LOADED_TEXT)
         self._update_group_titles(loaded=False)
+        self._update_conflicts()
         self._update_action_buttons()
         self.status_label.setText(_NOT_LOADED_TEXT)
         self.refresh_button.setEnabled(True)
@@ -494,6 +698,7 @@ class ChangesPanel(QWidget):
         self._changes = ()
         self._unstaged_files = ()
         self._staged_files = ()
+        self._conflicted_files = ()
         self._selected_file = None
         self._selected_files = ()
         self._selected_is_staged = False
@@ -599,40 +804,72 @@ class ChangesPanel(QWidget):
             self.staged_group.setTitle("Staged")
 
     def _update_action_buttons(self) -> None:
-        """Доступность действий: выбрана подходящая секция и нет конфликта."""
+        """Доступность действий: выбрана подходящая секция и нет операции."""
         available = self._loaded and not self._busy
+        writes_allowed = not operation_blocks_writes(self._operation_state)
+        write_available = available and writes_allowed
         selected_files = self._selected_files
         selected = self._selected_file
         single_selection = len(selected_files) == 1 and selected is not None
         self.diff_button.setEnabled(available and single_selection)
         self.stage_button.setEnabled(
-            available
+            write_available
             and bool(selected_files)
             and not self._selected_is_staged
             and any(change.can_stage for change in selected_files)
         )
         self.unstage_button.setEnabled(
-            available
+            write_available
             and bool(selected_files)
             and self._selected_is_staged
             and any(change.is_staged for change in selected_files)
         )
         self.stage_all_button.setEnabled(
-            available and any(change.can_stage for change in self._changes)
+            write_available and any(change.can_stage for change in self._changes)
         )
         self.unstage_all_button.setEnabled(
-            available and any(change.is_staged for change in self._changes)
+            write_available and any(change.is_staged for change in self._changes)
         )
         # Отмена затрагивает файл целиком, а не секцию: одна кнопка в заголовке
         # действует на все выделенные строки в любом из двух списков.
         self.discard_button.setEnabled(
-            available
+            write_available
             and any(change.can_discard for change in selected_files)
         )
         self.commit_button.setEnabled(
-            available and any(change.is_staged for change in self._changes)
+            write_available and any(change.is_staged for change in self._changes)
         )
         self.commit_button.setToolTip(self._commit_tooltip())
+        self._update_operation_buttons(available=available)
+
+    def _update_operation_buttons(self, *, available: bool) -> None:
+        """Доступность Continue/Skip/Abort по возможностям из Application."""
+        state = self._operation_state
+        if state is None or not state.is_supported:
+            self.continue_operation_button.setEnabled(False)
+            self.skip_operation_button.setEnabled(False)
+            self.abort_operation_button.setEnabled(False)
+            return
+        self.continue_operation_button.setEnabled(
+            available and state.can_continue
+        )
+        self.skip_operation_button.setEnabled(available and state.can_skip)
+        self.abort_operation_button.setEnabled(available and state.can_abort)
+        self.continue_operation_button.setToolTip(
+            "Продолжить операцию (без интерактивного редактора)."
+            if state.can_continue
+            else operation_continue_unavailable_text(state)
+        )
+        self.skip_operation_button.setToolTip(
+            "Пропустить текущий шаг, не создавая пустой коммит."
+            if state.can_skip
+            else operation_skip_unavailable_text(state)
+        )
+        self.abort_operation_button.setToolTip(
+            "Отменить операцию штатной командой Git (с подтверждением)."
+            if state.can_abort
+            else operation_abort_unavailable_text(state)
+        )
 
     def _commit_tooltip(self) -> str:
         """Понятная причина, почему кнопка Commit недоступна."""
@@ -640,6 +877,8 @@ class ChangesPanel(QWidget):
             return "Коммит недоступен: изменения не загружены."
         if self._busy:
             return "Выполняется операция с индексом…"
+        if operation_blocks_writes(self._operation_state):
+            return _OPERATION_BLOCKED_HINT
         if not any(change.is_staged for change in self._changes):
             return "Нет staged-изменений: добавьте файлы в индекс."
         return "Открыть окно создания коммита (только staged changes)."
@@ -648,6 +887,67 @@ class ChangesPanel(QWidget):
         if not self.commit_button.isEnabled():
             return
         self.commit_requested.emit()
+
+    def _update_conflicts(self) -> None:
+        """Заполняет отдельную группу конфликтующих файлов.
+
+        Показываются путь (для rename/delete — старый → новый) и русская подпись
+        ``ConflictType``. Группа видна только при наличии unmerged-записей;
+        действие «Отметить разрешённым» доступно через контекстное меню.
+        """
+        tree = self.conflicts_tree
+        tree.blockSignals(True)
+        tree.clear()
+        for change in self._conflicted_files:
+            item = QTreeWidgetItem(
+                [
+                    _display_path(change),
+                    conflict_type_text(change.conflict_type),
+                ]
+            )
+            item.setToolTip(0, _display_path(change))
+            item.setToolTip(1, _status_hint(change, staged=False))
+            item.setData(0, Qt.ItemDataRole.UserRole, change.path)
+            tree.addTopLevelItem(item)
+        tree.blockSignals(False)
+        self.conflicts_group.setTitle(
+            f"Конфликтующие файлы ({len(self._conflicted_files)})"
+        )
+        self.conflicts_group.setVisible(bool(self._conflicted_files))
+
+    def _show_conflicts_menu(self, position) -> None:
+        """Контекстное меню конфликтующего файла: «Отметить разрешённым»."""
+        state = self._operation_state
+        if self._busy or state is None or not state.is_supported:
+            return
+        item = self.conflicts_tree.itemAt(position)
+        if item is None:
+            return
+        path = item.data(0, Qt.ItemDataRole.UserRole)
+        if not isinstance(path, str) or not path:
+            return
+        menu = QMenu(self)
+        mark_action = menu.addAction(_MARK_RESOLVED_TEXT)
+        chosen = menu.exec(
+            self.conflicts_tree.viewport().mapToGlobal(position)
+        )
+        if chosen is mark_action:
+            self.mark_resolved_requested.emit(path)
+
+    def _request_operation_continue(self) -> None:
+        if self._busy or not self.continue_operation_button.isEnabled():
+            return
+        self.operation_continue_requested.emit()
+
+    def _request_operation_skip(self) -> None:
+        if self._busy or not self.skip_operation_button.isEnabled():
+            return
+        self.operation_skip_requested.emit()
+
+    def _request_operation_abort(self) -> None:
+        if self._busy or not self.abort_operation_button.isEnabled():
+            return
+        self.operation_abort_requested.emit()
 
     def _on_unstaged_selection_changed(self) -> None:
         self._sync_selection(

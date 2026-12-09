@@ -13,11 +13,16 @@ from git_visualizer.domain.models import (
     Commit,
     Diff,
     FileChange,
+    GitOperationState,
     GraphEdge,
     GraphLayout,
     GraphNode,
     Remote,
     Repository,
+)
+from git_visualizer.domain.models.operation import (
+    REASON_UNMERGED_CONFLICTS,
+    GitOperationKind,
 )
 
 H1 = "1" * 40
@@ -446,6 +451,7 @@ SAMPLES = [
     GraphEdge(child_hash=H1, parent_hash=H2, points=()),
     GraphLayout(),
     Remote(name="origin"),
+    GitOperationState(kind=GitOperationKind.MERGE),
 ]
 
 
@@ -469,3 +475,32 @@ def test_models_require_keyword_arguments(model) -> None:
 
     with pytest.raises(TypeError):
         model_class(*[None] * len(dataclasses.fields(model_class)))
+
+
+def test_operation_state_defaults_are_safe_and_immutable() -> None:
+    state = GitOperationState(kind=GitOperationKind.CHERRY_PICK)
+
+    assert state.conflicted_paths == ()
+    assert state.can_continue is False
+    assert state.can_abort is False
+    assert state.can_skip is False
+    assert state.reason is None
+    assert state.is_supported is True
+
+    conflict = GitOperationState(
+        kind=GitOperationKind.MERGE,
+        conflicted_paths=("a.txt",),
+        can_abort=True,
+        reason=REASON_UNMERGED_CONFLICTS,
+    )
+    assert conflict.is_supported
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        conflict.can_abort = False
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [GitOperationKind.UNSUPPORTED, GitOperationKind.UNKNOWN],
+)
+def test_unsupported_and_unknown_are_not_supported(kind: GitOperationKind) -> None:
+    assert GitOperationState(kind=kind).is_supported is False

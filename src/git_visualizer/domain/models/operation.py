@@ -1,0 +1,71 @@
+"""Модель незавершённой Git-операции (FR-GITOPS-01, решение 79).
+
+Модель лежит в Domain: её возвращает инфраструктурный порт, а Application
+проверяет переходы состояния. Qt и subprocess здесь не используются.
+``GitOperationState`` описывает только обнаруженное состояние; отсутствие
+операции представляется значением ``None``, а не отдельным видом, чтобы не
+расширять подтверждённый перечень ``GitOperationKind``.
+"""
+
+from dataclasses import dataclass
+from enum import Enum
+
+
+class GitOperationKind(Enum):
+    """Тип обнаруженной незавершённой операции.
+
+    ``UNSUPPORTED`` — операция, которой приложение не управляет (Rebase,
+    Bisect, внешняя последовательность ``sequencer``); ``UNKNOWN`` — маркеры
+    противоречат друг другу или состояние нельзя определить однозначно.
+    Оба вида блокируют действия записи и не предлагают Continue/Skip/Abort.
+    """
+
+    MERGE = "merge"
+    REVERT = "revert"
+    CHERRY_PICK = "cherry-pick"
+    UNSUPPORTED = "unsupported"
+    UNKNOWN = "unknown"
+
+
+# Безопасные машинные причины недоступности действия или неподдерживаемого
+# состояния. Пользовательский русский текст строит Presentation
+# (``presentation.operation_texts``), поэтому Domain не содержит UI-строк.
+REASON_UNMERGED_CONFLICTS = "unmerged-conflicts"
+REASON_NO_STAGED_CHANGES = "no-staged-changes"
+REASON_SEQUENCER = "sequencer-in-progress"
+REASON_REBASE = "rebase-in-progress"
+REASON_BISECT = "bisect-in-progress"
+REASON_AMBIGUOUS_MARKERS = "ambiguous-markers"
+REASON_NOT_ACTIVE = "no-supported-operation"
+REASON_NOT_ALLOWED = "action-not-allowed"
+
+
+@dataclass(frozen=True, kw_only=True)
+class GitOperationState:
+    """Текущее состояние незавершённой Git-операции.
+
+    * ``kind`` — обнаруженный тип операции;
+    * ``conflicted_paths`` — пути текущих unmerged-записей (порядок Git);
+    * ``can_continue``/``can_abort``/``can_skip`` — фактические возможности,
+      рассчитанные Application по свежему status и типу операции;
+    * ``reason`` — безопасная машинная причина, если действие недоступно или
+      состояние неподдерживаемое (см. ``REASON_*``).
+
+    Модель неизменяема: обновление состояния всегда создаёт новый экземпляр.
+    """
+
+    kind: GitOperationKind
+    conflicted_paths: tuple[str, ...] = ()
+    can_continue: bool = False
+    can_abort: bool = False
+    can_skip: bool = False
+    reason: str | None = None
+
+    @property
+    def is_supported(self) -> bool:
+        """``True`` для операций, которыми управляет приложение."""
+        return self.kind in (
+            GitOperationKind.MERGE,
+            GitOperationKind.REVERT,
+            GitOperationKind.CHERRY_PICK,
+        )

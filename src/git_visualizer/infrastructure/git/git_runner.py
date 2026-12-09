@@ -32,11 +32,15 @@ from git_visualizer.infrastructure.git.git_logging import log_git_call, log_git_
 
 DEFAULT_TIMEOUT_SECONDS = 30.0
 
-# Переменные окружения, добавляемые каждому процессу Git (ТЗ 9.5):
+# Переменные окружения, добавляемые каждому процессу Git (ТЗ 9.5, решение 79):
 # - LC_ALL=C: сообщения Git на английском независимо от языка системы;
-# - GIT_TERMINAL_PROMPT=0: Git не ждёт ввода пароля в консоли, которой у GUI нет.
+# - GIT_TERMINAL_PROMPT=0: Git не ждёт ввода пароля в консоли, которой у GUI нет;
+# - GIT_EDITOR=true: GIT_EDITOR имеет приоритет над core.editor, поэтому
+#   унаследованное значение могло бы запустить системный редактор при
+#   ``<operation> --continue``. Приложение никогда не показывает интерактивный
+#   редактор; ``true`` — штатная команда-заглушка.
 GIT_ENV_OVERRIDES: Mapping[str, str] = MappingProxyType(
-    {"LC_ALL": "C", "GIT_TERMINAL_PROMPT": "0"}
+    {"LC_ALL": "C", "GIT_TERMINAL_PROMPT": "0", "GIT_EDITOR": "true"}
 )
 
 # Значение флага Windows CREATE_NO_WINDOW; нужен, чтобы при запуске из оконного

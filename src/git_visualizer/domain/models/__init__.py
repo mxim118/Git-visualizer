@@ -18,6 +18,7 @@ from git_visualizer.domain.models.diff import (
 from git_visualizer.domain.models.file_history import FileHistoryEntry
 from git_visualizer.domain.models.graph import GraphEdge, GraphLayout, GraphNode, Point
 from git_visualizer.domain.models.identity import GitIdentity, GitIdentityValue
+from git_visualizer.domain.models.operation import GitOperationKind, GitOperationState
 from git_visualizer.domain.models.ref_label import RefLabel
 from git_visualizer.domain.models.remote import Remote
 from git_visualizer.domain.models.repository import Repository
@@ -45,6 +46,8 @@ __all__ = [
     "GraphNode",
     "GitIdentity",
     "GitIdentityValue",
+    "GitOperationKind",
+    "GitOperationState",
     "PartialPatch",
     "Point",
     "RefLabel",

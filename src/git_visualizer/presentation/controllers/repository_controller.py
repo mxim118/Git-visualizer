@@ -37,6 +37,11 @@ from git_visualizer.application.services.identity_service import (
     IdentityService,
     IdentityUpdateResult,
 )
+from git_visualizer.application.services.operation_service import (
+    ConflictResolutionResult,
+    GitOperationService,
+    GitOperationSnapshot,
+)
 from git_visualizer.application.services.repository_service import RepositoryService
 from git_visualizer.application.services.remote_service import (
     RemoteConfigurationContext,
@@ -56,6 +61,8 @@ from git_visualizer.domain.models import (
     Diff,
     FileChange,
     GitIdentity,
+    GitOperationKind,
+    GitOperationState,
     GraphLayout,
     RefLabel,
     Remote,
@@ -182,6 +189,16 @@ class RepositoryController(QObject):
     changes_loaded = Signal(object)  # tuple[ChangedFile, ...]
     changes_failed = Signal(object)  # TaskFailure
 
+    # Состояние незавершённой Git-операции (FR-GITOPS-01): объект
+    # GitOperationState или None. Публикуется вместе с changes, но отдельным
+    # сигналом: Presentation не вычисляет состояние самостоятельно.
+    operation_state_changed = Signal(object)
+    operation_action_started = Signal(str)  # "continue"/"skip"/"abort"
+    operation_action_succeeded = Signal(str)
+    operation_action_failed = Signal(str, object)  # действие, TaskFailure
+    conflict_mark_started = Signal(str)  # путь
+    conflict_resolution_finished = Signal(str, bool)  # путь, снят ли конфликт
+
     changes_operation_started = Signal()
     changes_operation_succeeded = Signal()
     changes_operation_failed = Signal(object)  # TaskFailure
@@ -244,6 +261,7 @@ class RepositoryController(QObject):
         diff_service: DiffService,
         changes_service: ChangesService,
         commit_service: CommitService,
+        operation_service: GitOperationService,
         remote_service: RemoteService,
         identity_service: IdentityService,
         git_environment_service: GitEnvironmentService,
@@ -262,6 +280,7 @@ class RepositoryController(QObject):
         self._diff_service = diff_service
         self._changes_service = changes_service
         self._commit_service = commit_service
+        self._operation_service = operation_service
         self._remote_service = remote_service
         self._identity_service = identity_service
         self._git_environment_service = git_environment_service
@@ -281,6 +300,11 @@ class RepositoryController(QObject):
         self._repository: Repository | None = None
         self._workspace: WorkspaceData | None = None
         self._changes: tuple[ChangedFile, ...] = ()
+        # Последнее опубликованное состояние операции и её поколение. Результаты
+        # задач, запущенных для прежнего состояния/сессии, не применяются.
+        self._operation_state: GitOperationState | None = None
+        self._operation_id = 0
+        self._operation_kind: GitOperationKind | None = None
 
     @property
     def repository(self) -> Repository | None:
@@ -294,6 +318,11 @@ class RepositoryController(QObject):
     def changes(self) -> tuple[ChangedFile, ...]:
         """Последний загруженный статус рабочей директории."""
         return self._changes
+
+    @property
+    def operation_state(self) -> GitOperationState | None:
+        """Последнее обнаруженное состояние незавершённой операции."""
+        return self._operation_state
 
     @property
     def is_loading(self) -> bool:
@@ -336,6 +365,9 @@ class RepositoryController(QObject):
         self._repository = None
         self._workspace = None
         self._changes = ()
+        self._operation_state = None
+        self._operation_id += 1
+        self._operation_kind = None
         self.repository_opening.emit(path)
 
         task = self._runner.submit(
@@ -363,6 +395,9 @@ class RepositoryController(QObject):
         self._repository = None
         self._workspace = None
         self._changes = ()
+        self._operation_state = None
+        self._operation_id += 1
+        self._operation_kind = None
         self.repository_init_started.emit(path)
 
         task = self._runner.submit(
@@ -478,6 +513,9 @@ class RepositoryController(QObject):
         self._repository = None
         self._workspace = None
         self._changes = ()
+        self._operation_state = None
+        self._operation_id += 1
+        self._operation_kind = None
         self.repository_closed.emit()
 
     def load_commit_files(self, commit_hash: str) -> bool:
@@ -771,7 +809,13 @@ class RepositoryController(QObject):
         return tuple(names)
 
     def load_changes(self) -> bool:
-        """Запускает фоновое обновление состояния рабочей директории.
+        """Запускает фоновое обновление изменений и состояния операции.
+
+        Один worker читает status и markers и публикует согласованный снимок:
+        ``changes_loaded`` и ``operation_state_changed``. Поэтому состояние
+        операции обновляется при открытии репозитория, ручном Refresh Changes,
+        после успеха/ошибки/таймаута любой операции записи и после перезагрузки
+        репозитория — отдельного механизма/второго parser-а нет.
 
         :return: ``True``, если задача поставлена; ``False`` — репозиторий не
             открыт или статус уже загружается.
@@ -782,15 +826,107 @@ class RepositoryController(QObject):
 
         session = self._session
         task = self._runner.submit(
-            partial(self._changes_service.get_status, repository),
+            partial(self._operation_service.get_snapshot, repository),
             name="changes",
             key=f"changes:{session}",
         )
         if task is None:
             return False
         self.changes_loading.emit()
-        task.succeeded.connect(partial(self._handle_changes_loaded, session))
+        task.succeeded.connect(
+            partial(self._handle_changes_snapshot_loaded, session)
+        )
         task.failed.connect(partial(self._handle_changes_failed, session))
+        return True
+
+    def mark_conflict_resolved(self, path: str) -> bool:
+        """Отмечает разрешённым конфликтный путь в фоновой задаче.
+
+        Application заново проверяет, что путь входит в актуальный список
+        unmerged-записей, и передаёт Git ровно этот путь (или пару старый/новый
+        для rename/delete). После команды status и operation state
+        перечитываются; результат публикуется только для той же сессии и
+        поколения операции.
+
+        :return: ``True``, если задача поставлена; ``False`` — репозиторий не
+            открыт или другая операция уже выполняется.
+        """
+        repository = self._repository
+        if repository is None:
+            return False
+        session = self._session
+        operation_id = self._operation_id
+        task = self._runner.submit(
+            partial(self._operation_service.mark_resolved, repository, path),
+            name="mark-conflict-resolved",
+            key=f"changes-operation:{session}",
+        )
+        if task is None:
+            return False
+        self.conflict_mark_started.emit(path)
+        task.succeeded.connect(
+            partial(
+                self._handle_conflict_resolved,
+                session,
+                operation_id,
+                path,
+            )
+        )
+        task.failed.connect(
+            partial(self._handle_conflict_resolution_failed, session, path)
+        )
+        return True
+
+    def continue_operation(self) -> bool:
+        """Продолжает обнаруженную Merge/Revert/Cherry-pick операцию."""
+        return self._submit_operation_action(
+            "continue", self._operation_service.continue_operation
+        )
+
+    def skip_operation(self) -> bool:
+        """Пропускает текущий шаг Cherry-pick/Revert."""
+        return self._submit_operation_action(
+            "skip", self._operation_service.skip_operation
+        )
+
+    def abort_operation(self) -> bool:
+        """Отменяет текущую Merge/Revert/Cherry-pick операцию."""
+        return self._submit_operation_action(
+            "abort", self._operation_service.abort_operation
+        )
+
+    def _submit_operation_action(
+        self, action: str, operation: Callable[..., object]
+    ) -> bool:
+        repository = self._repository
+        if repository is None:
+            return False
+        session = self._session
+        operation_id = self._operation_id
+        task = self._runner.submit(
+            partial(operation, repository),
+            name=f"operation-{action}",
+            key=f"changes-operation:{session}",
+        )
+        if task is None:
+            return False
+        self.operation_action_started.emit(action)
+        task.succeeded.connect(
+            partial(
+                self._handle_operation_action_succeeded,
+                session,
+                operation_id,
+                action,
+            )
+        )
+        task.failed.connect(
+            partial(
+                self._handle_operation_action_failed,
+                session,
+                operation_id,
+                action,
+            )
+        )
         return True
 
     def load_stashes(self) -> bool:
@@ -1040,7 +1176,11 @@ class RepositoryController(QObject):
 
         session = self._session
         task = self._runner.submit(
-            partial(self._commit_service.commit, repository, message),
+            partial(
+                self._guard_write,
+                repository,
+                partial(self._commit_service.commit, repository, message),
+            ),
             name="commit",
             key=f"changes-operation:{session}",
         )
@@ -1572,11 +1712,14 @@ class RepositoryController(QObject):
         Запись меняет конфигурацию репозитория (Local) или пользователя (Global),
         поэтому используется общий ключ с операциями с индексом, коммитом,
         ветками и remote: параллельный Git не должен видеть промежуточное
-        состояние конфигурации.
+        состояние конфигурации. При активной Git-операции запись блокируется.
         """
+        repository = self._repository
+        if repository is None:
+            return False
         session = self._session
         task = self._runner.submit(
-            work,
+            partial(self._guard_write, repository, work),
             name=f"identity-update-{scope.value}",
             key=f"changes-operation:{session}",
         )
@@ -1631,11 +1774,15 @@ class RepositoryController(QObject):
 
         Ключ общий с индексом, коммитом, ветками и сетью: переименование remote
         меняет настройки веток и remote-tracking refs, поэтому параллельный Git
-        не должен видеть промежуточное состояние конфигурации.
+        не должен видеть промежуточное состояние конфигурации. При активной
+        Git-операции запись блокируется.
         """
+        repository = self._repository
+        if repository is None:
+            return False
         session = self._session
         task = self._runner.submit(
-            work,
+            partial(self._guard_write, repository, work),
             name=f"remote-config-{context.operation}",
             key=f"changes-operation:{session}",
         )
@@ -1662,10 +1809,14 @@ class RepositoryController(QObject):
         Ключ общий с операциями с индексом, коммитом и ветками: Fetch мог бы
         обновить refs, а Pull — HEAD и рабочую директорию параллельно с ними.
         Пока сетевая операция выполняется, конфликтующие действия не запускаются.
+        При активной Git-операции запись блокируется.
         """
+        repository = self._repository
+        if repository is None:
+            return False
         session = self._session
         task = self._runner.submit(
-            work,
+            partial(self._guard_write, repository, work),
             name=f"remote-{context.operation}",
             key=f"changes-operation:{session}",
         )
@@ -1687,9 +1838,12 @@ class RepositoryController(QObject):
         work: Callable[[], object],
     ) -> bool:
         """Запускает локальную операцию с тегом, не параллеля её с другими."""
+        repository = self._repository
+        if repository is None:
+            return False
         session = self._session
         task = self._runner.submit(
-            work,
+            partial(self._guard_write, repository, work),
             name=f"tag-{operation}",
             key=f"changes-operation:{session}",
         )
@@ -1721,9 +1875,12 @@ class RepositoryController(QObject):
         work: Callable[[], object],
     ) -> bool:
         """Запускает операцию с ветками; не параллелит её с индексом и коммитом."""
+        repository = self._repository
+        if repository is None:
+            return False
         session = self._session
         task = self._runner.submit(
-            work,
+            partial(self._guard_write, repository, work),
             name=f"branch-{operation}",
             key=f"changes-operation:{session}",
         )
@@ -1757,11 +1914,15 @@ class RepositoryController(QObject):
 
         Используется общий ключ ``changes-operation:<session>``: Stash меняет
         рабочую директорию, индекс или ``refs/stash`` и не должен конкурировать с
-        stage/unstage, коммитом, ветками и тегами.
+        stage/unstage, коммитом, ветками и тегами. При активной Git-операции
+        запись блокируется.
         """
+        repository = self._repository
+        if repository is None:
+            return False
         session = self._session
         task = self._runner.submit(
-            work,
+            partial(self._guard_write, repository, work),
             name=f"stash-{context.operation}",
             key=f"changes-operation:{session}",
         )
@@ -1784,6 +1945,19 @@ class RepositoryController(QObject):
         )
         return True
 
+    def _guard_write(
+        self, repository: Repository, work: Callable[[], object]
+    ) -> object:
+        """Повторно проверяет отсутствие операции перед записью в worker-е.
+
+        UI-состояние — дополнительная защита: непосредственно перед Git markers
+        перечитываются, и любая незавершённая операция (включая внешнюю
+        Rebase/Bisect/``sequencer``) отклоняет действие
+        ``OperationWriteBlockedError``.
+        """
+        self._operation_service.ensure_writes_allowed(repository)
+        return work()
+
     def _submit_changes_operation(
         self, name: str, operation: Callable[..., object], *args
     ) -> bool:
@@ -1800,7 +1974,7 @@ class RepositoryController(QObject):
         session = self._session
         key = f"changes-operation:{session}"
         task = self._runner.submit(
-            partial(operation, repository, *args),
+            partial(self._guard_write, repository, partial(operation, repository, *args)),
             name=name,
             key=key,
         )
@@ -1838,11 +2012,15 @@ class RepositoryController(QObject):
         session = self._session
         task = self._runner.submit(
             partial(
-                operation,
+                self._guard_write,
                 repository,
-                changed_file,
-                hunk_index=hunk_index,
-                source_fingerprint=source_fingerprint,
+                partial(
+                    operation,
+                    repository,
+                    changed_file,
+                    hunk_index=hunk_index,
+                    source_fingerprint=source_fingerprint,
+                ),
             ),
             name=name,
             key=f"changes-operation:{session}",
@@ -2267,13 +2445,85 @@ class RepositoryController(QObject):
             base_hash, target_hash, path, failure
         )
 
-    def _handle_changes_loaded(
-        self, session: int, changes: tuple[ChangedFile, ...]
+    def _handle_changes_snapshot_loaded(
+        self, session: int, snapshot: GitOperationSnapshot
     ) -> None:
         if session != self._session:
             return
-        self._changes = changes
-        self.changes_loaded.emit(changes)
+        if not isinstance(snapshot, GitOperationSnapshot):
+            return
+        self._apply_snapshot(snapshot)
+
+    def _apply_snapshot(self, snapshot: GitOperationSnapshot) -> None:
+        """Публикует status и состояние операции одной согласованной парой."""
+        kind = snapshot.state.kind if snapshot.state is not None else None
+        if kind is not self._operation_kind:
+            # Новое поколение операции: результаты задач прежнего состояния
+            # (например, поздний mark-resolved) не должны применяться.
+            self._operation_id += 1
+            self._operation_kind = kind
+        self._changes = snapshot.changes
+        self._operation_state = snapshot.state
+        self.changes_loaded.emit(snapshot.changes)
+        self.operation_state_changed.emit(snapshot.state)
+
+    def _handle_conflict_resolved(
+        self,
+        session: int,
+        operation_id: int,
+        path: str,
+        result: ConflictResolutionResult,
+    ) -> None:
+        if session != self._session or operation_id != self._operation_id:
+            return
+        if not isinstance(result, ConflictResolutionResult):
+            return
+        self._apply_snapshot(result.snapshot)
+        self.conflict_resolution_finished.emit(path, result.resolved)
+
+    def _handle_conflict_resolution_failed(
+        self, session: int, path: str, failure: TaskFailure
+    ) -> None:
+        if session != self._session:
+            return
+        self.conflict_resolution_finished.emit(path, False)
+        self.changes_operation_failed.emit(failure)
+        # Отказ мог оставить index изменённым: показываем фактическое состояние
+        # и заново читаем markers.
+        self.load_changes()
+
+    def _handle_operation_action_succeeded(
+        self,
+        session: int,
+        operation_id: int,
+        action: str,
+        result: object = None,
+    ) -> None:
+        if session != self._session or operation_id != self._operation_id:
+            return
+        if isinstance(result, GitOperationSnapshot):
+            self._apply_snapshot(result)
+        self.operation_action_succeeded.emit(action)
+        # Continue/Abort/Skip могут менять HEAD и рабочую директорию: снимок
+        # Repository устарел. Перезагрузка идёт существующим механизмом, а
+        # состояние операции и Changes обновятся после неё.
+        self._reload_after_head_change(f"reload-after-operation-{action}")
+
+    def _handle_operation_action_failed(
+        self,
+        session: int,
+        operation_id: int,
+        action: str,
+        failure: TaskFailure,
+    ) -> None:
+        if session != self._session or operation_id != self._operation_id:
+            return
+        self.operation_action_failed.emit(action, failure)
+        # После ошибки/timeout нельзя судить о состоянии по коду возврата:
+        # markers и status перечитываются, история/refs — через перезагрузку.
+        self._reload_after_head_change(
+            f"reload-after-operation-{action}-failure"
+        )
 
     def _handle_changes_failed(self, session: int, failure: TaskFailure) -> None:
         if session != self._session:

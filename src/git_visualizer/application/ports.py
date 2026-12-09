@@ -18,6 +18,8 @@ from git_visualizer.domain.models import (
     FileChange,
     FileHistoryEntry,
     GitIdentity,
+    GitOperationKind,
+    GitOperationState,
     Remote,
     SearchQuery,
     StashEntry,
@@ -41,6 +43,49 @@ class GitRepositoryPort(Protocol):
     def get_head_commit(self) -> str | None: ...
 
     def get_status(self) -> tuple[ChangedFile, ...]: ...
+
+    def get_operation_state(
+        self, *, timeout: float
+    ) -> GitOperationState | None:
+        """Обнаруживает незавершённую Merge/Revert/Cherry-pick операцию.
+
+        Маркеры читаются только через ``git rev-parse --git-path``; Rebase,
+        Bisect и любое ``sequencer`` дают ``UNSUPPORTED``, противоречивые
+        маркеры — ``UNKNOWN``. ``None`` — операции нет. ``conflicted_paths``
+        заполняются текущими unmerged-записями; для rename/delete старый путь
+        восстанавливается read-only запросом к Git. Возможности
+        Continue/Skip/Abort рассчитывает Application по свежему status.
+        """
+        ...
+
+    def stage_conflict_paths(
+        self, *, paths: Sequence[str], timeout: float
+    ) -> None:
+        """Отмечает разрешёнными ровно переданные конфликтные пути.
+
+        Команда не выполняет Stage All и не затрагивает посторонние изменения.
+        Для rename/delete передаются оба пути; для rename/rename каждый путь
+        отмечается отдельно.
+        """
+        ...
+
+    def continue_operation(
+        self, *, kind: GitOperationKind, timeout: float
+    ) -> None:
+        """Продолжает операцию без интерактивного редактора."""
+        ...
+
+    def abort_operation(
+        self, *, kind: GitOperationKind, timeout: float
+    ) -> None:
+        """Отменяет операцию соответствующей штатной командой Git."""
+        ...
+
+    def skip_operation(
+        self, *, kind: GitOperationKind, timeout: float
+    ) -> None:
+        """Пропускает текущий шаг Cherry-pick/Revert."""
+        ...
 
     def stage_files(self, paths: Sequence[str]) -> None: ...
 

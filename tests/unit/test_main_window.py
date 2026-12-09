@@ -600,6 +600,93 @@ class FakeChangesService:
             self.changes = self.after_discard
 
 
+class FakeGitOperationService:
+    """Состояние операции и snapshot для unit-тестов контроллера.
+
+    ``changes`` читаются из того же ``FakeChangesService``, поэтому существующие
+    проверки фоновых обновлений status продолжают работать.
+    """
+
+    def __init__(
+        self,
+        changes_service,
+        *,
+        state=None,
+        snapshot_error: BaseException | None = None,
+        operation_error: BaseException | None = None,
+        resolved: bool = True,
+    ) -> None:
+        self.changes_service = changes_service
+        self.state = state
+        self.snapshot_error = snapshot_error
+        self.operation_error = operation_error
+        self.resolved = resolved
+        self.continue_requests = 0
+        self.skip_requests = 0
+        self.abort_requests = 0
+        self.mark_requests: list[str] = []
+
+    def get_snapshot(self, repository: Repository):
+        from git_visualizer.application.services.operation_service import (
+            GitOperationSnapshot,
+        )
+
+        if self.snapshot_error is not None:
+            raise self.snapshot_error
+        return GitOperationSnapshot(
+            changes=self.changes_service.get_status(repository),
+            state=self.state,
+        )
+
+    def ensure_writes_allowed(self, repository: Repository) -> None:
+        from git_visualizer.application.errors import OperationWriteBlockedError
+
+        if self.state is not None:
+            raise OperationWriteBlockedError(self.state)
+
+    def mark_resolved(self, repository: Repository, path: str):
+        from git_visualizer.application.services.operation_service import (
+            ConflictResolutionResult,
+        )
+
+        self.mark_requests.append(path)
+        if self.operation_error is not None:
+            raise self.operation_error
+        snapshot = self.get_snapshot(repository)
+        return ConflictResolutionResult(
+            path=path, resolved=self.resolved, snapshot=snapshot
+        )
+
+    def continue_operation(self, repository: Repository):
+        self.continue_requests += 1
+        if self.operation_error is not None:
+            raise self.operation_error
+        return self._completed_snapshot(repository)
+
+    def skip_operation(self, repository: Repository):
+        self.skip_requests += 1
+        if self.operation_error is not None:
+            raise self.operation_error
+        return self._completed_snapshot(repository)
+
+    def abort_operation(self, repository: Repository):
+        self.abort_requests += 1
+        if self.operation_error is not None:
+            raise self.operation_error
+        return self._completed_snapshot(repository)
+
+    def _completed_snapshot(self, repository: Repository):
+        from git_visualizer.application.services.operation_service import (
+            GitOperationSnapshot,
+        )
+
+        self.state = None
+        return GitOperationSnapshot(
+            changes=self.changes_service.get_status(repository),
+            state=None,
+        )
+
+
 class FakeCommitService:
     def __init__(self, *, error: BaseException | None = None) -> None:
         self.error = error
@@ -832,6 +919,7 @@ def build_controller(
     history: FakeHistoryService | None = None,
 ) -> tuple[RepositoryController, FakeHistoryService]:
     history = history or FakeHistoryService(commits, error=history_error)
+    fake_changes = changes_service or FakeChangesService()
     controller = RepositoryController(
         repository_service=FakeRepositoryService(
             repository,
@@ -857,8 +945,9 @@ def build_controller(
             comparison_diff_gate=comparison_diff_gate,
             comparison_diff_started=comparison_diff_started,
         ),
-        changes_service=changes_service or FakeChangesService(),
+        changes_service=fake_changes,
         commit_service=commit_service or FakeCommitService(),
+        operation_service=FakeGitOperationService(fake_changes),
         remote_service=remote_service or FakeRemoteService(),
         identity_service=identity_service or FakeIdentityService(),
         git_environment_service=(
