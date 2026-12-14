@@ -7,7 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from PySide6.QtWidgets import QFileDialog
+from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from git_visualizer.application.errors import NotAGitRepositoryError
 from git_visualizer.application.services.branch_service import BranchService
@@ -678,7 +678,7 @@ def test_gui_conflicted_file_flow(
     monkeypatch,
     app_settings,
 ) -> None:
-    """Конфликт (unmerged): отображение, безопасные массовые операции, отказ коммита."""
+    """Показывает конфликт в списке и отклоняет записи через всплывающее окно."""
     path = make_repo("gui-conflict", commits=1)
     author = (
         "-c", "user.name=Test",
@@ -694,8 +694,8 @@ def test_gui_conflicted_file_flow(
     git(path, *author, "commit", "-q", "-am", "main work")
     with pytest.raises(GitCommandError):
         git(path, *author, "merge", "feature")
-    # Staged-файл нужен, чтобы Commit добрался до Git и получил его отказ;
-    # untracked-файл — чтобы Stage All было что делать кроме конфликта.
+    # Оба действия могли бы изменить репозиторий без блокировки по операции:
+    # есть staged-файл для Commit и untracked-файл для Stage All.
     (path / "staged.txt").write_text("staged\n", encoding="utf-8")
     git(path, "add", "--", "staged.txt")
     (path / "notes.txt").write_text("notes\n", encoding="utf-8")
@@ -727,25 +727,28 @@ def test_gui_conflicted_file_flow(
         assert "Вне индекса: 2" in panel.status_label.text()
         assert "В индексе: 1" in panel.status_label.text()
 
-        # Конфликт помечен в списке и не даёт Stage/Discard.
         conflict_row = panel.unstaged_tree.topLevelItem(0)
         assert conflict_row is not None
         assert conflict_row.text(0) == "file0.txt"
         assert conflict_row.text(1) == "конфликт"
         panel.unstaged_tree.setCurrentItem(conflict_row)
-        assert not panel.stage_button.isEnabled()
-        assert not panel.discard_button.isEnabled()
+        assert panel.diff_button.isEnabled()
 
-        # Активная Git-операция блокирует все действия записи: Stage All,
-        # Commit и обычный Stage недоступны, конфликтующие маркеры не меняются.
         wait_until(qt_app, lambda: panel.operation_state is not None)
-        assert not panel.operation_group.isHidden()
-        assert not panel.stage_all_button.isEnabled()
-        assert not panel.stage_button.isEnabled()
-        assert not panel.discard_button.isEnabled()
-        assert not panel.commit_button.isEnabled()
+        assert not panel.operation_button.isHidden()
+        assert not window.operation_dialog.isVisible()
+        shown: list[str] = []
+
+        def capture_error(box: QMessageBox) -> int:
+            shown.append(box.windowTitle())
+            return QMessageBox.StandardButton.Ok
+
+        monkeypatch.setattr(QMessageBox, "exec", capture_error)
+        panel.stage_button.click()
+        panel.discard_button.click()
         panel.stage_all_button.click()
         panel.commit_button.click()
+        assert shown == ["Действие заблокировано"] * 4
         qt_app.processEvents()
         assert {change.path for change in panel.staged_files} == {"staged.txt"}
         assert window.commit_overlay.isHidden()

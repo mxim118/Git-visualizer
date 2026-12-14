@@ -67,11 +67,6 @@ _REASON_TEXTS: dict[str, str] = {
     REASON_NOT_ALLOWED: "Действие недоступно для текущего состояния операции.",
 }
 
-_WRITE_BLOCKED_TEXT = (
-    "Действия записи заблокированы, пока Git-операция не завершена. "
-    "Разрешены только обновление состояния, Diff и действия с конфликтами."
-)
-
 _ACTION_PROGRESS_TEXTS: dict[str, str] = {
     "continue": "Продолжение Git-операции…",
     "skip": "Пропуск текущего шага Git-операции…",
@@ -105,7 +100,7 @@ def reason_text(reason: str | None) -> str:
 
 
 def operation_title_text(state: GitOperationState) -> str:
-    """Заголовок компактного блока операции."""
+    """Подпись текущей операции в окне."""
     return f"Операция Git: {operation_kind_text(state.kind)}"
 
 
@@ -143,8 +138,13 @@ def operation_status_text(state: GitOperationState) -> str:
 
 def operation_write_blocked_text(state: GitOperationState) -> str:
     """Пояснение отказа действия записи при активной операции."""
+    if not state.is_supported:
+        return f"{operation_title_text(state)}. {operation_details_text(state)}"
+    button = "Конфликты" if state.conflicted_paths else "Операция Git"
     return (
-        f"{operation_title_text(state)}. {_WRITE_BLOCKED_TEXT}"
+        f"{operation_title_text(state)}. Действия записи заблокированы, пока "
+        f"операция не завершена. Откройте «{button}» на панели «Изменения», "
+        "чтобы посмотреть состояние операции и доступные действия."
     )
 
 

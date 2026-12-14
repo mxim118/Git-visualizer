@@ -75,6 +75,7 @@ class StashPanel(QWidget):
     pop_requested = Signal(object)  # StashEntry
     drop_requested = Signal(object)  # StashEntry
     selection_changed = Signal()
+    operation_write_blocked = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -104,7 +105,7 @@ class StashPanel(QWidget):
         self.create_button = QPushButton("Сохранить в Stash", self)
         self.create_button.setObjectName("stash_create_button")
         self.create_button.setToolTip(_CREATE_TOOLTIP)
-        self.create_button.clicked.connect(self._request_create)
+        self.create_button.clicked.connect(self._write_request(self._request_create))
 
         self.refresh_button = QPushButton("Обновить", self)
         self.refresh_button.setObjectName("stash_refresh_button")
@@ -145,17 +146,17 @@ class StashPanel(QWidget):
         self.apply_button = QPushButton("Apply", self)
         self.apply_button.setObjectName("stash_apply_button")
         self.apply_button.setToolTip(_APPLY_TOOLTIP)
-        self.apply_button.clicked.connect(self._request_apply)
+        self.apply_button.clicked.connect(self._write_request(self._request_apply))
 
         self.pop_button = QPushButton("Pop", self)
         self.pop_button.setObjectName("stash_pop_button")
         self.pop_button.setToolTip(_POP_TOOLTIP)
-        self.pop_button.clicked.connect(self._request_pop)
+        self.pop_button.clicked.connect(self._write_request(self._request_pop))
 
         self.drop_button = QPushButton("Drop", self)
         self.drop_button.setObjectName("stash_drop_button")
         self.drop_button.setToolTip(_DROP_TOOLTIP)
-        self.drop_button.clicked.connect(self._request_drop)
+        self.drop_button.clicked.connect(self._write_request(self._request_drop))
 
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 0, 0, 0)
@@ -358,11 +359,8 @@ class StashPanel(QWidget):
         self.selection_changed.emit()
 
     def _update_actions(self) -> None:
-        idle = (
-            not self._busy
-            and not self._loading
-            and not self._operation_blocked
-        )
+        idle = not self._busy and not self._loading
+        blocked = idle and self._operation_blocked
         selected = self._selected
 
         self.message_edit.setEnabled(not self._busy and not self._operation_blocked)
@@ -375,7 +373,7 @@ class StashPanel(QWidget):
             create_reason = _OPERATION_BLOCKED_HINT
         if not create_reason and not self.message_edit.text().strip():
             create_reason = "Введите сообщение Stash (одна строка)."
-        self.create_button.setEnabled(idle and not create_reason)
+        self.create_button.setEnabled(blocked or (idle and not create_reason))
         self.create_button.setToolTip(create_reason or _CREATE_TOOLTIP)
 
         show_reason = "" if selected is not None else _SHOW_UNAVAILABLE
@@ -393,17 +391,26 @@ class StashPanel(QWidget):
         if self._operation_blocked:
             restore_reason = _OPERATION_BLOCKED_HINT
         can_restore = idle and selected is not None and not restore_reason
-        self.apply_button.setEnabled(can_restore)
-        self.pop_button.setEnabled(can_restore)
+        self.apply_button.setEnabled(blocked or can_restore)
+        self.pop_button.setEnabled(blocked or can_restore)
         self.apply_button.setToolTip(restore_reason or _APPLY_TOOLTIP)
         self.pop_button.setToolTip(restore_reason or _POP_TOOLTIP)
 
-        self.drop_button.setEnabled(idle and selected is not None)
+        self.drop_button.setEnabled(blocked or (idle and selected is not None))
         self.drop_button.setToolTip(
             (_OPERATION_BLOCKED_HINT if self._operation_blocked else None)
             or (_DROP_TOOLTIP if selected is not None else _SHOW_UNAVAILABLE)
         )
         self.refresh_button.setEnabled(not self._busy and not self._loading)
+
+    def _write_request(self, request):
+        def guarded():
+            if self._operation_blocked:
+                self.operation_write_blocked.emit()
+                return
+            request()
+
+        return guarded
 
     def _request_create(self) -> None:
         message = self.message_edit.text().strip()

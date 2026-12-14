@@ -22,6 +22,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QEventLoop, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
+    QApplication,
     QDialog,
     QFileDialog,
     QMainWindow,
@@ -38,6 +39,7 @@ from git_visualizer.application.errors import (
     InitConfirmationRequiredError,
     InvalidSearchQueryError,
     NotAGitRepositoryError,
+    OperationWriteBlockedError,
     RemoteBranchCleanupError,
     StashApplyConflictError,
 )
@@ -84,6 +86,7 @@ from git_visualizer.presentation.controllers.repository_controller import (
     StashOperationContext,
     WorkspaceData,
 )
+from git_visualizer.presentation.dialogs.git_operation_dialog import GitOperationDialog
 from git_visualizer.presentation.dialogs.identity_dialog import IdentityDialog
 from git_visualizer.presentation.dialogs.remote_settings_dialog import (
     RemoteSettingsDialog,
@@ -106,7 +109,6 @@ from git_visualizer.presentation.operation_texts import (
     abort_confirmation,
     conflict_resolution_status_text,
     operation_blocks_writes,
-    operation_kind_text,
     operation_progress_text,
     operation_status_text,
     operation_success_text,
@@ -471,6 +473,7 @@ class MainWindow(QMainWindow):
         # Последнее состояние незавершённой Git-операции: пока оно не None,
         # действия записи из UI не запускаются (Application проверяет повторно).
         self._operation_state: GitOperationState | None = None
+        self.operation_dialog = GitOperationDialog(self)
 
         self._connect_signals()
         self.statusBar().showMessage("Проверка Git…")
@@ -502,6 +505,7 @@ class MainWindow(QMainWindow):
             event.accept()
             return
         self._closing = True
+        self.operation_dialog.hide()
         self._save_settings()
 
         tasks = self._controller.active_task_names()
@@ -702,18 +706,15 @@ class MainWindow(QMainWindow):
         self.workspace_page.changes_commit_requested.connect(
             self._write_action(self._open_commit_overlay)
         )
-        self.workspace_page.changes_mark_resolved_requested.connect(
-            self._on_mark_resolved_requested
+        self.workspace_page.operation_dialog_requested.connect(self._open_operation_dialog)
+        self.workspace_page.operation_write_blocked.connect(
+            self._announce_operation_blocks_writes
         )
-        self.workspace_page.operation_continue_requested.connect(
-            self._on_operation_continue_requested
-        )
-        self.workspace_page.operation_skip_requested.connect(
-            self._on_operation_skip_requested
-        )
-        self.workspace_page.operation_abort_requested.connect(
-            self._on_operation_abort_requested
-        )
+        self.operation_dialog.mark_resolved_requested.connect(self._on_mark_resolved_requested)
+        self.operation_dialog.continue_requested.connect(self._on_operation_continue_requested)
+        self.operation_dialog.skip_requested.connect(self._on_operation_skip_requested)
+        self.operation_dialog.abort_requested.connect(self._on_operation_abort_requested)
+        self.operation_dialog.refresh_requested.connect(self._refresh_changes)
         self.workspace_page.stash_tab_activated.connect(
             self._on_stash_tab_activated
         )
@@ -1423,6 +1424,7 @@ class MainWindow(QMainWindow):
         self._changes_operation = None
         self._partial_operation = None
         self._operation_state = None
+        self.operation_dialog.set_snapshot(None, ())
         self._pending_stash_success = None
         self._pending_stash_partial = None
         self._stash_status_holds = False
@@ -1518,6 +1520,7 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentWidget(self.start_screen)
         self.start_screen.set_open_enabled(True)
         self._operation_state = None
+        self.operation_dialog.set_snapshot(None, ())
         self.statusBar().showMessage("Не удалось открыть репозиторий.")
         error = failure.exception
         if isinstance(error, NotAGitRepositoryError):
@@ -1540,6 +1543,7 @@ class MainWindow(QMainWindow):
         self._changes_operation = None
         self._partial_operation = None
         self._operation_state = None
+        self.operation_dialog.set_snapshot(None, ())
         self._pending_stash_success = None
         self._pending_stash_partial = None
         self._stash_status_holds = False
@@ -2262,6 +2266,7 @@ class MainWindow(QMainWindow):
 
     def _on_changes_loading(self) -> None:
         self.workspace_page.changes_panel.set_loading()
+        self.operation_dialog.set_loading()
         self.statusBar().showMessage("Загрузка изменений…")
 
     def _on_changes_loaded(self, changes: tuple[ChangedFile, ...]) -> None:
@@ -2293,6 +2298,7 @@ class MainWindow(QMainWindow):
         self.workspace_page.changes_panel.set_error(
             "Не удалось загрузить изменения."
         )
+        self.operation_dialog.set_load_error()
         self._update_stash_context()
         self.statusBar().showMessage("Не удалось загрузить изменения.")
         self._show_error("Не удалось загрузить изменения", failure.exception)
@@ -2304,8 +2310,7 @@ class MainWindow(QMainWindow):
 
         UI-проверка — дополнительная защита: Application повторно читает markers
         в фоновом worker непосредственно перед Git. При активной операции
-        действие не запускается, а пользователь видит причину в панели Changes и
-        строке состояния.
+        пользователь получает сообщение о блокировке в отдельном окне.
         """
         def guarded(*args, **kwargs):
             if operation_blocks_writes(self._operation_state):
@@ -2315,56 +2320,65 @@ class MainWindow(QMainWindow):
 
         return guarded
 
+    def _open_operation_dialog(self) -> None:
+        if self._operation_state is None:
+            return
+        self.operation_dialog.show()
+        self.operation_dialog.raise_()
+        self.operation_dialog.activateWindow()
+
     def _announce_operation_blocks_writes(self) -> None:
         state = self._operation_state
         if state is None:
             return
-        message = operation_write_blocked_text(state)
-        self.workspace_page.changes_panel.set_operation_status(message, error=True)
-        self.statusBar().showMessage(message)
+        self.statusBar().showMessage(operation_write_blocked_text(state))
+        self._show_error("Действие заблокировано", OperationWriteBlockedError(state))
 
-    def _on_operation_state_changed(self, state) -> None:
-        """Показывает компактный блок операции в существующей ChangesPanel."""
+    def _on_operation_state_changed(self, state: GitOperationState | None) -> None:
         self._operation_state = state
-        self.workspace_page.set_operation_state(state)
-        if state is None:
-            return
-        self.statusBar().showMessage(operation_status_text(state))
+        panel = self.workspace_page.changes_panel
+        panel.set_operation_state(state)
+        self.operation_dialog.set_snapshot(state, panel.conflicted_files)
+        if state is not None:
+            self.statusBar().showMessage(operation_status_text(state))
 
     def _on_operation_action_started(self, action: str) -> None:
         text = operation_progress_text(action)
         self.workspace_page.changes_panel.set_busy(True)
-        self.workspace_page.changes_panel.set_operation_status(text)
+        self.operation_dialog.set_busy(True)
+        self.operation_dialog.set_status(text)
         self.statusBar().showMessage(text)
 
     def _on_operation_action_succeeded(self, action: str) -> None:
         self.workspace_page.changes_panel.set_busy(False)
-        text = operation_success_text(action)
-        self.statusBar().showMessage(text)
+        self.operation_dialog.set_busy(False)
+        self.statusBar().showMessage(operation_success_text(action))
 
     def _on_operation_action_failed(self, action: str, failure: TaskFailure) -> None:
         self.workspace_page.changes_panel.set_busy(False)
+        self.operation_dialog.set_busy(False)
         titles = {
             "continue": "Не удалось продолжить Git-операцию",
             "skip": "Не удалось пропустить шаг Git-операции",
             "abort": "Не удалось отменить Git-операцию",
         }
         title = titles.get(action, "Не удалось выполнить действие с Git-операцией")
+        self.operation_dialog.set_status(user_message(failure.exception), error=True)
         self.statusBar().showMessage(f"{title}.")
         self._show_error(title, failure.exception)
 
     def _on_conflict_mark_started(self, path: str) -> None:
         self.workspace_page.changes_panel.set_busy(True)
         message = f"Отметка разрешённого файла: {path}…"
-        self.workspace_page.changes_panel.set_operation_status(message)
+        self.operation_dialog.set_busy(True)
+        self.operation_dialog.set_status(message)
         self.statusBar().showMessage(message)
 
     def _on_conflict_resolution_finished(self, path: str, resolved: bool) -> None:
         self.workspace_page.changes_panel.set_busy(False)
         message = conflict_resolution_status_text(path, resolved=resolved)
-        self.workspace_page.changes_panel.set_operation_status(
-            message, error=not resolved
-        )
+        self.operation_dialog.set_busy(False)
+        self.operation_dialog.set_status(message, error=not resolved)
         self.statusBar().showMessage(message)
 
     def _on_mark_resolved_requested(self, path: str) -> None:
@@ -2395,7 +2409,8 @@ class MainWindow(QMainWindow):
 
     def _confirm_operation(self, confirmation) -> bool:
         """Подтверждение Abort/Skip с безопасной кнопкой по умолчанию."""
-        box = QMessageBox(self)
+        parent = self.operation_dialog if self.operation_dialog.isVisible() else self
+        box = QMessageBox(parent)
         box.setWindowTitle(confirmation.title)
         box.setIcon(QMessageBox.Icon.Warning)
         box.setText(confirmation.question)
@@ -2411,8 +2426,7 @@ class MainWindow(QMainWindow):
 
     def _announce_changes_busy(self) -> None:
         message = "Другая операция Git уже выполняется…"
-        self.workspace_page.changes_panel.set_busy(False)
-        self.workspace_page.changes_panel.set_operation_status(message, error=True)
+        self.operation_dialog.set_status(message, error=True)
         self.statusBar().showMessage(message)
 
     # --- stage/unstage: действия пользователя ---
@@ -4354,9 +4368,21 @@ class MainWindow(QMainWindow):
             # он остановил бы завершение приложения. Технические подробности
             # остаются в TaskFailure до конца жизни задачи.
             return
-        box = QMessageBox(self)
+        parent = self
+        blocked_write = isinstance(error, OperationWriteBlockedError)
+        if blocked_write:
+            title = "Действие заблокировано"
+            message = operation_write_blocked_text(error.state)
+        active = QApplication.activeWindow()
+        if active is self.operation_dialog or (
+            blocked_write and isinstance(active, QDialog) and active.parentWidget() is self
+        ):
+            parent = active
+        box = QMessageBox(parent)
         box.setIcon(QMessageBox.Icon.Critical)
         box.setWindowTitle(title)
+        if blocked_write:
+            box.setTextFormat(Qt.TextFormat.PlainText)
         box.setText(user_message(error) if message is None else message)
         box.setDetailedText(technical_details(error))
         box.setStandardButtons(QMessageBox.StandardButton.Ok)

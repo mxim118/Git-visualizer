@@ -1,4 +1,4 @@
-"""GUI/offscreen-тесты незавершённой Git-операции в существующей ChangesPanel."""
+"""GUI/offscreen-тесты окна незавершённой Git-операции."""
 
 from __future__ import annotations
 
@@ -8,6 +8,9 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from PySide6.QtWidgets import QMessageBox
+
+from git_visualizer.application.errors import OperationWriteBlockedError
 
 from git_visualizer.application.services.branch_service import BranchService
 from git_visualizer.application.services.changes_service import ChangesService
@@ -105,6 +108,7 @@ def start_conflicted_merge(git: Git, path: Path) -> None:
 
 def open_window(qt_app, app_settings, path: Path) -> MainWindow:
     window = MainWindow(build_controller(), app_settings)
+    window.show()
     window._controller.open_repository(str(path))
     wait_until(
         qt_app,
@@ -114,7 +118,7 @@ def open_window(qt_app, app_settings, path: Path) -> MainWindow:
     return window
 
 
-def test_merge_banner_conflicts_and_blocked_actions(
+def test_operation_dialog_opens_above_graph_and_blocked_actions_show_popups(
     qt_app, app_settings, make_repo: MakeRepo, git: Git, monkeypatch
 ) -> None:
     path = make_repo("gui-op-merge", commits=1)
@@ -122,43 +126,56 @@ def test_merge_banner_conflicts_and_blocked_actions(
     start_conflicted_merge(git, path)
     window = open_window(qt_app, app_settings, path)
     try:
-        panel = window.workspace_page.changes_panel
-        shown_errors: list[BaseException] = []
-        monkeypatch.setattr(
-            window,
-            "_show_error",
-            lambda _title, error, **_kwargs: shown_errors.append(error),
-        )
-        state = panel.operation_state
-        assert state is not None
-        assert state.kind is GitOperationKind.MERGE
-        assert not panel.operation_group.isHidden()
-        assert "Слияние" in panel.operation_title_label.text()
-        assert not panel.conflicts_group.isHidden()
-        assert panel.conflicts_tree.topLevelItem(0).text(0) == "a.txt"
-        assert "UU" in panel.conflicts_tree.topLevelItem(0).text(1)
-        assert panel.continue_operation_button.isEnabled() is False
-        assert panel.skip_operation_button.isEnabled() is False
-        assert panel.abort_operation_button.isEnabled() is True
-        # Все существующие действия записи панели заблокированы; Diff доступен.
-        assert panel.stage_all_button.isEnabled() is False
-        assert panel.unstage_all_button.isEnabled() is False
-        assert panel.commit_button.isEnabled() is False
-        panel.unstaged_tree.setCurrentItem(panel.unstaged_tree.topLevelItem(0))
-        assert panel.stage_button.isEnabled() is False
-        assert panel.diff_button.isEnabled() is True
-        # Компоновка панелей не изменилась.
-        assert panel.splitter.count() == 2
-        assert window.workspace_page.main_splitter.count() == 2
+        workspace = window.workspace_page
+        panel = workspace.changes_panel
+        dialog = window.operation_dialog
+        workspace.main_splitter.setSizes([650, 90])
+        qt_app.processEvents()
+        split_sizes = workspace.main_splitter.sizes()
 
-        # Прямой вызов контроллера тоже блокируется Application-проверкой.
+        assert panel.operation_state.kind is GitOperationKind.MERGE
+        assert panel.operation_button.isVisible()
+        assert not dialog.isVisible()
+        panel.operation_button.click()
+        assert dialog.isVisible()
+        assert dialog.parentWidget() is window
+        assert not dialog.isModal()
+        assert workspace.graph_view.isVisible()
+        assert workspace.main_splitter.sizes() == split_sizes
+        assert "Слияние" in dialog.operation_title_label.text()
+        assert dialog.conflicts_tree.topLevelItem(0).text(0) == "a.txt"
+        assert "UU" in dialog.conflicts_tree.topLevelItem(0).text(1)
+        assert not dialog.continue_operation_button.isEnabled()
+        assert not dialog.skip_operation_button.isEnabled()
+        assert dialog.abort_operation_button.isEnabled()
+
+        dialog.close_button.click()
+        assert not dialog.isVisible()
+        messages: list[tuple[str, str]] = []
+
+        def capture_message(box: QMessageBox) -> int:
+            messages.append((box.windowTitle(), box.text()))
+            return QMessageBox.StandardButton.Ok
+
+        monkeypatch.setattr(QMessageBox, "exec", capture_message)
+        panel.stage_all_button.click()
+        window.workspace_page.branch_create_requested.emit("blocked", None)
+        assert len(messages) == 2
+        for title, message in messages:
+            assert title == "Действие заблокировано"
+            assert "Слияние" in message and "Конфликты" in message
+        assert not dialog.isVisible()
+        assert "blocked" not in git(path, "branch", "--list")
+        assert "UU a.txt" in git(path, "status", "--short")
+
+        # Прямой вызов контроллера также блокируется проверкой перед Git.
         failures = []
         window._controller.changes_operation_failed.connect(failures.append)
-        changed = panel.changes[0]
-        assert window._controller.stage_file(changed) is True
+        assert window._controller.stage_file(panel.changes[0]) is True
         wait_until(qt_app, lambda: bool(failures))
-        assert failures[0].exception.__class__.__name__ == "OperationWriteBlockedError"
-        assert shown_errors and shown_errors[0] is failures[0].exception
+        assert isinstance(failures[0].exception, OperationWriteBlockedError)
+        assert messages[-1] == messages[0]
+        assert len(messages) == 3
     finally:
         window.close()
 
@@ -173,32 +190,23 @@ def test_mark_resolved_then_continue_finishes_merge(
     try:
         panel = window.workspace_page.changes_panel
 
-        class FakeMenu:
-            def __init__(self, _parent) -> None:
-                self._action = None
-
-            def addAction(self, _text):  # noqa: N802
-                self._action = object()
-                return self._action
-
-            def exec(self, _position):  # noqa: A003
-                return self._action
-
-        import git_visualizer.presentation.widgets.changes_panel as changes_module
-
-        monkeypatch.setattr(changes_module, "QMenu", FakeMenu)
-        item = panel.conflicts_tree.topLevelItem(0)
-        panel._show_conflicts_menu(panel.conflicts_tree.visualItemRect(item).center())
+        panel.operation_button.click()
+        dialog = window.operation_dialog
+        dialog.conflicts_tree.setCurrentItem(dialog.conflicts_tree.topLevelItem(0))
+        dialog.mark_resolved_button.click()
 
         wait_until(qt_app, lambda: panel.operation_state is not None
                    and panel.operation_state.conflicted_paths == ())
-        assert panel.continue_operation_button.isEnabled() is True
+        assert dialog.continue_operation_button.isEnabled()
+        assert dialog.conflicts_tree.topLevelItemCount() == 0
+        assert dialog.isVisible()
 
-        panel.continue_operation_button.click()
+        dialog.continue_operation_button.click()
         wait_until(
             qt_app,
             lambda: window._controller.operation_state is None
-            and panel.operation_group.isHidden(),
+            and panel.operation_button.isHidden()
+            and not window.operation_dialog.isVisible(),
         )
         assert git(path, "log", "-1", "--format=%s").strip().startswith("Merge")
         assert not (path / ".git" / "MERGE_HEAD").exists()
@@ -224,12 +232,14 @@ def test_abort_requires_confirmation_and_restores_state(
             "_confirm_operation",
             lambda confirmation: asked.append(confirmation) or True,
         )
-        panel.abort_operation_button.click()
+        panel.operation_button.click()
+        window.operation_dialog.abort_operation_button.click()
 
         wait_until(
             qt_app,
             lambda: window._controller.operation_state is None
-            and panel.operation_group.isHidden(),
+            and panel.operation_button.isHidden()
+            and not window.operation_dialog.isVisible(),
         )
         assert asked
         assert git(path, "rev-parse", "HEAD").strip() == before
@@ -263,15 +273,18 @@ def test_empty_cherry_pick_offers_skip_not_continue(
         panel = window.workspace_page.changes_panel
         assert panel.operation_state is not None
         assert panel.operation_state.kind is GitOperationKind.CHERRY_PICK
-        assert panel.continue_operation_button.isEnabled() is False
-        assert panel.skip_operation_button.isEnabled() is True
+        panel.operation_button.click()
+        dialog = window.operation_dialog
+        assert not dialog.continue_operation_button.isEnabled()
+        assert dialog.skip_operation_button.isEnabled()
         monkeypatch.setattr(window, "_confirm_operation", lambda _c: True)
 
-        panel.skip_operation_button.click()
+        dialog.skip_operation_button.click()
         wait_until(
             qt_app,
             lambda: window._controller.operation_state is None
-            and panel.operation_group.isHidden(),
+            and panel.operation_button.isHidden()
+            and not window.operation_dialog.isVisible(),
         )
         assert git(path, "rev-parse", "HEAD").strip() == before
     finally:
@@ -300,12 +313,15 @@ def test_unsupported_rebase_warns_and_blocks_write_actions(
         panel = window.workspace_page.changes_panel
         assert panel.operation_state is not None
         assert panel.operation_state.kind is GitOperationKind.UNSUPPORTED
-        assert "Неподдерживаемая" in panel.operation_title_label.text()
-        assert "Rebase" in panel.operation_details_label.text()
-        assert panel.continue_operation_button.isHidden()
-        assert panel.skip_operation_button.isHidden()
-        assert panel.abort_operation_button.isHidden()
-        assert panel.stage_all_button.isEnabled() is False
+        panel.operation_button.click()
+        dialog = window.operation_dialog
+        assert "Неподдерживаемая" in dialog.operation_title_label.text()
+        assert "Rebase" in dialog.operation_details_label.text()
+        assert dialog.continue_operation_button.isHidden()
+        assert dialog.skip_operation_button.isHidden()
+        assert dialog.abort_operation_button.isHidden()
+        assert dialog.mark_resolved_button.isHidden()
+        assert panel.writes_blocked
         # Read-only обновление остаётся доступным.
         assert panel.refresh_button.isEnabled() is True
     finally:
@@ -318,7 +334,7 @@ def test_unsupported_rebase_warns_and_blocks_write_actions(
         )
 
 
-def test_operation_banner_is_restored_after_reopen(
+def test_operation_dialog_is_available_after_reopen(
     qt_app, app_settings, make_repo: MakeRepo, git: Git
 ) -> None:
     path = make_repo("gui-op-reopen", commits=1)
@@ -326,7 +342,12 @@ def test_operation_banner_is_restored_after_reopen(
     start_conflicted_merge(git, path)
     first = open_window(qt_app, app_settings, path)
     try:
-        assert first.workspace_page.changes_panel.operation_state is not None
+        first.workspace_page.changes_panel.operation_button.click()
+        assert first.operation_dialog.isVisible()
+        first.controller.close_repository()
+        assert not first.operation_dialog.isVisible()
+        assert first.workspace_page.changes_panel.operation_button.isHidden()
+        assert first.operation_dialog.conflicts_tree.topLevelItemCount() == 0
     finally:
         first.close()
 
@@ -334,6 +355,9 @@ def test_operation_banner_is_restored_after_reopen(
     try:
         panel = second.workspace_page.changes_panel
         assert panel.operation_state is not None
-        assert not panel.operation_group.isHidden()
+        assert panel.operation_button.isVisible()
+        assert not second.operation_dialog.isVisible()
+        panel.operation_button.click()
+        assert second.operation_dialog.isVisible()
     finally:
         second.close()
