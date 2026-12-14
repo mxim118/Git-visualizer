@@ -688,6 +688,9 @@ class FakeGitOperationService:
 
 
 class FakeCommitService:
+    def check_revert_destination(self, repository: Repository) -> None:
+        pass
+
     def __init__(self, *, error: BaseException | None = None) -> None:
         self.error = error
         self.requests: list[str] = []

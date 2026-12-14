@@ -16,13 +16,16 @@ Infrastructure выполнить ``git commit -F -``. Сообщение пер
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from git_visualizer.application.errors import AmendUnavailableError
+from git_visualizer.application.errors import AmendUnavailableError, RevertUnavailableError
 from git_visualizer.application.ports import GitRepositoryFactory, GitRepositoryPort
 from git_visualizer.application.services.operation_service import (
     DEFAULT_GIT_OPERATION_TIMEOUT_SECONDS,
     GitOperationService,
+    GitOperationSnapshot,
 )
-from git_visualizer.domain.models import ChangedFile, Repository
+from git_visualizer.domain.models import ChangedFile, Commit, GitOperationKind, Repository
+from git_visualizer.domain.models.commit import is_full_commit_hash
+from git_visualizer.infrastructure.git.git_errors import GitCommandError
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -104,6 +107,56 @@ class CommitService:
             raise AmendUnavailableError("no_head")
         if head != head_hash:
             raise AmendUnavailableError("head_changed")
+
+    def check_revert_destination(self, repository: Repository) -> None:
+        """Проверяет HEAD и право записи для доступности действия в графе."""
+        git = self._git_repository_factory(repository.path)
+        self._require_revert_destination(repository, git)
+
+    def revert(self, repository: Repository, commit: Commit) -> GitOperationSnapshot:
+        """Отменяет один коммит из графа после повторной проверки под общим lock."""
+        if not is_full_commit_hash(commit.hash):
+            raise RevertUnavailableError("invalid_hash")
+        self._require_single_parent(commit.parent_hashes)
+        git = self._git_repository_factory(repository.path)
+        timeout = DEFAULT_GIT_OPERATION_TIMEOUT_SECONDS
+        parents = git.get_commit_parents(commit_hash=commit.hash, timeout=timeout)
+        self._require_single_parent(parents)
+        if parents != commit.parent_hashes:
+            raise RevertUnavailableError("target_changed")
+        self._operation_service.ensure_writes_allowed(repository)
+        self._require_revert_destination(repository, git)
+        if git.get_status():
+            raise RevertUnavailableError("dirty_worktree")
+
+        try:
+            git.revert_commit(commit_hash=commit.hash, timeout=timeout)
+        except GitCommandError:
+            snapshot = self._operation_service.get_snapshot(repository)
+            if snapshot.state is None or snapshot.state.kind is not GitOperationKind.REVERT:
+                raise
+            return snapshot
+        return self._operation_service.get_snapshot(repository)
+
+    @staticmethod
+    def _require_single_parent(parents: tuple[str, ...]) -> None:
+        if not parents:
+            raise RevertUnavailableError("root_commit")
+        if len(parents) != 1:
+            raise RevertUnavailableError("merge_commit")
+
+    @staticmethod
+    def _require_revert_destination(repository: Repository, git: GitRepositoryPort) -> None:
+        head = git.get_head_commit()
+        if head is None:
+            raise RevertUnavailableError("no_head")
+        branch = git.get_current_branch()
+        if branch is None:
+            raise RevertUnavailableError("detached_head")
+        if head != repository.head_commit or branch != repository.current_branch:
+            raise RevertUnavailableError("head_changed")
+        if not git.is_revert_writable():
+            raise RevertUnavailableError("not_writable")
 
     def commit(self, repository: Repository, message: str) -> None:
         """Создаёт коммит из staged changes с сообщением ``message``.

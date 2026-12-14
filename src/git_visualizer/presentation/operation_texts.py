@@ -68,12 +68,14 @@ _REASON_TEXTS: dict[str, str] = {
 }
 
 _ACTION_PROGRESS_TEXTS: dict[str, str] = {
+    "revert": "Создание отменяющего коммита…",
     "continue": "Продолжение Git-операции…",
     "skip": "Пропуск текущего шага Git-операции…",
     "abort": "Отмена Git-операции…",
 }
 
 _ACTION_SUCCESS_TEXTS: dict[str, str] = {
+    "revert": "Отменяющий коммит создан.",
     "continue": "Git-операция продолжена.",
     "skip": "Текущий шаг Git-операции пропущен.",
     "abort": "Git-операция отменена.",

@@ -541,6 +541,9 @@ class FakeChangesService:
 
 
 class FakeCommitService:
+    def check_revert_destination(self, repository: Repository) -> None:
+        pass
+
     def __init__(
         self,
         *,

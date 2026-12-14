@@ -47,6 +47,7 @@ from git_visualizer.domain.models import (
     StashEntry,
     Tag,
 )
+from git_visualizer.domain.models.commit import is_full_commit_hash
 from git_visualizer.domain.models.operation import (
     REASON_AMBIGUOUS_MARKERS,
     REASON_BISECT,
@@ -2825,6 +2826,31 @@ class GitRepository:
         arguments.extend(["--no-edit"] if message is None else ["-F", "-"])
         self._run(arguments, stdin_data=message, timeout=timeout)
 
+    def revert_commit(self, *, commit_hash: str, timeout: float) -> None:
+        if not is_full_commit_hash(commit_hash):
+            raise ValueError("Revert requires a full commit hash")
+        self._run(["revert", "--no-edit", commit_hash], timeout=timeout)
+
+    def get_commit_parents(self, *, commit_hash: str, timeout: float) -> tuple[str, ...]:
+        if not is_full_commit_hash(commit_hash):
+            raise ValueError("Reading commit parents requires a full commit hash")
+        result = self._run(
+            ["rev-list", "--parents", "-n", "1", commit_hash, "--"], timeout=timeout
+        )
+        hashes = parse_rev_list_parents(result.stdout, command=result.command)
+        if not hashes or hashes[0] != commit_hash:
+            raise GitOutputParseError(
+                "Expected parents of the requested commit",
+                command=result.command,
+            )
+        return hashes[1:]
+
+    def is_revert_writable(self) -> bool:
+        # Revert пишет и в Git metadata, и в рабочую директорию.
+        return _can_create_worktree_entries(self._path) and self._is_commit_writable(
+            revert=True
+        )
+
     def get_commit_message(self, commit_hash: str) -> str:
         # format: не добавляет разделитель после %B, как tformat:.
         return self._run(
@@ -2836,7 +2862,12 @@ class GitRepository:
 
     def is_commit_writable(self) -> bool:
         """Проверяет каталоги записи индекса, сообщения, объектов, HEAD и ref."""
+        return self._is_commit_writable(revert=False)
+
+    def _is_commit_writable(self, *, revert: bool) -> bool:
         names = ["HEAD", "index", "COMMIT_EDITMSG", "objects", "logs/HEAD"]
+        if revert:
+            names.extend(("REVERT_HEAD", "MERGE_MSG"))
         branch = self.get_current_branch()
         if branch is not None:
             ref = f"refs/heads/{branch}"
@@ -2875,6 +2906,37 @@ class GitRepository:
         if timeout is not None:
             kwargs["timeout"] = timeout
         return self._runner.run(args, **kwargs)
+
+
+def _can_create_worktree_entries(path: Path) -> bool:
+    if os.name != "nt":
+        return os.access(path, os.W_OK | os.X_OK)
+
+    # На Windows os.access не учитывает ACL. Открываем существующий каталог
+    # с правами FILE_ADD_FILE и FILE_ADD_SUBDIRECTORY, не создавая файлов.
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    open_directory = kernel32.CreateFileW
+    open_directory.argtypes = (
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+    )
+    open_directory.restype = wintypes.HANDLE
+    add_file_and_directory = 0x0002 | 0x0004
+    share_read_write_delete = 0x0001 | 0x0002 | 0x0004
+    open_existing = 3
+    backup_semantics = 0x02000000
+    handle = open_directory(
+        str(path), add_file_and_directory, share_read_write_delete, None,
+        open_existing, backup_semantics, None,
+    )
+    if handle == wintypes.HANDLE(-1).value:
+        return False
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.CloseHandle(handle)
+    return True
 
 
 def _combined_output(result: GitResult) -> str:

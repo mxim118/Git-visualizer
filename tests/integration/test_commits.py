@@ -5,15 +5,20 @@ from __future__ import annotations
 import os
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from stat import S_IREAD, S_IWRITE
 
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QFileDialog
+from PySide6.QtWidgets import QFileDialog, QMessageBox
 
-from git_visualizer.application.errors import AmendUnavailableError, OperationWriteBlockedError
+from git_visualizer.application.errors import (
+    AmendUnavailableError,
+    OperationWriteBlockedError,
+    RevertUnavailableError,
+)
 from git_visualizer.application.services.branch_service import BranchService
 from git_visualizer.application.services.changes_service import ChangesService
 from git_visualizer.application.services.commit_service import CommitService
@@ -28,7 +33,7 @@ from git_visualizer.application.services.operation_service import GitOperationSe
 from git_visualizer.application.services.repository_service import RepositoryService
 from git_visualizer.application.services.tag_service import TagService
 from git_visualizer.application.services.remote_service import RemoteService
-from git_visualizer.domain.models import GitOperationKind, Repository
+from git_visualizer.domain.models import Commit, GitOperationKind, Repository
 from git_visualizer.infrastructure.git.git_errors import GitCommandError, GitErrorKind, GitTimeoutError
 from git_visualizer.infrastructure.git.git_repository import GitRepository
 from git_visualizer.infrastructure.git.git_runner import GitRunner
@@ -865,3 +870,351 @@ def test_amend_rechecks_read_only_index_before_writing(make_repo: MakeRepo, git:
     finally:
         index.chmod(S_IREAD | S_IWRITE)
     assert git(path, "rev-parse", "HEAD").strip() == head
+
+
+# --- R040-04: Revert из графа и общий конфликтный workflow ---
+
+
+def commit_from_history(path: Path, commit_hash: str) -> Commit:
+    return next(
+        commit for commit in make_factory()(path).get_history(limit=20)
+        if commit.hash == commit_hash
+    )
+
+
+def current_head(git: Git, path: Path) -> str:
+    return git(path, "rev-parse", "HEAD").strip()
+
+
+def revert_action(window: MainWindow, commit_hash: str):
+    menu = window.workspace_page.graph_view.build_commit_menu(commit_hash)
+    action = next(
+        action for action in menu.actions() if action.objectName() == "graph_revert_commit"
+    )
+    return menu, action
+
+
+@pytest.mark.parametrize("other_branch", [False, True])
+def test_revert_creates_inverse_commit_for_added_modified_and_deleted_files(
+    make_repo: MakeRepo, git: Git, other_branch: bool
+) -> None:
+    path = make_repo("revert-files", commits=2)
+    configure_author(git, path)
+    if other_branch:
+        git(path, "checkout", "-qb", "side")
+    (path / "file0.txt").write_text("modified\n", encoding="utf-8")
+    (path / "file1.txt").unlink()
+    (path / "новый файл.txt").write_text("added\n", encoding="utf-8")
+    git(path, "add", "-A", "--", ".")
+    git(path, "commit", "-qm", "change three files")
+    target = commit_from_history(path, current_head(git, path))
+    if other_branch:
+        git(path, "checkout", "-q", "main")
+        # Те же изменения есть на main в другом коммите; side не предок main.
+        git(path, "checkout", "side", "--", "file0.txt", "новый файл.txt")
+        git(path, "rm", "-q", "--", "file1.txt")
+        git(path, "commit", "-qm", "equivalent changes on main")
+    repository, service = load(path)
+    before = repository.head_commit
+    if other_branch:
+        assert before != target.hash
+    target_tree = git(path, "show", "-s", "--format=%T", target.hash)
+    parent_tree = git(path, "show", "-s", "--format=%T", target.parent_hashes[0])
+
+    snapshot = service.revert(repository, target)
+
+    assert snapshot.state is None and not snapshot.changes
+    assert git(path, "rev-parse", "HEAD^").strip() == before
+    assert git(path, "show", "-s", "--format=%T", "HEAD") == parent_tree
+    assert git(path, "show", "-s", "--format=%T", target.hash) == target_tree
+    assert git(path, "log", "-1", "--format=%s").strip() == 'Revert "change three files"'
+    assert git(path, "symbolic-ref", "--short", "HEAD").strip() == "main"
+
+
+def test_revert_rechecks_unborn_head_with_target_on_other_branch(
+    make_repo: MakeRepo, git: Git
+) -> None:
+    path = make_repo("revert-unborn", commits=2)
+    target = commit_from_history(path, current_head(git, path))
+    repository, service = load(path)
+    git(path, "symbolic-ref", "HEAD", "refs/heads/unborn")
+
+    with pytest.raises(RevertUnavailableError, match="no_head"):
+        service.revert(repository, target)
+
+    assert git(path, "symbolic-ref", "--short", "HEAD").strip() == "unborn"
+
+
+def test_gui_revert_confirmation_defaults_to_cancel_and_empty_repeat_is_an_error(
+    qt_app, make_repo: MakeRepo, git: Git, monkeypatch, app_settings
+) -> None:
+    path = make_repo("gui-revert", commits=2)
+    configure_author(git, path)
+    target = current_head(git, path)
+    dialogs = []
+    outcomes = iter((QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes,
+                     QMessageBox.StandardButton.Yes))
+
+    def confirm(box):
+        dialogs.append((box.text(), box.informativeText()))
+        assert box.defaultButton() == box.button(QMessageBox.StandardButton.No)
+        return next(outcomes)
+
+    monkeypatch.setattr(QMessageBox, "exec", confirm)
+    window = open_window(qt_app, path, monkeypatch, app_settings)
+    errors = []
+    monkeypatch.setattr(window, "_show_error", lambda _title, error: errors.append(error))
+    try:
+        panel = window.workspace_page.changes_panel
+        controller = window._controller
+        wait_until(qt_app, lambda: revert_action(window, target)[1].isEnabled())
+        menu, action = revert_action(window, target)
+        assert action.text() == "Отменить коммит (Revert)"
+        action.trigger()
+        question, warning = dialogs[0]
+        assert target in question and "commit 1" in question
+        assert "новый коммит" in warning and "main" in warning
+        assert current_head(git, path) == target
+        assert git(path, "status", "--porcelain") == ""
+
+        action.trigger()
+        wait_until(
+            qt_app, lambda: controller.repository.head_commit != target and panel.is_clean
+        )
+        new_head = current_head(git, path)
+        data = window.workspace_page.workspace_data
+        assert data.commits[0].hash == new_head
+        assert data.ref_labels[new_head]
+        assert any(branch.is_current and branch.commit_hash == new_head for branch in data.branches)
+        assert controller.operation_state is None and panel.operation_button.isHidden()
+        assert errors == []
+
+        menu, action = revert_action(window, target)
+        assert action.isEnabled()
+        action.trigger()
+        wait_until(qt_app, lambda: errors and panel.is_clean and not controller.is_loading)
+        assert isinstance(errors[0], GitCommandError) and errors[0].returncode == 1
+        assert "nothing to commit" in errors[0].stdout + errors[0].stderr
+        assert current_head(git, path) == new_head
+        assert not (path / ".git" / "REVERT_HEAD").exists()
+        assert controller.operation_state is None and panel.operation_button.isHidden()
+        assert not window.operation_dialog.isVisible()
+        assert not window.operation_dialog.skip_operation_button.isEnabled()
+    finally:
+        window.close()
+
+
+@pytest.mark.parametrize("resolution", ["continue", "abort", "skip-conflict", "skip-empty"])
+def test_gui_revert_conflict_uses_existing_operation_workflow(
+    qt_app, make_repo: MakeRepo, git: Git, monkeypatch, app_settings, resolution: str
+) -> None:
+    path = make_repo("gui-revert-conflict")
+    configure_author(git, path)
+    file = path / "file0.txt"
+    file.write_text("target\n", encoding="utf-8")
+    git(path, "commit", "-qam", "target")
+    target = current_head(git, path)
+    file.write_text("later\n", encoding="utf-8")
+    git(path, "commit", "-qam", "later")
+    head = current_head(git, path)
+    window = open_window(qt_app, path, monkeypatch, app_settings)
+    window.show()
+    errors = []
+    confirmations = []
+    monkeypatch.setattr(window, "_show_error", lambda _title, error: errors.append(error))
+    monkeypatch.setattr(
+        window, "_confirm_operation", lambda prompt: confirmations.append(prompt) or True
+    )
+    try:
+        panel = window.workspace_page.changes_panel
+        controller = window._controller
+        wait_until(qt_app, lambda: revert_action(window, target)[1].isEnabled())
+        menu, action = revert_action(window, target)
+        action.trigger()
+        dialog = window.operation_dialog
+        wait_until(qt_app, lambda: dialog.isVisible() and panel.conflicted_files
+                   and not controller.active_task_names())
+        assert errors == []
+        assert controller.operation_state.kind is GitOperationKind.REVERT
+        assert controller.operation_state.conflicted_paths == (file.name,)
+        assert not revert_action(window, target)[1].isEnabled()
+        assert not dialog.continue_operation_button.isEnabled()
+        assert dialog.abort_operation_button.isEnabled() and dialog.skip_operation_button.isEnabled()
+        panel.commit_button.click()
+        assert len(errors) == 1 and isinstance(errors.pop(), OperationWriteBlockedError)
+        assert window.commit_overlay.isHidden()
+
+        if resolution in {"continue", "skip-empty"}:
+            file.write_text("0\n" if resolution == "continue" else "later\n", encoding="utf-8")
+            dialog.conflicts_tree.setCurrentItem(dialog.conflicts_tree.topLevelItem(0))
+            dialog.mark_resolved_button.click()
+            wait_until(qt_app, lambda: not panel.conflicted_files)
+        if resolution == "continue":
+            assert dialog.continue_operation_button.isEnabled()
+            dialog.continue_operation_button.click()
+        elif resolution == "abort":
+            dialog.abort_operation_button.click()
+            assert "Revert" in confirmations[-1].title
+        else:
+            assert not dialog.continue_operation_button.isEnabled()
+            monkeypatch.setattr(
+                window, "_confirm_operation", lambda prompt: confirmations.append(prompt) or False
+            )
+            dialog.skip_operation_button.click()
+            assert "Revert" in confirmations[-1].title
+            assert controller.operation_state.kind is GitOperationKind.REVERT
+            monkeypatch.setattr(window, "_confirm_operation", lambda _prompt: True)
+            dialog.skip_operation_button.click()
+
+        wait_until(
+            qt_app, lambda: controller.operation_state is None and panel.is_clean
+            and not controller.active_task_names() and not dialog.isVisible()
+        )
+        assert errors == []
+        assert not (path / ".git" / "REVERT_HEAD").exists()
+        new_head = current_head(git, path)
+        assert window.workspace_page.workspace_data.commits[0].hash == new_head
+        if resolution == "continue":
+            assert new_head != head
+            assert git(path, "rev-parse", "HEAD^").strip() == head
+            assert file.read_text(encoding="utf-8") == "0\n"
+        else:
+            assert new_head == head
+            assert file.read_text(encoding="utf-8") == "later\n"
+    finally:
+        window.close()
+
+
+def test_gui_revert_rejects_root_and_merge_even_when_invoked_directly(
+    qt_app, make_repo: MakeRepo, git: Git, monkeypatch, app_settings
+) -> None:
+    path = make_repo("gui-revert-root-merge", commits=2)
+    configure_author(git, path)
+    root = git(path, "rev-parse", "HEAD^").strip()
+    git(path, "branch", "side")
+    git(path, "commit", "--allow-empty", "-qm", "main side")
+    git(path, "checkout", "-q", "side")
+    git(path, "commit", "--allow-empty", "-qm", "side tip")
+    git(path, "checkout", "-q", "main")
+    git(path, "merge", "--no-ff", "--no-edit", "side")
+    merge = current_head(git, path)
+    repository, service = load(path)
+    window = open_window(qt_app, path, monkeypatch, app_settings)
+    errors = []
+    monkeypatch.setattr(window, "_show_error", lambda _title, error: errors.append(error))
+    try:
+        wait_until(qt_app, lambda: window.workspace_page.changes_panel.is_clean)
+        for count, (commit_hash, reason, tooltip) in enumerate((
+            (root, "root_commit", "корневого"),
+            (merge, "merge_commit", "слияния"),
+        ), start=1):
+            menu, action = revert_action(window, commit_hash)
+            assert not action.isEnabled() and tooltip in action.toolTip()
+            assert menu.toolTipsVisible()
+            assert window._controller.revert(commit_hash)
+            wait_until(qt_app, lambda: len(errors) == count
+                       and not window._controller.is_loading)
+            assert errors[-1].reason == reason
+            # Даже модель с подменённым parent count не позволяет запустить Git Revert.
+            target = commit_from_history(path, commit_hash)
+            with pytest.raises(RevertUnavailableError, match=reason):
+                service.revert(repository, replace(target, parent_hashes=("a" * 40,)))
+        assert current_head(git, path) == merge
+    finally:
+        window.close()
+
+
+@pytest.mark.parametrize(
+    ("condition", "reason"),
+    [
+        ("unstaged", "dirty_worktree"), ("staged", "dirty_worktree"),
+        ("untracked", "dirty_worktree"), ("detached", "detached_head"),
+        ("unborn", "no_head"), ("read-only", "not_writable"),
+        ("unsupported", None),
+    ],
+)
+def test_gui_revert_checks_repository_and_rechecks_in_worker(
+    qt_app, make_repo: MakeRepo, git: Git, monkeypatch, app_settings, condition, reason
+) -> None:
+    path = make_repo("gui-revert-guard", commits=2)
+    configure_author(git, path)
+    target = current_head(git, path)
+    window = open_window(qt_app, path, monkeypatch, app_settings)
+    errors = []
+    monkeypatch.setattr(window, "_show_error", lambda _title, error: errors.append(error))
+    controller = window._controller
+    index = path / ".git" / "index"
+    try:
+        wait_until(qt_app, lambda: revert_action(window, target)[1].isEnabled())
+        if condition in {"unstaged", "staged"}:
+            (path / "file0.txt").write_text("dirty\n", encoding="utf-8")
+            if condition == "staged":
+                git(path, "add", "--", "file0.txt")
+        elif condition == "untracked":
+            (path / "not tracked.txt").touch()
+        elif condition == "detached":
+            git(path, "checkout", "-q", "--detach")
+        elif condition == "unborn":
+            git(path, "symbolic-ref", "HEAD", "refs/heads/unborn")
+        elif condition == "read-only":
+            index.chmod(S_IREAD)
+            if os.access(index, os.W_OK):
+                pytest.skip("test process can write to a read-only index")
+        else:
+            (path / ".git" / "BISECT_LOG").touch()
+
+        # Интерфейс ещё показывает снимок, загруженный до изменений на диске.
+        assert revert_action(window, target)[1].isEnabled()
+        assert controller.revert(target)
+        wait_until(qt_app, lambda: errors and not controller.active_task_names())
+        if reason is None:
+            assert isinstance(errors[0], OperationWriteBlockedError)
+        else:
+            assert isinstance(errors[0], RevertUnavailableError) and errors[0].reason == reason
+        menu, action = revert_action(window, target)
+        assert not action.isEnabled() and action.toolTip()
+        assert not (path / ".git" / "REVERT_HEAD").exists()
+    finally:
+        if condition == "read-only":
+            index.chmod(S_IREAD | S_IWRITE)
+        window.close()
+
+
+def test_gui_revert_reloads_head_and_operation_state_after_timeout(
+    qt_app, make_repo: MakeRepo, git: Git, monkeypatch, app_settings
+) -> None:
+    path = make_repo("gui-revert-timeout", commits=2)
+    configure_author(git, path)
+    target = current_head(git, path)
+    original = GitRepository.revert_commit
+    timeout_error = GitTimeoutError(120.0, command=("git", "revert", "--no-edit", target))
+
+    def revert_then_timeout(self, *, commit_hash, timeout):
+        assert timeout == 120.0
+        original(self, commit_hash=commit_hash, timeout=timeout)
+        (path / ".git" / "BISECT_LOG").touch()
+        raise timeout_error
+
+    monkeypatch.setattr(GitRepository, "revert_commit", revert_then_timeout)
+    window = open_window(qt_app, path, monkeypatch, app_settings)
+    monkeypatch.setattr(window, "_confirm_operation", lambda _prompt: True)
+    errors = []
+    monkeypatch.setattr(window, "_show_error", lambda _title, error: errors.append(error))
+    try:
+        controller = window._controller
+        wait_until(qt_app, lambda: revert_action(window, target)[1].isEnabled())
+        menu, action = revert_action(window, target)
+        action.trigger()
+        assert not controller.stage_files(("file0.txt",))
+        wait_until(qt_app, lambda: errors and not controller.active_task_names())
+        assert errors == [timeout_error]
+        assert controller.operation_state.kind is GitOperationKind.UNSUPPORTED
+        new_head = current_head(git, path)
+        assert new_head != target
+        data = window.workspace_page.workspace_data
+        assert data.repository.head_commit == new_head
+        assert data.commits[0].hash == new_head and data.ref_labels[new_head]
+        assert window.workspace_page.changes_panel.is_clean
+        assert not revert_action(window, target)[1].isEnabled()
+    finally:
+        window.close()

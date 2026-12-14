@@ -1,7 +1,13 @@
 """Модель коммита."""
 
+import re
 from dataclasses import dataclass
 from datetime import datetime
+
+
+def is_full_commit_hash(value: str) -> bool:
+    """Проверяет полный идентификатор объекта SHA-1 или SHA-256 из истории."""
+    return re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value) is not None
 
 
 @dataclass(frozen=True, kw_only=True)

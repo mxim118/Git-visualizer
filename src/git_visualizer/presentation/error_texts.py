@@ -37,6 +37,7 @@ from git_visualizer.application.errors import (
     RemoteTrackingBranchNotFoundError,
     RepositoryInitError,
     RepositoryOpenError,
+    RevertUnavailableError,
     TagAlreadyExistsError,
     TagNotFoundError,
     UnsafeRepositoryError,
@@ -273,6 +274,18 @@ def user_message(error: BaseException) -> str:
             "unmerged_files": "В индексе остались файлы с конфликтами.",
             "not_writable": _REPOSITORY_NOT_WRITABLE_TEXT,
             "no_changes": "Измените сообщение или добавьте файлы в индекс.",
+        }[error.reason]
+    if isinstance(error, RevertUnavailableError):
+        return {
+            "invalid_hash": "Для Revert нужен полный хеш коммита из графа.",
+            "root_commit": "У корневого коммита нет родителя. Revert недоступен.",
+            "merge_commit": "У коммита слияния несколько родителей. Revert недоступен.",
+            "target_changed": "Родитель выбранного коммита изменился. Обновите историю.",
+            "no_head": "Текущая ветка ещё не содержит коммитов.",
+            "detached_head": "Для Revert переключитесь на локальную ветку.",
+            "head_changed": "Текущая ветка или HEAD изменились. Обновите историю.",
+            "dirty_worktree": "Для Revert рабочая директория и индекс должны быть чистыми.",
+            "not_writable": "Нет доступа на запись в репозиторий или рабочую директорию.",
         }[error.reason]
     if isinstance(error, OperationWriteBlockedError):
         return operation_write_blocked_text(error.state)

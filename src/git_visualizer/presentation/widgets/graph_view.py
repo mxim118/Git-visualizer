@@ -37,9 +37,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from git_visualizer.application.errors import RevertUnavailableError
 from git_visualizer.application.services.graph_service import ROW_HEIGHT
 from git_visualizer.domain.enums import RefKind
 from git_visualizer.domain.models import Commit, GraphEdge, GraphLayout, GraphNode, RefLabel
+from git_visualizer.presentation.error_texts import user_message
 
 NODE_RADIUS = 7.0
 MERGE_RADIUS_BONUS = 1.5
@@ -150,6 +152,7 @@ class GraphView(QGraphicsView):
     compare_base_requested = Signal(str)
     compare_with_base_requested = Signal(str)
     amend_requested = Signal(str)
+    revert_requested = Signal(object)  # Commit
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -168,6 +171,7 @@ class GraphView(QGraphicsView):
         self._compare_base_hash: str | None = None
         self._amend_head: str | None = None
         self._amend_enabled = False
+        self._revert_disabled_reason = "Обновите состояние репозитория."
         self._panning = False
         self._pan_start = QPoint()
         # Нажатие ЛКМ по пустому месту сначала считается возможным кликом:
@@ -359,6 +363,7 @@ class GraphView(QGraphicsView):
             is_merge=is_merge,
             is_head=is_head,
             is_compare_base=node.commit_hash == self._compare_base_hash,
+            commit=commit,
             tooltip=self._tooltip(node, commit),
         )
         item.setPos(node.x, node.y)
@@ -470,6 +475,7 @@ class GraphView(QGraphicsView):
         self._compare_base_hash = None
         self._amend_head = None
         self._amend_enabled = False
+        self._revert_disabled_reason = "Обновите состояние репозитория."
         self._reset_scene()
         self._show_empty_state()
 
@@ -680,9 +686,13 @@ class GraphView(QGraphicsView):
     def set_amend_enabled(self, enabled: bool) -> None:
         self._amend_enabled = enabled
 
+    def set_revert_disabled_reason(self, reason: str) -> None:
+        self._revert_disabled_reason = reason
+
     def build_commit_menu(self, commit_hash: str) -> QMenu:
-        """Создаёт действия сравнения и Amend для узла текущего HEAD."""
+        """Создаёт контекстные действия для узла коммита."""
         menu = QMenu(self)
+        menu.setToolTipsVisible(True)
         choose_action = menu.addAction("Выбрать как A")
         choose_action.setObjectName("graph_choose_compare_base")
         choose_action.triggered.connect(
@@ -704,13 +714,30 @@ class GraphView(QGraphicsView):
         compare_action.triggered.connect(
             lambda _checked=False, h=commit_hash: self.compare_with_base_requested.emit(h)
         )
-        if commit_hash == self._amend_head:
+        item = self._node_items.get(commit_hash)
+        commit = item.commit if item is not None else None
+        if commit is not None or commit_hash == self._amend_head:
             menu.addSeparator()
+        if commit_hash == self._amend_head:
             amend_action = menu.addAction("Изменить последний коммит (Amend)")
             amend_action.setObjectName("graph_amend_commit")
             amend_action.setEnabled(self._amend_enabled)
             amend_action.triggered.connect(
                 lambda _checked=False, h=commit_hash: self.amend_requested.emit(h)
+            )
+        if commit is not None:
+            action = menu.addAction("Отменить коммит (Revert)")
+            action.setObjectName("graph_revert_commit")
+            reason = self._revert_disabled_reason
+            if commit.is_root:
+                reason = user_message(RevertUnavailableError("root_commit"))
+            elif commit.is_merge:
+                reason = user_message(RevertUnavailableError("merge_commit"))
+            action.setEnabled(not reason)
+            if reason:
+                action.setToolTip(reason)
+            action.triggered.connect(
+                lambda _checked=False: self.revert_requested.emit(commit)
             )
         return menu
 
@@ -1358,11 +1385,13 @@ class _CommitNodeItem(QGraphicsItem):
         is_merge: bool,
         is_head: bool,
         is_compare_base: bool = False,
+        commit: Commit | None,
         tooltip: str,
     ) -> None:
         super().__init__()
         self.node = node
         self.commit_hash = node.commit_hash
+        self.commit = commit
         self._is_merge = is_merge
         self._is_head = is_head
         self._is_compare_base = is_compare_base

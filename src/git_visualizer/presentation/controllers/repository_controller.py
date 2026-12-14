@@ -16,7 +16,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
 
-from git_visualizer.application.errors import AmendUnavailableError
+from git_visualizer.application.errors import AmendUnavailableError, RevertUnavailableError
 from git_visualizer.application.services.branch_service import BranchService, build_ref_labels
 from git_visualizer.application.services.changes_service import (
     ChangesService,
@@ -71,6 +71,7 @@ from git_visualizer.domain.models import (
     StashEntry,
     Tag,
 )
+from git_visualizer.infrastructure.git.git_errors import GitError
 from git_visualizer.presentation.workers.task_runner import TaskFailure, TaskRunner
 
 
@@ -195,7 +196,8 @@ class RepositoryController(QObject):
     # GitOperationState или None. Публикуется вместе с changes, но отдельным
     # сигналом: Presentation не вычисляет состояние самостоятельно.
     operation_state_changed = Signal(object)
-    operation_action_started = Signal(str)  # "continue"/"skip"/"abort"
+    revert_availability_changed = Signal(object)  # причина блокировки или None
+    operation_action_started = Signal(str)  # "revert"/"continue"/"skip"/"abort"
     operation_action_succeeded = Signal(str)
     operation_action_failed = Signal(str, object)  # действие, TaskFailure
     conflict_mark_started = Signal(str)  # путь
@@ -842,7 +844,7 @@ class RepositoryController(QObject):
 
         session = self._session
         task = self._runner.submit(
-            partial(self._operation_service.get_snapshot, repository),
+            partial(self._load_changes_with_revert_availability, repository),
             name="changes",
             key=f"changes:{session}",
         )
@@ -850,7 +852,7 @@ class RepositoryController(QObject):
             return False
         self.changes_loading.emit()
         task.succeeded.connect(
-            partial(self._handle_changes_snapshot_loaded, session)
+            lambda result: self._handle_changes_snapshot_loaded(session, *result)
         )
         task.failed.connect(partial(self._handle_changes_failed, session))
         return True
@@ -909,6 +911,14 @@ class RepositoryController(QObject):
         """Отменяет текущую Merge/Revert/Cherry-pick операцию."""
         return self._submit_operation_action(
             "abort", self._operation_service.abort_operation
+        )
+
+    def revert(self, commit_hash: str) -> bool:
+        commit = self._find_commit(commit_hash)
+        if commit is None or self.is_loading:
+            return False
+        return self._submit_operation_action(
+            "revert", lambda repository: self._commit_service.revert(repository, commit)
         )
 
     def _submit_operation_action(
@@ -2484,14 +2494,27 @@ class RepositoryController(QObject):
             base_hash, target_hash, path, failure
         )
 
+    def _load_changes_with_revert_availability(
+        self, repository: Repository
+    ) -> tuple[GitOperationSnapshot, BaseException | None]:
+        snapshot = self._operation_service.get_snapshot(repository)
+        if snapshot.state is None and not snapshot.changes:
+            try:
+                self._commit_service.check_revert_destination(repository)
+            except (RevertUnavailableError, GitError) as error:
+                return snapshot, error
+        return snapshot, None
+
     def _handle_changes_snapshot_loaded(
-        self, session: int, snapshot: GitOperationSnapshot
+        self, session: int, snapshot: GitOperationSnapshot,
+        revert_error: BaseException | None = None,
     ) -> None:
         if session != self._session:
             return
         if not isinstance(snapshot, GitOperationSnapshot):
             return
         self._apply_snapshot(snapshot)
+        self.revert_availability_changed.emit(revert_error)
 
     def _apply_snapshot(self, snapshot: GitOperationSnapshot) -> None:
         """Публикует status и состояние операции одной согласованной парой."""
@@ -2538,7 +2561,8 @@ class RepositoryController(QObject):
         action: str,
         result: object = None,
     ) -> None:
-        if session != self._session or operation_id != self._operation_id:
+        # Revert начинает операцию: параллельный Refresh мог уже увидеть её marker.
+        if session != self._session or (action != "revert" and operation_id != self._operation_id):
             return
         if isinstance(result, GitOperationSnapshot):
             self._apply_snapshot(result)
@@ -2555,14 +2579,12 @@ class RepositoryController(QObject):
         action: str,
         failure: TaskFailure,
     ) -> None:
-        if session != self._session or operation_id != self._operation_id:
+        if session != self._session or (action != "revert" and operation_id != self._operation_id):
             return
+        # Сначала запускаем обновление: модальный диалог ошибки не задерживает
+        # перечитывание HEAD, markers и status после отказа или таймаута.
+        self._reload_after_head_change(f"reload-after-operation-{action}-failure")
         self.operation_action_failed.emit(action, failure)
-        # После ошибки/timeout нельзя судить о состоянии по коду возврата:
-        # markers и status перечитываются, история/refs — через перезагрузку.
-        self._reload_after_head_change(
-            f"reload-after-operation-{action}-failure"
-        )
 
     def _handle_changes_failed(self, session: int, failure: TaskFailure) -> None:
         if session != self._session:

@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
-from git_visualizer.application.errors import AmendUnavailableError, OperationWriteBlockedError
+from git_visualizer.application.errors import (
+    AmendUnavailableError,
+    OperationWriteBlockedError,
+    RevertUnavailableError,
+)
 from git_visualizer.application.services.commit_service import CommitService
 from git_visualizer.domain.enums import FileChangeType
-from git_visualizer.domain.models import ChangedFile, GitOperationKind, GitOperationState, Repository
+from git_visualizer.domain.models import ChangedFile, Commit, GitOperationKind, GitOperationState, Repository
 from git_visualizer.infrastructure.git.git_errors import GitCommandError
 from git_visualizer.infrastructure.git.git_repository import (
     GitRepository,
@@ -314,3 +320,121 @@ def test_amend_rechecks_operation_markers_after_preview(kind) -> None:
         service.amend(REPOSITORY, H, CHANGED_MESSAGE)
     assert error.value.state is git.operation
     assert git.amend_calls == []
+
+
+# --- Revert ---
+
+PARENT = "6" * 40
+TARGET = Commit(
+    hash="7" * 40, short_hash="7" * 7, parent_hashes=(PARENT,),
+    author_name="Test", author_email="test@example.com",
+    authored_at=datetime(2026, 12, 14, tzinfo=timezone.utc),
+    committer_name="Test", committer_email="test@example.com",
+    committed_at=datetime(2026, 12, 14, tzinfo=timezone.utc),
+    subject="Test target", body="",
+)
+
+
+class FakeRevertGit(FakeAmendGit):
+    branch = "main"
+    parents = (PARENT,)
+
+    def get_current_branch(self) -> str | None:
+        return self.branch
+
+    def get_commit_parents(self, *, commit_hash: str, timeout: float):
+        assert commit_hash == TARGET.hash
+        assert timeout == 120.0
+        return self.parents
+
+    def is_revert_writable(self) -> bool:
+        return self.writable
+
+    def revert_commit(self, *, commit_hash: str, timeout: float) -> None:
+        self.revert_calls.append((commit_hash, timeout))
+        if self.failure:
+            self.operation = self.state_after_failure
+            raise self.failure
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.revert_calls = []
+        self.failure = None
+        self.state_after_failure = None
+
+
+@pytest.mark.parametrize("target_hash", [TARGET.short_hash, "HEAD", "HEAD..main", "-n", "a" * 40 + "\n"])
+def test_revert_rejects_noncanonical_hash_before_git(target_hash) -> None:
+    def unexpected_git(_path):
+        pytest.fail("Git was called with an invalid commit model")
+
+    with pytest.raises(RevertUnavailableError, match="invalid_hash"):
+        CommitService(unexpected_git).revert(REPOSITORY, replace(TARGET, hash=target_hash))
+
+
+@pytest.mark.parametrize("hash_length", [40, 64])
+def test_revert_argv_contains_only_one_full_hash(hash_length) -> None:
+    runner = RecordingRunner()
+    git = GitRepository(runner, Path("repo"))
+    target_hash = "1" * hash_length
+
+    git.revert_commit(commit_hash=target_hash, timeout=120.0)
+
+    assert runner.calls == [{
+        "args": ["revert", "--no-edit", target_hash],
+        "cwd": Path("repo"),
+        "check": True,
+        "stdin_data": None,
+        "timeout": 120.0,
+    }]
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "reason"),
+    [
+        ("head", None, "no_head"),
+        ("branch", None, "detached_head"),
+        ("branch", "another-branch", "head_changed"),
+        ("head", "8" * 40, "head_changed"),
+        ("status", (STAGED,), "dirty_worktree"),
+        ("status", (UNSTAGED,), "dirty_worktree"),
+        ("writable", False, "not_writable"),
+        ("parents", (), "root_commit"),
+        ("parents", (PARENT, H), "merge_commit"),
+        ("parents", (H,), "target_changed"),
+    ],
+)
+def test_revert_checks_live_preconditions(field, value, reason) -> None:
+    git = FakeRevertGit()
+    setattr(git, field, value)
+
+    with pytest.raises(RevertUnavailableError, match=reason):
+        build_service(git).revert(REPOSITORY, TARGET)
+
+    assert git.revert_calls == []
+
+
+@pytest.mark.parametrize("kind", list(GitOperationKind))
+def test_revert_rejects_any_active_operation(kind) -> None:
+    git = FakeRevertGit()
+    git.operation = GitOperationState(kind=kind)
+
+    with pytest.raises(OperationWriteBlockedError):
+        build_service(git).revert(REPOSITORY, TARGET)
+
+    assert git.revert_calls == []
+
+
+def test_revert_command_failure_is_a_conflict_only_with_revert_marker() -> None:
+    git = FakeRevertGit()
+    git.failure = GitCommandError(1, command=("git", "revert", "--no-edit", TARGET.hash))
+    service = build_service(git)
+
+    with pytest.raises(GitCommandError) as error:
+        service.revert(REPOSITORY, TARGET)
+    assert error.value is git.failure
+
+    git.state_after_failure = GitOperationState(kind=GitOperationKind.REVERT)
+    snapshot = service.revert(REPOSITORY, TARGET)
+    assert snapshot.state is not None and snapshot.state.can_skip
+    assert git.revert_calls == [(TARGET.hash, 120.0)] * 2

@@ -41,6 +41,7 @@ from git_visualizer.application.errors import (
     NotAGitRepositoryError,
     OperationWriteBlockedError,
     RemoteBranchCleanupError,
+    RevertUnavailableError,
     StashApplyConflictError,
 )
 from git_visualizer.application.services.changes_service import (
@@ -108,6 +109,7 @@ from git_visualizer.presentation.identity_texts import (
     identity_write_error_message,
 )
 from git_visualizer.presentation.operation_texts import (
+    OperationConfirmation,
     abort_confirmation,
     conflict_resolution_status_text,
     operation_blocks_writes,
@@ -822,6 +824,9 @@ class MainWindow(QMainWindow):
         self.workspace_page.graph_view.amend_requested.connect(
             self._write_action(self._on_amend_requested)
         )
+        self.workspace_page.graph_view.revert_requested.connect(
+            self._write_action(self._on_revert_requested)
+        )
         self.commit_overlay.submitted.connect(
             self._write_action(self._on_commit_submitted)
         )
@@ -901,6 +906,9 @@ class MainWindow(QMainWindow):
         self._controller.changes_failed.connect(self._on_changes_failed)
         self._controller.operation_state_changed.connect(
             self._on_operation_state_changed
+        )
+        self._controller.revert_availability_changed.connect(
+            self._on_revert_availability_changed
         )
         self._controller.operation_action_started.connect(
             self._on_operation_action_started
@@ -1619,6 +1627,7 @@ class MainWindow(QMainWindow):
     # --- загрузка истории ---
 
     def _on_history_loading(self) -> None:
+        self.workspace_page.graph_view.set_revert_disabled_reason("Загрузка истории…")
         self.workspace_page.set_busy(True)
         self.statusBar().showMessage("Загрузка истории…")
 
@@ -2332,6 +2341,7 @@ class MainWindow(QMainWindow):
         self.workspace_page.changes_panel.set_loading()
         self.operation_dialog.set_loading()
         self.workspace_page.graph_view.set_amend_enabled(False)
+        self.workspace_page.graph_view.set_revert_disabled_reason("Загрузка изменений…")
         self.statusBar().showMessage("Загрузка изменений…")
 
     def _on_changes_loaded(self, changes: tuple[ChangedFile, ...]) -> None:
@@ -2364,6 +2374,9 @@ class MainWindow(QMainWindow):
             "Не удалось загрузить изменения."
         )
         self.operation_dialog.set_load_error()
+        self.workspace_page.graph_view.set_revert_disabled_reason(
+            "Не удалось загрузить изменения."
+        )
         self._update_stash_context()
         self.statusBar().showMessage("Не удалось загрузить изменения.")
         self._show_error("Не удалось загрузить изменения", failure.exception)
@@ -2410,10 +2423,26 @@ class MainWindow(QMainWindow):
         )
         self.operation_dialog.set_snapshot(state, panel.conflicted_files)
         if state is not None:
+            self.workspace_page.graph_view.set_revert_disabled_reason(
+                operation_write_blocked_text(state)
+            )
             self.statusBar().showMessage(operation_status_text(state))
+
+    def _on_revert_availability_changed(self, error: BaseException | None) -> None:
+        panel = self.workspace_page.changes_panel
+        if self._operation_state is not None:
+            reason = operation_write_blocked_text(self._operation_state)
+        elif panel.is_busy or self._controller.is_loading:
+            reason = "Дождитесь окончания текущей операции."
+        elif not panel.is_clean:
+            reason = user_message(RevertUnavailableError("dirty_worktree"))
+        else:
+            reason = "" if error is None else user_message(error)
+        self.workspace_page.graph_view.set_revert_disabled_reason(reason)
 
     def _on_operation_action_started(self, action: str) -> None:
         text = operation_progress_text(action)
+        self.workspace_page.graph_view.set_revert_disabled_reason(text)
         self.workspace_page.changes_panel.set_busy(True)
         self.operation_dialog.set_busy(True)
         self.operation_dialog.set_status(text)
@@ -2422,12 +2451,18 @@ class MainWindow(QMainWindow):
     def _on_operation_action_succeeded(self, action: str) -> None:
         self.workspace_page.changes_panel.set_busy(False)
         self.operation_dialog.set_busy(False)
+        if action == "revert" and self._operation_state is not None:
+            self._open_operation_dialog()
+            return
+        if action == "revert":
+            self._pending_workspace_status = operation_success_text(action)
         self.statusBar().showMessage(operation_success_text(action))
 
     def _on_operation_action_failed(self, action: str, failure: TaskFailure) -> None:
         self.workspace_page.changes_panel.set_busy(False)
         self.operation_dialog.set_busy(False)
         titles = {
+            "revert": "Не удалось отменить коммит",
             "continue": "Не удалось продолжить Git-операцию",
             "skip": "Не удалось пропустить шаг Git-операции",
             "abort": "Не удалось отменить Git-операцию",
@@ -2477,12 +2512,13 @@ class MainWindow(QMainWindow):
         if not self._controller.abort_operation():
             self._announce_changes_busy()
 
-    def _confirm_operation(self, confirmation) -> bool:
-        """Подтверждение Abort/Skip с безопасной кнопкой по умолчанию."""
+    def _confirm_operation(self, confirmation: OperationConfirmation) -> bool:
+        """Подтверждение операции с безопасной кнопкой по умолчанию."""
         parent = self.operation_dialog if self.operation_dialog.isVisible() else self
         box = QMessageBox(parent)
         box.setWindowTitle(confirmation.title)
         box.setIcon(QMessageBox.Icon.Warning)
+        box.setTextFormat(Qt.TextFormat.PlainText)
         box.setText(confirmation.question)
         box.setInformativeText(confirmation.warning)
         box.setDetailedText(confirmation.details)
@@ -3108,6 +3144,24 @@ class MainWindow(QMainWindow):
         self._hide_diff_overlay()
         self._pending_worktree_diff_refresh = None
         self.commit_overlay.show_overlay(staged_count=len(panel.staged_files))
+
+    def _on_revert_requested(self, commit: Commit) -> None:
+        repository = self._controller.repository
+        if repository is None:
+            return
+        confirmation = OperationConfirmation(
+            title="Отменить коммит (Revert)",
+            question=f"{commit.subject}\n{commit.hash}",
+            warning=(
+                f"Git создаст новый коммит в текущей ветке «{repository.current_branch}», "
+                "чтобы отменить изменения выбранного коммита."
+            ),
+            details="",
+        )
+        if not self._confirm_operation(confirmation):
+            return
+        if repository is self._controller.repository and not self._controller.revert(commit.hash):
+            self._announce_changes_busy()
 
     def _on_amend_requested(self, head_hash: str) -> None:
         if self._controller.prepare_amend(head_hash):
