@@ -355,6 +355,7 @@ class WorkspacePage(QWidget):
         )
 
         self.top_bar.set_repository(data.repository)
+        self.graph_view.set_amend_head(data.repository.head_commit)
         self.top_bar.set_remotes(data.remotes)
         self._update_top_bar_tracking(data)
         self.graph_view.set_graph(

@@ -168,8 +168,9 @@ def _emit(
     stderr: str,
 ) -> None:
     try:
+        subcommand = git_subcommand(args)
         fields = [
-            f"git {git_subcommand(args)}",
+            f"git {subcommand}",
             f"cwd={_format_cwd(cwd)}",
             f"duration_ms={max(0, int(duration_ms))}",
             f"exit={exit_code}",
@@ -177,7 +178,9 @@ def _emit(
         ]
         if kind:
             fields.append(f"kind={kind}")
-        formatted_stderr = _format_stderr(stderr)
+        # Удалённый сервер или credential helper может включить секрет в
+        # произвольную часть ответа Clone. Для него журналируем лишь вид ошибки.
+        formatted_stderr = "" if subcommand == "clone" else _format_stderr(stderr)
         if formatted_stderr:
             fields.append(f"stderr={formatted_stderr}")
         _logger.log(level, " ".join(fields))

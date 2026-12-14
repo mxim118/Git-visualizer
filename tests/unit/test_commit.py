@@ -6,9 +6,10 @@ from pathlib import Path
 
 import pytest
 
+from git_visualizer.application.errors import AmendUnavailableError, OperationWriteBlockedError
 from git_visualizer.application.services.commit_service import CommitService
 from git_visualizer.domain.enums import FileChangeType
-from git_visualizer.domain.models import ChangedFile, Repository
+from git_visualizer.domain.models import ChangedFile, GitOperationKind, GitOperationState, Repository
 from git_visualizer.infrastructure.git.git_errors import GitCommandError
 from git_visualizer.infrastructure.git.git_repository import (
     GitRepository,
@@ -33,13 +34,14 @@ class RecordingRunner:
     def __init__(self) -> None:
         self.calls: list[dict[str, object]] = []
 
-    def run(self, args, *, cwd=None, check=True, stdin_data=None):
+    def run(self, args, *, cwd=None, check=True, stdin_data=None, timeout=None):
         self.calls.append(
             {
                 "args": list(args),
                 "cwd": cwd,
                 "check": check,
                 "stdin_data": stdin_data,
+                "timeout": timeout,
             }
         )
         return GitResult(command=tuple(args), returncode=0, stdout="", stderr="")
@@ -189,3 +191,126 @@ def test_has_staged_changes_policy() -> None:
     assert CommitService.has_staged_changes((both,)) is True
     assert CommitService.has_staged_changes((unstaged,)) is False
     assert CommitService.has_staged_changes(()) is False
+
+
+ORIGINAL_MESSAGE = "Subject\n\nOriginal body\n\n\nSecond paragraph\n"
+CHANGED_MESSAGE = ORIGINAL_MESSAGE.replace("Original body", "Edited body")
+STAGED = ChangedFile(path="staged.txt", staged_change=FileChangeType.ADDED)
+UNSTAGED = ChangedFile(path="unstaged.txt", unstaged_change=FileChangeType.MODIFIED)
+
+
+class FakeAmendGit(FakeGit):
+    def __init__(self) -> None:
+        super().__init__()
+        self.head: str | None = H
+        self.operation: GitOperationState | None = None
+        self.writable = True
+        self.amend_calls: list[tuple[str | None, float]] = []
+
+    def get_head_commit(self) -> str | None:
+        return self.head
+
+    def get_commit_message(self, head_hash: str) -> str:
+        assert head_hash == H
+        return ORIGINAL_MESSAGE
+
+    def get_operation_state(self, *, timeout: float) -> GitOperationState | None:
+        assert timeout == 120.0
+        return self.operation
+
+    def is_commit_writable(self) -> bool:
+        return self.writable
+
+    def amend_commit(self, *, message: str | None, timeout: float) -> None:
+        self.amend_calls.append((message, timeout))
+
+
+@pytest.mark.parametrize(
+    ("message", "flags"),
+    [(None, ["--no-edit"]), (CHANGED_MESSAGE, ["-F", "-"])],
+)
+def test_repository_amend_uses_agreed_flags_and_stdin(message, flags) -> None:
+    runner = RecordingRunner()
+    repository = GitRepository(runner, Path("repo"))
+
+    repository.amend_commit(message=message, timeout=120.0)
+
+    assert runner.calls == [{
+        "args": ["-c", "commit.cleanup=verbatim", "commit", "--amend", *flags],
+        "cwd": Path("repo"),
+        "check": True,
+        "stdin_data": message,
+        "timeout": 120.0,
+    }]
+
+
+@pytest.mark.parametrize("changes", [(), (UNSTAGED,)])
+def test_amend_rejects_unchanged_message_and_accepts_body_edit(changes) -> None:
+    git = FakeAmendGit()
+    git.status = changes
+    service = build_service(git)
+    preview = service.prepare_amend(REPOSITORY, H)
+    assert preview.message == ORIGINAL_MESSAGE
+    assert preview.staged_count == 0
+
+    with pytest.raises(AmendUnavailableError, match="no_changes"):
+        service.amend(REPOSITORY, H, preview.message)
+    assert git.amend_calls == []
+
+    service.amend(REPOSITORY, H, CHANGED_MESSAGE)
+    assert git.amend_calls == [(CHANGED_MESSAGE, 120.0)]
+
+
+def test_amend_uses_no_edit_when_only_index_changed() -> None:
+    git = FakeAmendGit()
+    git.status = (STAGED, UNSTAGED)
+    service = build_service(git)
+    preview = service.prepare_amend(REPOSITORY, H)
+
+    service.amend(REPOSITORY, H, preview.message)
+
+    assert preview.staged_count == 1
+    assert git.amend_calls == [(None, 120.0)]
+
+
+def test_amend_rejects_blank_message_before_requesting_git() -> None:
+    def factory(path):
+        pytest.fail("blank message reached Git")
+
+    with pytest.raises(ValueError, match="Commit message"):
+        CommitService(factory).amend(REPOSITORY, H, "  \t\n")
+
+
+@pytest.mark.parametrize(
+    ("attribute", "value", "reason"),
+    [
+        ("head", None, "no_head"),
+        ("head", "4" * 40, "head_changed"),
+        ("status", (STAGED, ChangedFile(path="conflict", is_conflicted=True)), "unmerged_files"),
+        ("writable", False, "not_writable"),
+        ("status", (UNSTAGED,), "no_changes"),
+    ],
+)
+def test_amend_rechecks_preconditions_after_preview(attribute, value, reason) -> None:
+    git = FakeAmendGit()
+    git.status = (STAGED,)
+    service = build_service(git)
+    preview = service.prepare_amend(REPOSITORY, H)
+    setattr(git, attribute, value)
+
+    with pytest.raises(AmendUnavailableError, match=reason):
+        service.amend(REPOSITORY, H, preview.message)
+    assert git.amend_calls == []
+
+
+@pytest.mark.parametrize("kind", list(GitOperationKind))
+def test_amend_rechecks_operation_markers_after_preview(kind) -> None:
+    git = FakeAmendGit()
+    service = build_service(git)
+    service.prepare_amend(REPOSITORY, H)
+    git.operation = GitOperationState(kind=kind)
+
+    with pytest.raises(OperationWriteBlockedError) as error:
+        service.amend(REPOSITORY, H, CHANGED_MESSAGE)
+    assert error.value.state is git.operation
+    assert git.amend_calls == []

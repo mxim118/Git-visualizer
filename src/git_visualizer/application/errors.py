@@ -32,6 +32,32 @@ INIT_CONFIRMATION_DIRECTORY_MISSING = "missing"
 INIT_CONFIRMATION_DIRECTORY_NOT_EMPTY = "not_empty"
 
 
+class AmendUnavailableError(ValueError):
+    """Предусловие изменения текущего HEAD не выполнено."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__(f"Amend unavailable: {reason}")
+
+
+class CloneValidationError(ValueError):
+    """Проверка входных данных Clone до запуска команды клонирования."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class RepositoryCloneError(Exception):
+    """Отказ Clone или открытия результата с путём для ручной проверки."""
+
+    def __init__(self, reason: str, *, path: Path, target_exists: bool) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.path = path
+        self.target_exists = target_exists
+
+
 class RepositoryInitError(Exception):
     """Базовый класс отказов при создании нового репозитория (FR-REPO-08).
 

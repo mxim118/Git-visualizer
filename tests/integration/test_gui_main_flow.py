@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import time
+from threading import Event
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from git_visualizer.application.errors import NotAGitRepositoryError
@@ -32,6 +35,7 @@ from git_visualizer.infrastructure.git.git_runner import GitRunner
 from git_visualizer.presentation.controllers.repository_controller import (
     RepositoryController,
 )
+from git_visualizer.presentation.dialogs.clone_repository_dialog import CloneRepositoryDialog
 from git_visualizer.presentation.error_texts import user_message
 from git_visualizer.presentation.windows.main_window import MainWindow
 
@@ -71,6 +75,127 @@ def build_controller() -> RepositoryController:
         identity_service=IdentityService(factory),
         git_environment_service=GitEnvironmentService(runner),
     )
+
+
+def test_clone_dialog_opens_and_remembers_local_repository(
+    qt_app, make_repo, monkeypatch, app_settings, tmp_path
+):
+    source = make_repo("источник с пробелами")
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    target = parent / "клон вручную"
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(parent))
+    entered = Event()
+    release = Event()
+    clone = GitRepository.clone_repository
+
+    def slow_clone(self, **kwargs):
+        entered.set()
+        if not release.wait(10.0):
+            raise RuntimeError("The test did not release Clone")
+        clone(self, **kwargs)
+
+    monkeypatch.setattr(GitRepository, "clone_repository", slow_clone)
+    window = MainWindow(build_controller(), app_settings)
+    window.show()
+    try:
+        window.start_screen.clone_button.click()
+        dialog = window.findChild(CloneRepositoryDialog)
+        assert dialog is not None
+        dialog.source_edit.setText(str(source))
+        dialog.parent_button.click()
+        assert dialog.destination_edit.text() == str(parent / source.name)
+        assert dialog.destination_edit.selectedText() == source.name
+        QTest.keyClick(dialog.destination_edit, Qt.Key.Key_Backspace)
+        dialog.destination_edit.insert(target.name)
+        assert dialog.destination_edit.text() == str(target)
+        dialog.clone_button.click()
+
+        wait_until(qt_app, entered.is_set)
+        assert dialog.is_running
+        assert dialog.progress.isVisible()
+        assert (dialog.progress.minimum(), dialog.progress.maximum()) == (0, 0)
+        assert "Клонирование репозитория" in dialog.status_label.text()
+        assert str(target) in dialog.status_label.text()
+        assert not dialog.clone_button.isEnabled()
+        assert not dialog.cancel_button.isEnabled()
+        assert not window.start_screen.clone_button.isEnabled()
+        assert not window.start_screen.open_button.isEnabled()
+        assert app_settings.recent_repositories() == ()
+
+        QTest.keyClick(dialog, Qt.Key.Key_Escape)
+        assert not dialog.close()
+        assert not window.close()
+        assert dialog.isVisible()
+        assert dialog.is_running
+        assert "отмен" not in dialog.status_label.text().lower()
+        assert not window.controller.clone_repository(source=str(source), destination=str(target))
+
+        tick = Event()
+        QTimer.singleShot(0, tick.set)
+        wait_until(qt_app, tick.is_set)
+        release.set()
+        wait_until(
+            qt_app, lambda: window.workspace_page.workspace_data is not None
+        )
+
+        assert window.controller.repository.path == target
+        assert window.start_screen.recent_repositories == (str(target),)
+        assert tuple(app_settings.recent_repositories()) == (str(target),)
+        assert window.findChild(CloneRepositoryDialog) is None
+    finally:
+        release.set()
+        if (dialog := window.findChild(CloneRepositoryDialog)) is not None and dialog.is_running:
+            wait_until(qt_app, lambda: window.start_screen.clone_button.isEnabled())
+        window.close()
+
+
+def test_clone_dialog_open_failure_keeps_partial_target_and_recents(
+    qt_app, monkeypatch, app_settings, tmp_path
+):
+    old = tmp_path / "recent"
+    old.mkdir()
+    app_settings.add_recent_repository(str(old))
+    target = tmp_path / "invalid clone"
+
+    def invalid_result(self, *, source, destination, timeout):
+        destination.mkdir()
+        (destination / "keep").touch()
+
+    monkeypatch.setattr(GitRepository, "clone_repository", invalid_result)
+    window = MainWindow(build_controller(), app_settings)
+    window.show()
+    try:
+        window.start_screen.clone_button.click()
+        dialog = window.findChild(CloneRepositoryDialog)
+        assert dialog is not None
+        dialog.source_edit.setText("https://user:example-secret@example.test/repo")
+        dialog.destination_edit.setText(str(target))
+        dialog.clone_button.click()
+        wait_until(qt_app, lambda: not dialog.is_running)
+
+        assert "example-secret" not in dialog.status_label.text()
+        assert not target.exists()
+        assert dialog.clone_button.isEnabled()
+
+        dialog.source_edit.setText("https://example.test/repo")
+        dialog.clone_button.click()
+        wait_until(qt_app, lambda: not dialog.is_running)
+
+        assert window.controller.repository is None
+        assert window.stack.currentWidget() is window.start_screen
+        assert window.start_screen.recent_repositories == (str(old),)
+        assert tuple(app_settings.recent_repositories()) == (str(old),)
+        assert (target / "keep").is_file()
+        assert str(target) in dialog.status_label.text()
+        assert "открыть репозиторий" in dialog.status_label.text()
+        assert "Проверьте путь вручную" in dialog.status_label.text()
+        assert dialog.clone_button.isEnabled()
+        assert not dialog.progress.isVisible()
+        QTest.keyClick(dialog, Qt.Key.Key_Escape)
+        wait_until(qt_app, lambda: window.findChild(CloneRepositoryDialog) is None)
+    finally:
+        window.close()
 
 
 def test_real_git_version_is_supported() -> None:

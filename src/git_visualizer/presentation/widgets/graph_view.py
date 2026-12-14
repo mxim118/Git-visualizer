@@ -149,6 +149,7 @@ class GraphView(QGraphicsView):
     # Контекстное меню узла: выбрать коммит как точку A или сравнить с ней (FR-DIFF-09).
     compare_base_requested = Signal(str)
     compare_with_base_requested = Signal(str)
+    amend_requested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -165,6 +166,8 @@ class GraphView(QGraphicsView):
         # Выбранная точка сравнения A: нужна только для доступности действия
         # «Сравнить с A» в контекстном меню. Само состояние ведёт MainWindow.
         self._compare_base_hash: str | None = None
+        self._amend_head: str | None = None
+        self._amend_enabled = False
         self._panning = False
         self._pan_start = QPoint()
         # Нажатие ЛКМ по пустому месту сначала считается возможным кликом:
@@ -209,7 +212,7 @@ class GraphView(QGraphicsView):
         self._build_index = 0
         self._build_fit = False
         self._pending_view_state: GraphViewState | None = None
-        self._pending_selection_hash: str | None = None
+        self._pending_selection: tuple[str, bool] | None = None
         self._build_timer = QTimer(self)
         self._build_timer.setSingleShot(True)
         self._build_timer.timeout.connect(self._build_next_chunk)
@@ -445,10 +448,11 @@ class GraphView(QGraphicsView):
             self._update_scene_rect()
             self.viewport().update()
 
-        pending_selection = self._pending_selection_hash
-        self._pending_selection_hash = None
+        pending_selection = self._pending_selection
+        self._pending_selection = None
         if pending_selection is not None and self._selected_hash is None:
-            self.select_commit(pending_selection)
+            commit_hash, emit_signal = pending_selection
+            self.select_commit(commit_hash, emit_signal=emit_signal)
 
         self._build_nodes = ()
         self._build_nodes_by_hash = {}
@@ -464,6 +468,8 @@ class GraphView(QGraphicsView):
     def clear(self) -> None:
         """Очищает сцену и показывает пустое состояние."""
         self._compare_base_hash = None
+        self._amend_head = None
+        self._amend_enabled = False
         self._reset_scene()
         self._show_empty_state()
 
@@ -570,7 +576,7 @@ class GraphView(QGraphicsView):
         item = self._node_items.get(commit_hash)
         if item is None:
             if self._building:
-                self._pending_selection_hash = commit_hash
+                self._pending_selection = (commit_hash, emit_signal)
             return False
         self._select_commit(item, emit=emit_signal)
         return True
@@ -668,14 +674,14 @@ class GraphView(QGraphicsView):
         """Hash точки A или ``None``, если точка не выбрана."""
         return self._compare_base_hash
 
-    def build_commit_menu(self, commit_hash: str) -> QMenu:
-        """Создаёт контекстное меню узла коммита (FR-DIFF-09).
+    def set_amend_head(self, head_hash: str | None) -> None:
+        self._amend_head = head_hash
 
-        Пункты: «Выбрать как A» и «Сравнить с A». Сравнение с самим собой
-        недоступно: для узла A действие отключено, а без выбранной точки A —
-        отключено на любом узле. Меню только испускает сигналы; проверку и
-        запуск сравнения выполняет MainWindow/Application.
-        """
+    def set_amend_enabled(self, enabled: bool) -> None:
+        self._amend_enabled = enabled
+
+    def build_commit_menu(self, commit_hash: str) -> QMenu:
+        """Создаёт действия сравнения и Amend для узла текущего HEAD."""
         menu = QMenu(self)
         choose_action = menu.addAction("Выбрать как A")
         choose_action.setObjectName("graph_choose_compare_base")
@@ -698,6 +704,14 @@ class GraphView(QGraphicsView):
         compare_action.triggered.connect(
             lambda _checked=False, h=commit_hash: self.compare_with_base_requested.emit(h)
         )
+        if commit_hash == self._amend_head:
+            menu.addSeparator()
+            amend_action = menu.addAction("Изменить последний коммит (Amend)")
+            amend_action.setObjectName("graph_amend_commit")
+            amend_action.setEnabled(self._amend_enabled)
+            amend_action.triggered.connect(
+                lambda _checked=False, h=commit_hash: self.amend_requested.emit(h)
+            )
         return menu
 
     def _ensure_labels_visible(self) -> None:
@@ -891,7 +905,7 @@ class GraphView(QGraphicsView):
         self._build_index = 0
         self._build_fit = False
         self._pending_view_state = None
-        self._pending_selection_hash = None
+        self._pending_selection = None
         self._node_items.clear()
         self._edge_items.clear()
         self._label_items.clear()
@@ -1112,7 +1126,7 @@ class GraphView(QGraphicsView):
         self._scene.clearSelection()
         item.setSelected(True)
         self._selected_hash = item.commit_hash
-        self._pending_selection_hash = None
+        self._pending_selection = None
         if self._overview_item is not None:
             self._overview_item.set_selection(item.scenePos())
         if emit:
@@ -1121,7 +1135,7 @@ class GraphView(QGraphicsView):
     def _clear_selection(self) -> None:
         self._scene.clearSelection()
         self._selected_hash = None
-        self._pending_selection_hash = None
+        self._pending_selection = None
         if self._overview_item is not None:
             self._overview_item.set_selection(None)
 

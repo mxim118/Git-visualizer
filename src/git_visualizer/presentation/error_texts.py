@@ -8,6 +8,9 @@
 from __future__ import annotations
 
 from git_visualizer.application.errors import (
+    AmendUnavailableError,
+    CloneValidationError,
+    RepositoryCloneError,
     BareRepositoryNotSupportedError,
     BranchAlreadyExistsError,
     BranchInUseError,
@@ -124,6 +127,42 @@ _TAG_NAME_RULES_TEXT = (
 )
 
 
+def clone_user_message(error: BaseException, *, destination: str = "") -> str:
+    """Сообщение Clone без произвольного вывода Git и адреса источника."""
+    reasons = {
+        "source_empty": "Укажите URL или путь источника.",
+        "source_too_long": "Адрес источника должен содержать не более 2048 символов.",
+        "source_control": "Удалите управляющие символы из адреса источника.",
+        "source_format": "Укажите корректный HTTPS, SSH или локальный путь.",
+        "source_credentials": (
+            "Укажите адрес без пароля и токенов, "
+            "а для HTTPS также без имени пользователя. Используйте Git credential helper или SSH agent."
+        ),
+        "local_source_invalid": "Укажите путь к существующему локальному Git-репозиторию.",
+        "target_invalid": "Укажите полный путь к новой папке назначения.",
+        "target_exists": "Папка назначения или другой объект с таким именем уже существует.",
+        "target_inside_source": "Папка назначения должна быть за пределами исходного репозитория.",
+        "parent_missing": "Выберите существующую родительскую папку.",
+        "parent_not_writable": "Нет доступа на запись в родительскую папку. Выберите другую папку.",
+        "timeout": "Истекло время ожидания Git.",
+        "network_error": "Git не удалось подключиться к источнику. Проверьте адрес и соединение.",
+        "remote_not_found": "Git не нашёл репозиторий по указанному адресу.",
+        "authentication_failed": "Git не удалось войти. Проверьте Git credential helper или SSH agent.",
+        "permission_denied": "Git не получил доступ к источнику или папке назначения.",
+        "open_failed": "Клонирование закончилось, но открыть репозиторий в указанной папке не удалось.",
+        "git_not_found": _GIT_NOT_FOUND_TEXT,
+    }
+    if isinstance(error, (CloneValidationError, RepositoryCloneError)):
+        message = reasons.get(error.reason, "Git не смог клонировать репозиторий.")
+        if isinstance(error, RepositoryCloneError):
+            folder_status = "Папка может содержать неполный результат." if error.target_exists else (
+                "После завершения Git папка не обнаружена."
+            )
+            return f"{message}\n\nПуть назначения: «{error.path}».\n{folder_status} Проверьте путь вручную."
+        return message
+    return f"Не удалось клонировать репозиторий. Проверьте путь назначения вручную.\n«{destination}»."
+
+
 def user_message(error: BaseException) -> str:
     """Понятное пользователю русское сообщение для известной ошибки."""
     if isinstance(error, PathDoesNotExistError):
@@ -227,6 +266,14 @@ def user_message(error: BaseException) -> str:
             "Не удалось подготовить частичное изменение: выбранный hunk или "
             "структура diff некорректны. Обновите diff и повторите выбор."
         )
+    if isinstance(error, AmendUnavailableError):
+        return {
+            "no_head": "В репозитории ещё нет коммитов.",
+            "head_changed": "Текущий HEAD изменился. Откройте Amend для нового HEAD.",
+            "unmerged_files": "В индексе остались файлы с конфликтами.",
+            "not_writable": _REPOSITORY_NOT_WRITABLE_TEXT,
+            "no_changes": "Измените сообщение или добавьте файлы в индекс.",
+        }[error.reason]
     if isinstance(error, OperationWriteBlockedError):
         return operation_write_blocked_text(error.state)
     if isinstance(error, OperationNotAvailableError):
@@ -307,6 +354,8 @@ def commit_user_message(error: BaseException) -> str:
     маркера, поэтому без этого пользователь увидел бы её только в «Подробнее».
     Полные stdout/stderr и команда по-прежнему доступны в ``technical_details``.
     """
+    if isinstance(error, AmendUnavailableError):
+        return user_message(error)
     if isinstance(error, ValueError):
         return _COMMIT_VALIDATION_TEXT
     if isinstance(error, GitCommandError):

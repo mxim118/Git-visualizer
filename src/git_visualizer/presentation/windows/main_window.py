@@ -47,6 +47,7 @@ from git_visualizer.application.services.changes_service import (
     ChangesService,
     PartialStageResult,
 )
+from git_visualizer.application.services.commit_service import AmendPreview
 from git_visualizer.application.services.history_service import FileHistoryPage
 from git_visualizer.application.services.identity_service import (
     IdentityUpdateResult,
@@ -86,6 +87,7 @@ from git_visualizer.presentation.controllers.repository_controller import (
     StashOperationContext,
     WorkspaceData,
 )
+from git_visualizer.presentation.dialogs.clone_repository_dialog import CloneRepositoryDialog
 from git_visualizer.presentation.dialogs.git_operation_dialog import GitOperationDialog
 from git_visualizer.presentation.dialogs.identity_dialog import IdentityDialog
 from git_visualizer.presentation.dialogs.remote_settings_dialog import (
@@ -458,6 +460,8 @@ class MainWindow(QMainWindow):
         self._workspace_update_in_progress = False
         # Сообщение, которое нужно показать после перезагрузки после смены HEAD.
         self._pending_workspace_status: str | None = None
+        self._amend_reload_head: str | None = None
+        self._amend_replace_selection = False
         # Контекст и результат последней сетевой операции.
         self._remote_context: RemoteOperationContext | None = None
         self._pending_remote_result: RemoteOperationResult | None = None
@@ -465,6 +469,7 @@ class MainWindow(QMainWindow):
         self._remote_settings_dialog: RemoteSettingsDialog | None = None
         # Открытое немодальное окно Git Identity.
         self._identity_dialog: IdentityDialog | None = None
+        self._clone_dialog: CloneRepositoryDialog | None = None
         # После успешной настройки remote окно остаётся занятым до перезагрузки.
         self._pending_remote_configuration_refresh = False
         # Окно закрывается: повторные closeEvent игнорируются, а модальные
@@ -500,6 +505,10 @@ class MainWindow(QMainWindow):
         идёт с живым событийным циклом и индикатором — окно не замирает до
         сетевого таймаута (120 с у Fetch/Pull/Push).
         """
+        if self._clone_dialog is not None and self._clone_dialog.is_running:
+            self._clone_dialog.raise_()
+            event.ignore()
+            return
         if self._closing:
             # Повторный closeEvent во время ожидания (например, Alt+F4).
             event.accept()
@@ -655,6 +664,7 @@ class MainWindow(QMainWindow):
         self.start_screen.create_repository_requested.connect(
             self._choose_new_repository
         )
+        self.start_screen.clone_repository_requested.connect(self._show_clone_dialog)
         self.start_screen.recent_repository_requested.connect(
             self._open_recent_repository
         )
@@ -809,6 +819,9 @@ class MainWindow(QMainWindow):
         self.workspace_page.older_history_requested.connect(
             self._on_load_older_history
         )
+        self.workspace_page.graph_view.amend_requested.connect(
+            self._write_action(self._on_amend_requested)
+        )
         self.commit_overlay.submitted.connect(
             self._write_action(self._on_commit_submitted)
         )
@@ -836,6 +849,7 @@ class MainWindow(QMainWindow):
             self._on_repository_initialized
         )
         self._controller.init_failed.connect(self._on_init_failed)
+        self._controller.clone_failed.connect(self._on_clone_failed)
         self._controller.history_loading.connect(self._on_history_loading)
         self._controller.repository_loaded.connect(self._on_workspace_loaded)
         self._controller.load_failed.connect(self._on_load_failed)
@@ -936,6 +950,8 @@ class MainWindow(QMainWindow):
         self._controller.stash_content_failed.connect(
             self._on_stash_content_failed
         )
+        self._controller.amend_prepared.connect(self._on_amend_prepared)
+        self._controller.amend_prepare_failed.connect(self._on_amend_prepare_failed)
         self._controller.commit_started.connect(self._on_commit_started)
         self._controller.commit_succeeded.connect(self._on_commit_succeeded)
         self._controller.commit_failed.connect(self._on_commit_failed)
@@ -1019,6 +1035,34 @@ class MainWindow(QMainWindow):
         )
         if path:
             self._start_repository_init(path)
+
+    def _show_clone_dialog(self) -> None:
+        if self._clone_dialog is not None:
+            self._clone_dialog.raise_()
+            return
+        dialog = CloneRepositoryDialog(self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.clone_requested.connect(self._start_repository_clone)
+        dialog.finished.connect(self._forget_clone_dialog)
+        self._clone_dialog = dialog
+        dialog.open()
+
+    def _forget_clone_dialog(self) -> None:
+        self._clone_dialog = None
+
+    def _start_repository_clone(self, source: str, destination: str) -> None:
+        dialog = self._clone_dialog
+        if dialog is None or dialog.is_running:
+            return
+        if self._controller.clone_repository(source=source, destination=destination):
+            dialog.start_clone(destination)
+            self.statusBar().showMessage("Клонирование репозитория…")
+
+    def _on_clone_failed(self, failure: TaskFailure) -> None:
+        self.start_screen.set_open_enabled(True)
+        self.statusBar().showMessage("Не удалось клонировать репозиторий.")
+        if self._clone_dialog is not None:
+            self._clone_dialog.clone_failed(failure.exception)
 
     def _start_repository_init(
         self, path: str, *, confirmed: bool = False
@@ -1416,6 +1460,7 @@ class MainWindow(QMainWindow):
     # --- открытие и закрытие репозитория ---
 
     def _on_repository_opening(self, path: str) -> None:
+        self._amend_reload_head = None
         self._hide_diff_overlay()
         self.commit_overlay.hide_overlay()
         self._close_remote_settings_dialog()
@@ -1448,6 +1493,9 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Открытие репозитория: {path}…")
 
     def _on_repository_opened(self, repository: Repository) -> None:
+        if self._clone_dialog is not None and self._clone_dialog.is_running:
+            self._pending_workspace_status = f"Репозиторий клонирован в «{repository.path}»."
+            self._clone_dialog.clone_succeeded()
         self._current_repository_path = str(repository.path)
         self.setWindowTitle(f"{_WINDOW_TITLE} — {repository.name}")
         self.workspace_page.set_repository(repository)
@@ -1535,6 +1583,7 @@ class MainWindow(QMainWindow):
         self._show_error("Не удалось открыть репозиторий", error)
 
     def _on_repository_closed(self) -> None:
+        self._amend_reload_head = None
         self._hide_diff_overlay()
         self.commit_overlay.hide_overlay()
         self._close_remote_settings_dialog()
@@ -1576,10 +1625,24 @@ class MainWindow(QMainWindow):
     def _on_workspace_loaded(self, data: WorkspaceData) -> None:
         # Положение графа до перезагрузки: сохраняем его, чтобы обновление истории
         # или смена HEAD не сбрасывали вид на «вписать заново».
-        previous_view = self.workspace_page.graph_view.view_state()
+        graph = self.workspace_page.graph_view
+        previous_view = graph.view_state()
+        amend_head = self._amend_reload_head
+        self._amend_reload_head = None
+        selection = self.selected_commit_hash if amend_head is not None else None
+        if (
+            amend_head is not None
+            and selection == amend_head
+            and self._amend_replace_selection
+        ):
+            selection = data.repository.head_commit
+        if self.commit_overlay.amend_head not in (None, data.repository.head_commit):
+            self.commit_overlay.hide_overlay()
         self._workspace_update_in_progress = True
         try:
             self.workspace_page.set_workspace_data(data)
+            if selection is not None:
+                graph.select_commit(selection, emit_signal=True)
             # Полная загрузка могла обогнать незавершённую догрузку страницы
             # (контроллер отбрасывает её результат по сессии): снимаем её индикацию.
             self.workspace_page.set_history_loading(False)
@@ -1624,6 +1687,7 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, self._continue_pending_reveal)
 
     def _on_load_failed(self, failure: TaskFailure) -> None:
+        self._amend_reload_head = None
         self._pending_workspace_status = None
         self._pending_reveal = None
         self._reset_branch_operation()
@@ -2267,6 +2331,7 @@ class MainWindow(QMainWindow):
     def _on_changes_loading(self) -> None:
         self.workspace_page.changes_panel.set_loading()
         self.operation_dialog.set_loading()
+        self.workspace_page.graph_view.set_amend_enabled(False)
         self.statusBar().showMessage("Загрузка изменений…")
 
     def _on_changes_loaded(self, changes: tuple[ChangedFile, ...]) -> None:
@@ -2338,6 +2403,11 @@ class MainWindow(QMainWindow):
         self._operation_state = state
         panel = self.workspace_page.changes_panel
         panel.set_operation_state(state)
+        amend_blocked = state is not None or bool(panel.conflicted_files)
+        self.commit_overlay.set_amend_blocked(amend_blocked)
+        self.workspace_page.graph_view.set_amend_enabled(
+            not amend_blocked and not self.commit_overlay.is_busy
+        )
         self.operation_dialog.set_snapshot(state, panel.conflicted_files)
         if state is not None:
             self.statusBar().showMessage(operation_status_text(state))
@@ -3039,13 +3109,36 @@ class MainWindow(QMainWindow):
         self._pending_worktree_diff_refresh = None
         self.commit_overlay.show_overlay(staged_count=len(panel.staged_files))
 
+    def _on_amend_requested(self, head_hash: str) -> None:
+        if self._controller.prepare_amend(head_hash):
+            self.statusBar().showMessage("Проверка возможности Amend…")
+        else:
+            self.statusBar().showMessage("Подождите завершения текущей операции.")
+
+    def _on_amend_prepared(self, preview: AmendPreview) -> None:
+        self._hide_diff_overlay()
+        self._pending_worktree_diff_refresh = None
+        self.commit_overlay.show_overlay(staged_count=preview.staged_count, amend=preview)
+
+    def _on_amend_prepare_failed(self, failure: TaskFailure) -> None:
+        self._show_error("Не удалось открыть Amend", failure.exception)
+
     def _on_commit_submitted(self, message: str) -> None:
         """Запускает коммит staged changes в фоне."""
         if self._controller.repository is None:
             self.commit_overlay.hide_overlay()
             return
         self._hide_diff_overlay()
-        if not self._controller.commit(message):
+        amend_head = self.commit_overlay.amend_head
+        self._amend_replace_selection = (
+            amend_head is not None and self.selected_commit_hash == amend_head
+        )
+        submitted = (
+            self._controller.commit(message)
+            if amend_head is None
+            else self._controller.commit(message, amend_head=amend_head)
+        )
+        if not submitted:
             self.commit_overlay.set_busy(False)
             self.statusBar().showMessage(
                 "Другая операция с индексом уже выполняется…"
@@ -3054,22 +3147,38 @@ class MainWindow(QMainWindow):
     def _on_commit_started(self) -> None:
         self.workspace_page.changes_panel.set_busy(True)
         self.commit_overlay.set_busy(True)
-        self.statusBar().showMessage("Создание коммита…")
+        self.workspace_page.graph_view.set_amend_enabled(False)
+        self.statusBar().showMessage(
+            "Изменение последнего коммита…"
+            if self.commit_overlay.amend_head is not None
+            else "Создание коммита…"
+        )
 
     def _on_commit_succeeded(self) -> None:
         # Сообщение больше не нужно; контроллер сразу переоткрывает репозиторий
         # и заново загружает историю, граф, refs и Changes.
+        self._amend_reload_head = self.commit_overlay.amend_head
         self.commit_overlay.hide_overlay()
-        self.statusBar().showMessage("Коммит создан. Обновление данных…")
+        self.statusBar().showMessage(
+            "Последний коммит изменён. Обновление данных…"
+            if self._amend_reload_head is not None
+            else "Коммит создан. Обновление данных…"
+        )
 
     def _on_commit_failed(self, failure: TaskFailure) -> None:
         panel = self.workspace_page.changes_panel
         panel.set_busy(False)
         # Окно не закрываем: сообщение сохраняется, чтобы можно было повторить.
         self.commit_overlay.set_busy(False)
-        self.statusBar().showMessage("Не удалось создать коммит.")
+        self._amend_reload_head = self.commit_overlay.amend_head
+        title = (
+            "Не удалось изменить последний коммит"
+            if self._amend_reload_head is not None
+            else "Не удалось создать коммит"
+        )
+        self.statusBar().showMessage(f"{title}.")
         self._show_error(
-            "Не удалось создать коммит",
+            title,
             failure.exception,
             message=commit_user_message(failure.exception),
         )

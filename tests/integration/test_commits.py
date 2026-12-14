@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import os
 import time
 from collections.abc import Callable
 from pathlib import Path
+from stat import S_IREAD, S_IWRITE
 
 import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QFileDialog
 
+from git_visualizer.application.errors import AmendUnavailableError, OperationWriteBlockedError
 from git_visualizer.application.services.branch_service import BranchService
 from git_visualizer.application.services.changes_service import ChangesService
 from git_visualizer.application.services.commit_service import CommitService
@@ -23,8 +28,8 @@ from git_visualizer.application.services.operation_service import GitOperationSe
 from git_visualizer.application.services.repository_service import RepositoryService
 from git_visualizer.application.services.tag_service import TagService
 from git_visualizer.application.services.remote_service import RemoteService
-from git_visualizer.domain.models import Repository
-from git_visualizer.infrastructure.git.git_errors import GitCommandError, GitErrorKind
+from git_visualizer.domain.models import GitOperationKind, Repository
+from git_visualizer.infrastructure.git.git_errors import GitCommandError, GitErrorKind, GitTimeoutError
 from git_visualizer.infrastructure.git.git_repository import GitRepository
 from git_visualizer.infrastructure.git.git_runner import GitRunner
 from git_visualizer.presentation.controllers.repository_controller import (
@@ -549,3 +554,314 @@ def test_gui_commit_error_without_author_keeps_application_alive(
         assert git(path, "log", "-1", "--format=%s").strip() == "commit 0"
     finally:
         window.close()
+
+
+AMEND_MESSAGE = "Первая строка\nВторая строка заголовка\n\nТело\n\n\nКонец\n\n"
+
+
+def raw_commit_message(git: Git, path: Path) -> str:
+    return git(path, "cat-file", "commit", "HEAD").split("\n\n", 1)[1]
+
+
+def test_amend_no_edit_keeps_message_and_author_and_commits_only_index(
+    make_repo: MakeRepo, git: Git
+) -> None:
+    path = make_repo("amend-no-edit", commits=2)
+    configure_author(git, path)
+    git(path, "-c", "commit.cleanup=verbatim", "commit", "--amend", "-F", "-", stdin=AMEND_MESSAGE)
+    repository, service = load(path)
+    old_head = repository.head_commit
+    original_author = git(path, "log", "-1", "--format=%an <%ae> %aI")
+    original_parents = git(path, "log", "-1", "--format=%P")
+    git(path, "config", "user.name", "Amend Committer")
+    git(path, "config", "user.email", "committer@example.com")
+    git(path, "config", "commit.cleanup", "strip")
+    git(path, "tag", "original")
+    git(path, "update-ref", "refs/remotes/origin/main", "HEAD")
+    (path / "file1.txt").write_text("staged version\n", encoding="utf-8")
+    (path / "staged.txt").write_text("new staged file\n", encoding="utf-8")
+    git(path, "add", "--", "file1.txt", "staged.txt")
+    (path / "file1.txt").write_text("unstaged version\n", encoding="utf-8")
+    (path / "file0.txt").write_text("other unstaged change\n", encoding="utf-8")
+    (path / "untracked.txt").write_text("untracked\n", encoding="utf-8")
+
+    preview = service.prepare_amend(repository, old_head)
+    assert preview.message == AMEND_MESSAGE
+    assert preview.staged_count == 2
+    service.amend(repository, old_head, preview.message)
+
+    assert git(path, "rev-parse", "HEAD").strip() != old_head
+    assert git(path, "rev-parse", "original", "refs/remotes/origin/main").splitlines() == [
+        old_head, old_head
+    ]
+    assert git(path, "log", "-1", "--format=%an <%ae> %aI") == original_author
+    assert git(path, "log", "-1", "--format=%cn").strip() == "Amend Committer"
+    assert git(path, "log", "-1", "--format=%P") == original_parents
+    assert raw_commit_message(git, path) == AMEND_MESSAGE
+    assert git(path, "show", "HEAD:file1.txt").splitlines() == ["staged version"]
+    assert git(path, "show", "HEAD:file0.txt").splitlines() == ["0"]
+    assert "staged.txt" in git(path, "ls-tree", "--name-only", "HEAD").splitlines()
+    assert "untracked.txt" not in git(path, "ls-tree", "--name-only", "HEAD").splitlines()
+    assert set(git(path, "status", "--porcelain").splitlines()) == {
+        " M file0.txt", " M file1.txt", "?? untracked.txt"
+    }
+
+
+def test_amend_message_only_preserves_tree_dirty_worktree_and_multiline_text(
+    make_repo: MakeRepo, git: Git
+) -> None:
+    path = make_repo("amend-message-only")
+    configure_author(git, path)
+    git(path, "config", "commit.cleanup", "strip")
+    original_tree = git(path, "rev-parse", "HEAD^{tree}")
+    (path / "file0.txt").write_text("unstaged\n", encoding="utf-8")
+    (path / "untracked.txt").write_text("untracked\n", encoding="utf-8")
+    repository, service = load(path)
+    head = repository.head_commit
+    preview = service.prepare_amend(repository, head)
+
+    assert preview.staged_count == 0
+    with pytest.raises(AmendUnavailableError, match="no_changes"):
+        service.amend(repository, head, preview.message)
+    with pytest.raises(ValueError, match="Commit message"):
+        service.amend(repository, head, " \n\t")
+    assert git(path, "rev-parse", "HEAD").strip() == head
+
+    service.amend(repository, head, AMEND_MESSAGE)
+
+    assert git(path, "rev-parse", "HEAD").strip() != head
+    assert git(path, "rev-parse", "HEAD^{tree}") == original_tree
+    assert git(path, "status", "--porcelain").splitlines() == [" M file0.txt", "?? untracked.txt"]
+    assert raw_commit_message(git, path) == AMEND_MESSAGE
+
+
+def test_amend_executes_at_detached_head_in_linked_worktree(
+    tmp_path: Path, make_repo: MakeRepo, git: Git
+) -> None:
+    path = make_repo("amend-shared")
+    configure_author(git, path)
+    linked = tmp_path / "linked worktree"
+    git(path, "worktree", "add", "--detach", str(linked), "HEAD")
+    repository, service = load(linked)
+    head = repository.head_commit
+    assert repository.is_detached
+    assert service.prepare_amend(repository, head).staged_count == 0
+
+    service.amend(repository, head, AMEND_MESSAGE)
+
+    assert git(path, "rev-parse", "HEAD").strip() == head
+    assert git(linked, "rev-parse", "HEAD").strip() != head
+    assert raw_commit_message(git, linked) == AMEND_MESSAGE
+
+
+@pytest.mark.parametrize("reason", ["hook", "identity", "empty_tree"])
+def test_amend_propagates_git_failure_with_diagnostic(
+    reason: str, make_repo: MakeRepo, git: Git, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = make_repo("amend-failure")
+    configure_author(git, path)
+    if reason == "hook":
+        hooks = path / ".git" / "hooks"
+        hook = hooks / "pre-commit"
+        hook.write_bytes(b"#!/bin/sh\necho 'test hook rejected amend' >&2\nexit 1\n")
+        hook.chmod(0o755)
+    elif reason == "identity":
+        for variable in ("GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL"):
+            monkeypatch.delenv(variable, raising=False)
+        git(path, "config", "--unset", "user.name")
+        git(path, "config", "--unset", "user.email")
+        git(path, "config", "user.useConfigOnly", "true")
+    else:
+        git(path, "commit", "--allow-empty", "-m", "Original empty commit")
+    repository, service = load(path)
+    head = repository.head_commit
+
+    with pytest.raises(GitCommandError) as raised:
+        service.amend(repository, head, AMEND_MESSAGE)
+
+    assert git(path, "rev-parse", "HEAD").strip() == head
+    error = raised.value
+    if reason == "hook":
+        assert "test hook rejected amend" in error.stderr
+    elif reason == "identity":
+        assert error.kind is GitErrorKind.MISSING_AUTHOR
+    else:
+        assert "would make" in error.stderr and "empty" in error.stderr
+
+
+def graph_amend_action(window: MainWindow, commit_hash: str):
+    menu = window.workspace_page.graph_view.build_commit_menu(commit_hash)
+    action = next(
+        (action for action in menu.actions() if action.objectName() == "graph_amend_commit"),
+        None,
+    )
+    return menu, action
+
+
+@pytest.mark.parametrize("select_head", [True, False])
+def test_gui_amend_head_only_default_cancel_and_selection(
+    select_head: bool, qt_app, make_repo: MakeRepo, git: Git,
+    monkeypatch: pytest.MonkeyPatch, app_settings
+) -> None:
+    path = make_repo("gui-amend", commits=2)
+    configure_author(git, path)
+    original_message = "Subject\n\nOriginal body\n\n\nEnd\n"
+    git(path, "-c", "commit.cleanup=verbatim", "commit", "--amend", "-F", "-", stdin=original_message)
+    head, parent = git(path, "rev-parse", "HEAD", "HEAD^").splitlines()
+    (path / "staged.txt").write_text("staged\n", encoding="utf-8")
+    git(path, "add", "--", "staged.txt")
+    (path / "file0.txt").write_text("unstaged\n", encoding="utf-8")
+    index = (path / ".git" / "index").read_bytes()
+    refs = git(path, "for-each-ref")
+    status = git(path, "--no-optional-locks", "status", "--porcelain")
+    window = open_window(qt_app, path, monkeypatch, app_settings)
+    window.show()
+    try:
+        shown = []
+        monkeypatch.setattr(window, "_show_error", lambda *args, **kwargs: shown.append(args))
+        panel = window.workspace_page.changes_panel
+        graph = window.workspace_page.graph_view
+        wait_until(qt_app, lambda: len(panel.staged_files) == 1)
+        assert graph_amend_action(window, parent)[1] is None
+        assert graph_amend_action(window, head[:12])[1] is None
+        menu, action = graph_amend_action(window, head)
+        assert action is not None and action.isEnabled()
+        assert action.text() == "Изменить последний коммит (Amend)"
+        graph.select_commit(head if select_head else parent, emit_signal=True)
+        action.trigger()
+        overlay = window.commit_overlay
+        wait_until(qt_app, lambda: not overlay.isHidden())
+        assert overlay.message == original_message
+        assert "Файлов в Staged: 1." in overlay.hint_label.text()
+        assert overlay.cancel_button.text() == "Отмена"
+        assert overlay.cancel_button.isDefault()
+        assert overlay.cancel_button.hasFocus()
+        assert "hash" in overlay.warning_label.text().lower()
+        assert "Push" in overlay.warning_label.text()
+        assert overlay.commit_button.isEnabled()
+
+        QTest.keyClick(overlay.cancel_button, Qt.Key.Key_Return)
+        assert overlay.isHidden()
+        assert git(path, "rev-parse", "HEAD").strip() == head
+        assert git(path, "for-each-ref") == refs
+        assert git(path, "--no-optional-locks", "status", "--porcelain") == status
+        assert (path / ".git" / "index").read_bytes() == index
+        assert (path / "staged.txt").read_text(encoding="utf-8") == "staged\n"
+        assert (path / "file0.txt").read_text(encoding="utf-8") == "unstaged\n"
+
+        action.trigger()
+        wait_until(qt_app, lambda: not overlay.isHidden())
+        overlay.message_edit.setPlainText(AMEND_MESSAGE)
+        overlay.commit_button.setFocus()
+        # Enter на кнопке подтверждения также безопасен.
+        QTest.keyClick(overlay.commit_button, Qt.Key.Key_Return)
+        assert not overlay.is_busy
+        assert git(path, "rev-parse", "HEAD").strip() == head
+        if overlay.isHidden():
+            action.trigger()
+            wait_until(qt_app, lambda: not overlay.isHidden())
+            overlay.message_edit.setPlainText(AMEND_MESSAGE)
+        overlay.commit_button.click()
+
+        wait_until(qt_app, lambda: window.workspace_page.workspace_data.repository.head_commit != head)
+        new_head = git(path, "rev-parse", "HEAD").strip()
+        selected = new_head if select_head else parent
+        wait_until(
+            qt_app,
+            lambda: window.selected_commit_hash == selected
+            and not panel.staged_files
+            and len(panel.unstaged_files) == 1,
+        )
+        data = window.workspace_page.workspace_data
+        assert data.repository.head_commit == new_head
+        assert data.ref_labels[new_head]
+        assert window.workspace_page.details_panel.current_commit.hash == selected
+        assert len(panel.unstaged_files) == 1
+        assert overlay.isHidden()
+        assert raw_commit_message(git, path) == AMEND_MESSAGE
+        assert shown == []
+    finally:
+        window.close()
+
+
+def test_gui_amend_reloads_after_timeout_and_serializes_with_stage(
+    qt_app, make_repo: MakeRepo, git: Git, monkeypatch: pytest.MonkeyPatch, app_settings
+) -> None:
+    path = make_repo("gui-amend-timeout")
+    configure_author(git, path)
+    head = git(path, "rev-parse", "HEAD").strip()
+    (path / "untracked.txt").write_text("untracked\n", encoding="utf-8")
+    original_amend = GitRepository.amend_commit
+    timeout_error = GitTimeoutError(
+        120.0, command=("git", "commit", "--amend", "-F", "-")
+    )
+
+    def pretend_post_rewrite_timeout(self, *, message, timeout: float) -> None:
+        assert timeout == 120.0
+        original_amend(self, message=message, timeout=timeout)
+        (path / ".git" / "BISECT_LOG").touch()
+        raise timeout_error
+
+    monkeypatch.setattr(GitRepository, "amend_commit", pretend_post_rewrite_timeout)
+    window = open_window(qt_app, path, monkeypatch, app_settings)
+    shown = []
+    try:
+        monkeypatch.setattr(window, "_show_error", lambda title, exc, **kwargs: shown.append(exc))
+        controller = window._controller
+        succeeded = []
+        controller.commit_succeeded.connect(lambda: succeeded.append(True))
+        panel = window.workspace_page.changes_panel
+        wait_until(qt_app, lambda: len(panel.unstaged_files) == 1)
+        window.workspace_page.graph_view.select_commit(head, emit_signal=True)
+        menu, action = graph_amend_action(window, head)
+        assert action is not None and action.isEnabled()
+        action.trigger()
+        overlay = window.commit_overlay
+        wait_until(qt_app, lambda: not overlay.isHidden())
+        assert overlay.message_edit.isEnabled() and not overlay.commit_button.isEnabled()
+        overlay.message_edit.setPlainText(AMEND_MESSAGE)
+        overlay.commit_button.click()
+        assert overlay.is_busy
+        assert not controller.stage_files(("untracked.txt",))
+
+        wait_until(qt_app, lambda: window.workspace_page.workspace_data.repository.head_commit != head)
+        new_head = git(path, "rev-parse", "HEAD").strip()
+        wait_until(
+            qt_app,
+            lambda: controller.operation_state is not None and len(panel.unstaged_files) == 1
+        )
+        assert controller.operation_state.kind is GitOperationKind.UNSUPPORTED
+        assert window.selected_commit_hash == new_head
+        assert panel.unstaged_files[0].path == "untracked.txt" and not panel.staged_files
+        assert overlay.isHidden()
+        assert shown == [timeout_error] and succeeded == []
+        blocked_menu, blocked_action = graph_amend_action(window, new_head)
+        assert blocked_action is not None and not blocked_action.isEnabled()
+
+        # Даже прямой вызов контроллера минует только UI, guard в worker остаётся.
+        assert controller.commit("another message", amend_head=new_head)
+        wait_until(qt_app, lambda: len(shown) == 2)
+        assert isinstance(shown[1], OperationWriteBlockedError)
+        assert git(path, "rev-parse", "HEAD").strip() == new_head
+    finally:
+        window.close()
+
+
+
+def test_amend_rechecks_read_only_index_before_writing(make_repo: MakeRepo, git: Git) -> None:
+    path = make_repo("amend-read-only")
+    configure_author(git, path)
+    repository, service = load(path)
+    head = repository.head_commit
+    service.prepare_amend(repository, head)
+    index = path / ".git" / "index"
+    index.chmod(S_IREAD)
+    try:
+        # На POSIX root сохраняет право записи независимо от режима файла.
+        if os.access(index, os.W_OK):
+            pytest.skip("test process can write to a read-only index")
+        with pytest.raises(AmendUnavailableError, match="not_writable"):
+            service.amend(repository, head, AMEND_MESSAGE)
+    finally:
+        index.chmod(S_IREAD | S_IWRITE)
+    assert git(path, "rev-parse", "HEAD").strip() == head

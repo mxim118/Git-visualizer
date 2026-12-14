@@ -9,14 +9,20 @@ commit и открывает его тем же сценарием. Ожидае
 ``git_errors`` слоя Infrastructure, потому что типы ошибок — часть контракта доступа к Git.
 """
 
+import ipaddress
 import os
+import re
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+from tempfile import TemporaryDirectory
+from unicodedata import category
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 from git_visualizer.application.errors import (
     INIT_CONFIRMATION_DIRECTORY_MISSING,
     INIT_CONFIRMATION_DIRECTORY_NOT_EMPTY,
     BareRepositoryNotSupportedError,
+    CloneValidationError,
     InitAlreadyRepositoryError,
     InitConfirmationRequiredError,
     InitFailedError,
@@ -25,12 +31,30 @@ from git_visualizer.application.errors import (
     NotAGitRepositoryError,
     PathDoesNotExistError,
     PathIsNotDirectoryError,
+    RepositoryCloneError,
     RepositoryOpenError,
     UnsafeRepositoryError,
 )
 from git_visualizer.application.ports import GitRepositoryFactory
 from git_visualizer.domain.models import Remote, Repository
-from git_visualizer.infrastructure.git.git_errors import GitCommandError, GitErrorKind
+from git_visualizer.infrastructure.git.git_errors import (
+    GitCommandError,
+    GitError,
+    GitErrorKind,
+    GitNotFoundError,
+    GitTimeoutError,
+)
+
+DEFAULT_CLONE_TIMEOUT_SECONDS = 600.0
+_MAX_CLONE_SOURCE_LENGTH = 2048
+_SCP_SOURCE = re.compile(r"(?P<user>[^\s@/:\\]+)@(?P<host>\[[^\s\[\]]+\]|[^\s@/:\\]+):(?P<path>.+)")
+_URL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+_BAD_URL_ESCAPE = re.compile(r"%(?![0-9A-Fa-f]{2})")
+_HOST_NAME = re.compile(r"[\w.][\w.-]*")
+_CREDENTIAL_PARAMETER = re.compile(
+    r"(?:^|[_-])(?:token|secret|password|passwd|authorization|signature|api[_-]?key|credential|username)(?:$|[_-])",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -153,6 +177,59 @@ class RepositoryService:
                 partial=True,
                 details=error.technical_details(),
             ) from error
+
+    def clone_repository(self, *, source: str, destination: str | os.PathLike[str]) -> Repository:
+        """Проверяет входные данные, клонирует и открывает новый рабочий каталог."""
+        remote_path = _parse_clone_source(source)
+        local_source = None if remote_path is not None else _resolve_clone_source(source)
+        target = _clone_target(destination)
+        if local_source is not None and _clone_target_inside_source(target, local_source):
+            raise CloneValidationError("target_inside_source")
+        _require_absent_clone_target(target)
+        _check_clone_parent_writable(target.parent)
+
+        if local_source is not None:
+            self._check_local_clone_repository(local_source)
+
+        # Локальная проверка Git могла занять время. Ещё раз проверяем имя
+        # непосредственно перед clone, поскольку Git допускает пустую папку.
+        _require_absent_clone_target(target)
+        git = self._git_repository_factory(target.parent)
+        try:
+            git.clone_repository(
+                source=source if local_source is None else str(local_source),
+                destination=target,
+                timeout=DEFAULT_CLONE_TIMEOUT_SECONDS,
+            )
+        except GitError as error:
+            raise _clone_failure(_clone_error_reason(error), target) from None
+
+        try:
+            repository = self.open_repository(target)
+            # Штатное открытие допускает вложенный путь. У clone корень должен
+            # совпасть с целью, даже если её родитель сам является репозиторием.
+            if repository.path.samefile(target):
+                return repository
+        except (RepositoryOpenError, GitError, OSError, RuntimeError):
+            pass
+        raise _clone_failure("open_failed", target)
+
+    def _check_local_clone_repository(self, source: Path) -> None:
+        git = self._git_repository_factory(source)
+        try:
+            if git.is_inside_work_tree():
+                if git.get_toplevel().samefile(source):
+                    return
+            elif git.is_bare_repository():
+                return
+        except GitCommandError as error:
+            if error.kind is not GitErrorKind.NOT_A_REPOSITORY:
+                raise CloneValidationError(_clone_error_reason(error)) from None
+        except GitError as error:
+            raise CloneValidationError(_clone_error_reason(error)) from None
+        except (OSError, RuntimeError):
+            pass
+        raise CloneValidationError("local_source_invalid")
 
     def get_remotes(self, repository: Repository) -> tuple[Remote, ...]:
         """Настроенные remote открытого репозитория; пустой кортеж, если их нет."""
@@ -281,6 +358,186 @@ class RepositoryService:
         if not selected.is_dir():
             raise PathIsNotDirectoryError("Path is not a directory", path=selected)
         return selected
+
+
+def suggest_clone_directory_name(source: str) -> str:
+    """Предлагает имя каталога по источнику, не обращаясь к Git или файловой системе."""
+    try:
+        remote_path = _parse_clone_source(source)
+    except CloneValidationError:
+        return ""
+    if remote_path is None:
+        # Windows-пути и обычные пути с UNIX-разделителями.
+        name = Path(source).name if os.name != "nt" else PureWindowsPath(source).name
+    else:
+        name = unquote(remote_path.rstrip("/").rsplit("/", 1)[-1])
+    if name.lower().endswith(".git"):
+        name = name[:-4]
+    if not name or name in {".", ".."} or "/" in name or "\\" in name or _has_control(name):
+        return ""
+    return name
+
+
+def _parse_clone_source(source: str) -> str | None:
+    """Возвращает путь внутри удалённого URL или None для локального пути."""
+    if len(source) > _MAX_CLONE_SOURCE_LENGTH:
+        raise CloneValidationError("source_too_long")
+    if _has_control(source):
+        raise CloneValidationError("source_control")
+    if not source.strip():
+        raise CloneValidationError("source_empty")
+
+    if _URL_SCHEME.match(source) or "://" in source:
+        if (
+            any(char.isspace() for char in source)
+            or "\\" in source
+            or _BAD_URL_ESCAPE.search(source)
+            or _has_control(unquote(source))
+        ):
+            raise CloneValidationError("source_format")
+        try:
+            parts = urlsplit(source)
+            if parts.scheme not in {"https", "ssh"}:
+                raise CloneValidationError("source_format")
+            if (
+                (parts.scheme == "https" and "@" in parts.netloc)
+                or parts.password is not None
+                or any(
+                    _CREDENTIAL_PARAMETER.search(key)
+                    for key, _ in parse_qsl(parts.query) + parse_qsl(parts.fragment)
+                )
+            ):
+                raise CloneValidationError("source_credentials")
+            port = parts.port
+        except CloneValidationError:
+            raise
+        except ValueError:
+            raise CloneValidationError("source_format") from None
+        if (
+            not _valid_clone_host(parts.hostname or "")
+            or port == 0
+            or parts.netloc.endswith(":")
+            or (parts.scheme == "ssh" and (not parts.path or parts.username == ""))
+            or re.search(r"\][^:]", parts.netloc.rsplit("@", 1)[-1]) is not None
+        ):
+            raise CloneValidationError("source_format")
+        return parts.path or parts.hostname
+
+    match = _SCP_SOURCE.fullmatch(source)
+    if match is not None:
+        if (
+            not _valid_clone_host(match["host"].removeprefix("[").removesuffix("]"))
+            or match["user"].startswith("-")
+            or not match["path"].strip()
+        ):
+            raise CloneValidationError("source_format")
+        return match["path"]
+    return None
+
+
+def _valid_clone_host(host: str) -> bool:
+    if ":" not in host:
+        return _HOST_NAME.fullmatch(host) is not None
+    try:
+        # Процент в адресе меняет смысл authority при разборе Git/libcurl.
+        ipaddress.IPv6Address(host)
+        return "%" not in host
+    except ValueError:
+        return False
+
+
+def _has_control(text: str) -> bool:
+    return any(category(char) == "Cc" for char in text)
+
+
+def _resolve_clone_source(source: str) -> Path:
+    try:
+        path = Path(source).expanduser().resolve(strict=True)
+        if path.is_dir():
+            return path
+    except (OSError, RuntimeError, ValueError):
+        pass
+    raise CloneValidationError("local_source_invalid")
+
+
+def _clone_target(destination: str | os.PathLike[str]) -> Path:
+    raw = os.fspath(destination)
+    if not raw.strip() or _has_control(raw):
+        raise CloneValidationError("target_invalid")
+    try:
+        selected = Path(raw).expanduser()
+    except RuntimeError:
+        raise CloneValidationError("target_invalid") from None
+    if not selected.is_absolute() or not selected.name or selected.name == "..":
+        raise CloneValidationError("target_invalid")
+    if os.name == "nt" and _reserved_windows_name(selected.name):
+        raise CloneValidationError("target_invalid")
+    try:
+        parent = selected.parent.resolve(strict=True)
+        if not parent.is_dir():
+            raise CloneValidationError("parent_missing")
+    except (OSError, RuntimeError, ValueError):
+        raise CloneValidationError("parent_missing") from None
+    return parent / selected.name
+
+
+def _clone_target_inside_source(target: Path, source: Path) -> bool:
+    if target.is_relative_to(source):
+        return True
+    # Windows может сохранить расширенный префикс или букву SUBST после
+    # resolve(). Для существующих предков сравниваем объекты файловой системы.
+    for parent in target.parents:
+        try:
+            if parent.samefile(source):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _check_clone_parent_writable(parent: Path) -> None:
+    try:
+        # Проверяем право создания именно каталога, включая ACL Windows.
+        with TemporaryDirectory(prefix=".git-visualizer-", dir=parent):
+            pass
+    except OSError:
+        raise CloneValidationError("parent_not_writable") from None
+
+
+def _reserved_windows_name(name: str) -> bool:
+    is_reserved = getattr(os.path, "isreserved", None)
+    if is_reserved is not None:
+        return is_reserved(name)
+    return (
+        name.endswith((" ", "."))
+        or any(char in name for char in '<>:"|?*')
+        or PureWindowsPath(name).is_reserved()
+    )
+
+
+def _require_absent_clone_target(target: Path) -> None:
+    try:
+        # lstat отклоняет и висячую ссылку, которую exists() пропустил бы.
+        target.lstat()
+    except FileNotFoundError:
+        return
+    except OSError:
+        raise CloneValidationError("target_invalid") from None
+    raise CloneValidationError("target_exists")
+
+
+def _clone_error_reason(error: GitError) -> str:
+    if isinstance(error, GitTimeoutError):
+        return "timeout"
+    if isinstance(error, GitNotFoundError):
+        return "git_not_found"
+    if isinstance(error, GitCommandError):
+        return error.kind.value
+    return "git_failed"
+
+
+def _clone_failure(reason: str, target: Path) -> RepositoryCloneError:
+    return RepositoryCloneError(reason, path=target, target_exists=os.path.lexists(target))
 
 
 def _has_git_directory(path: Path) -> bool:

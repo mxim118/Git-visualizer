@@ -16,12 +16,13 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
 
+from git_visualizer.application.errors import AmendUnavailableError
 from git_visualizer.application.services.branch_service import BranchService, build_ref_labels
 from git_visualizer.application.services.changes_service import (
     ChangesService,
     PartialStageResult,
 )
-from git_visualizer.application.services.commit_service import CommitService
+from git_visualizer.application.services.commit_service import AmendPreview, CommitService
 from git_visualizer.application.services.diff_service import DiffService
 from git_visualizer.application.services.git_environment_service import (
     GitEnvironmentService,
@@ -146,6 +147,7 @@ class RepositoryController(QObject):
     repository_init_started = Signal(str)
     repository_initialized = Signal(object)  # Repository
     init_failed = Signal(object)  # TaskFailure
+    clone_failed = Signal(object)  # TaskFailure
 
     history_loading = Signal()
     repository_loaded = Signal(object)  # WorkspaceData
@@ -215,6 +217,9 @@ class RepositoryController(QObject):
     stash_content_loading = Signal(object)  # StashEntry
     stash_content_loaded = Signal(object, object)  # StashEntry, Diff
     stash_content_failed = Signal(object, object)  # StashEntry, TaskFailure
+
+    amend_prepared = Signal(object)  # AmendPreview
+    amend_prepare_failed = Signal(object)  # TaskFailure
 
     commit_started = Signal()
     commit_succeeded = Signal()
@@ -358,16 +363,19 @@ class RepositoryController(QObject):
         task.succeeded.connect(self.git_environment_ready)
         task.failed.connect(self.git_environment_failed)
 
-    def open_repository(self, path: str) -> None:
-        """Открывает репозиторий по выбранному пути и загружает его данные."""
+    def _begin_repository_session(self) -> int:
         self._session += 1
-        session = self._session
         self._repository = None
         self._workspace = None
         self._changes = ()
         self._operation_state = None
         self._operation_id += 1
         self._operation_kind = None
+        return self._session
+
+    def open_repository(self, path: str) -> None:
+        """Открывает репозиторий по выбранному пути и загружает его данные."""
+        session = self._begin_repository_session()
         self.repository_opening.emit(path)
 
         task = self._runner.submit(
@@ -390,14 +398,7 @@ class RepositoryController(QObject):
         репозиторий существующим сценарием, а контроллер ведёт себя как при
         обычном открытии: сохраняет модель и загружает историю, ветки и remote.
         """
-        self._session += 1
-        session = self._session
-        self._repository = None
-        self._workspace = None
-        self._changes = ()
-        self._operation_state = None
-        self._operation_id += 1
-        self._operation_kind = None
+        session = self._begin_repository_session()
         self.repository_init_started.emit(path)
 
         task = self._runner.submit(
@@ -415,6 +416,21 @@ class RepositoryController(QObject):
             partial(self._handle_repository_initialized, session)
         )
         task.failed.connect(partial(self._handle_init_failed, session))
+
+    def clone_repository(self, *, source: str, destination: str) -> bool:
+        """Клонирует в фоне и передаёт открытую модель обычному обработчику."""
+        task = self._runner.submit(
+            partial(self._repository_service.clone_repository, source=source, destination=destination),
+            name="clone-repository",
+            key="clone-repository",
+        )
+        if task is None:
+            return False
+        session = self._begin_repository_session()
+        task.succeeded.connect(partial(self._handle_repository_opened, session))
+        task.failed.connect(self.clone_failed)
+        self.repository_opening.emit(destination)
+        return True
 
     def refresh(self) -> bool:
         """Запускает повторную загрузку истории и веток.
@@ -1157,8 +1173,24 @@ class RepositoryController(QObject):
             source_fingerprint=source_fingerprint,
         )
 
-    def commit(self, message: str) -> bool:
-        """Создаёт коммит из staged changes в фоновой задаче.
+    def prepare_amend(self, head_hash: str) -> bool:
+        repository = self._repository
+        if repository is None or repository.head_commit != head_hash or self.is_loading:
+            return False
+        session = self._session
+        task = self._runner.submit(
+            partial(self._commit_service.prepare_amend, repository, head_hash),
+            name="prepare-amend",
+            key=f"changes-operation:{session}",
+        )
+        if task is None:
+            return False
+        task.succeeded.connect(partial(self._handle_amend_prepared, session))
+        task.failed.connect(partial(self._handle_amend_prepare_failed, session))
+        return True
+
+    def commit(self, message: str, *, amend_head: str | None = None) -> bool:
+        """Создаёт или изменяет коммит из индекса в фоновой задаче.
 
         Используется тот же ключ, что у операций с индексом: коммит и stage/unstage
         не должны выполняться одновременно — обе операции меняют индекс, а коммит
@@ -1175,20 +1207,25 @@ class RepositoryController(QObject):
             return False
 
         session = self._session
-        task = self._runner.submit(
-            partial(
+        if amend_head is None:
+            work = partial(
                 self._guard_write,
                 repository,
                 partial(self._commit_service.commit, repository, message),
-            ),
-            name="commit",
+            )
+        else:
+            work = partial(self._commit_service.amend, repository, amend_head, message)
+        task = self._runner.submit(
+            work,
+            name="amend" if amend_head is not None else "commit",
             key=f"changes-operation:{session}",
         )
         if task is None:
             return False
         self.commit_started.emit()
-        task.succeeded.connect(partial(self._handle_commit_succeeded, session))
-        task.failed.connect(partial(self._handle_commit_failed, session))
+        amend = amend_head is not None
+        task.succeeded.connect(partial(self._handle_commit_succeeded, session, amend))
+        task.failed.connect(partial(self._handle_commit_failed, session, amend))
         return True
 
     def create_branch(self, name: str, *, start_point: str | None = None) -> bool:
@@ -2114,10 +2151,12 @@ class RepositoryController(QObject):
         task.failed.connect(partial(self._handle_load_failed, session))
         return True
 
-    def _load_data(self, repository: Repository) -> WorkspaceData:
+    def _load_data(
+        self, repository: Repository, *, history_limit: int | None = None
+    ) -> WorkspaceData:
         """Worker-функция: выполняется вне GUI-потока, без обращения к виджетам."""
         page = self._history_service.get_history(
-            repository, limit=self._history_limit
+            repository, limit=history_limit or self._history_limit
         )
         branches = self._branch_service.get_branches(repository)
         tags = self._tag_service.get_tags(repository)
@@ -2627,22 +2666,52 @@ class RepositoryController(QObject):
             return
         self.stash_content_failed.emit(entry, failure)
 
-    def _handle_commit_succeeded(self, session: int, _result: object = None) -> None:
+    def _handle_amend_prepared(self, session: int, preview: AmendPreview) -> None:
+        if session == self._session:
+            self.amend_prepared.emit(preview)
+
+    def _handle_amend_prepare_failed(self, session: int, failure: TaskFailure) -> None:
+        if session != self._session:
+            return
+        error = failure.exception
+        if isinstance(error, AmendUnavailableError) and error.reason in {
+            "no_head", "head_changed"
+        }:
+            self._reload_after_head_change(
+                "reload-after-amend-preview", preserve_history=True
+            )
+        else:
+            self.load_changes()
+        self.amend_prepare_failed.emit(failure)
+
+    def _handle_commit_succeeded(
+        self, session: int, amend: bool, _result: object = None
+    ) -> None:
         if session != self._session:
             return
         self.commit_succeeded.emit()
         # Коммит сдвинул HEAD: снимок Repository устарел (он описывает HEAD на момент
         # открытия). Переоткрываем репозиторий и загружаем всё состояние заново —
         # историю, граф, ветки, refs и remote; Changes обновит MainWindow.
-        self._reload_after_head_change("reload-after-commit")
+        self._reload_after_head_change(
+            "reload-after-amend" if amend else "reload-after-commit",
+            preserve_history=amend,
+        )
 
-    def _handle_commit_failed(self, session: int, failure: TaskFailure) -> None:
+    def _handle_commit_failed(
+        self, session: int, amend: bool, failure: TaskFailure
+    ) -> None:
         if session != self._session:
             return
-        self.commit_failed.emit(failure)
-        # Индекс после неудачного коммита может быть изменён хуком или частично
-        # затронут: показываем фактическое состояние, чтобы пользователь мог повторить.
-        self.load_changes()
+        # Например, post-rewrite hook может превысить таймаут уже после смены HEAD.
+        if amend:
+            self._reload_after_head_change(
+                "reload-after-amend-failure", preserve_history=True
+            )
+            self.commit_failed.emit(failure)
+        else:
+            self.commit_failed.emit(failure)
+            self.load_changes()
 
     def _handle_branch_operation_succeeded(
         self, session: int, operation: str, name: str, _result: object = None
@@ -2742,7 +2811,9 @@ class RepositoryController(QObject):
             return
         self._reload_after_head_change("reload-after-remote-config-failure")
 
-    def _reload_after_head_change(self, task_name: str) -> bool:
+    def _reload_after_head_change(
+        self, task_name: str, *, preserve_history: bool = False
+    ) -> bool:
         """Переоткрывает репозиторий и загружает данные после смены HEAD."""
         repository = self._repository
         if repository is None:
@@ -2751,8 +2822,11 @@ class RepositoryController(QObject):
         # к устаревшему HEAD (например, открытый diff старого коммита).
         self._session += 1
         session = self._session
+        history_limit = self._history_limit
+        if preserve_history and self._workspace is not None:
+            history_limit = max(history_limit, len(self._workspace.commits))
         task = self._runner.submit(
-            partial(self._open_and_load, repository.path),
+            partial(self._open_and_load, repository.path, history_limit=history_limit),
             name=task_name,
             key=f"load:{session}",
         )
@@ -2761,12 +2835,18 @@ class RepositoryController(QObject):
         self.history_loading.emit()
         task.succeeded.connect(partial(self._handle_reloaded_workspace, session))
         task.failed.connect(partial(self._handle_load_failed, session))
+        if preserve_history:
+            task.finished.connect(partial(self._load_changes_after_reload, session))
         return True
 
-    def _open_and_load(self, path: Path) -> WorkspaceData:
+    def _load_changes_after_reload(self, session: int) -> None:
+        if session == self._session:
+            self.load_changes()
+
+    def _open_and_load(self, path: Path, *, history_limit: int) -> WorkspaceData:
         """Worker-функция: переоткрывает репозиторий и собирает данные для окна."""
         repository = self._repository_service.open_repository(str(path))
-        return self._load_data(repository)
+        return self._load_data(repository, history_limit=history_limit)
 
     def _handle_reloaded_workspace(
         self, session: int, data: WorkspaceData

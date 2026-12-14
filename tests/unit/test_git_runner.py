@@ -457,6 +457,82 @@ def test_real_cwd_is_applied(python_runner: GitRunner, tmp_path: Path) -> None:
 
 
 # --------------------------------------------------------------------------
+# Windows: PID дочернего процесса и внука проверяется через реальный handle ОС.
+@pytest.mark.skipif(sys.platform != "win32", reason="requires Windows Job Object/taskkill")
+@pytest.mark.parametrize("fail_at", [None, "creation", "assignment"])
+def test_windows_timeout_terminates_process_tree(
+    python_runner, tmp_path, monkeypatch, fail_at
+):
+    import ctypes
+    from ctypes import wintypes
+
+    from git_visualizer.infrastructure.git import git_runner
+
+    def fail(*args):
+        raise OSError("test Job Object failure")
+
+    if fail_at == "creation":
+        monkeypatch.setattr(git_runner, "WindowsJob", fail)
+    elif fail_at == "assignment":
+        monkeypatch.setattr(git_runner.WindowsJob, "assign", fail)
+
+    # В основном пути taskkill недоступен. В остальных фиксируем реальный вызов.
+    taskkill_calls = []
+    real_taskkill = GitRunner._taskkill_tree
+
+    def taskkill(pid):
+        taskkill_calls.append(pid)
+        real_taskkill(pid)
+
+    monkeypatch.setattr(GitRunner, "_taskkill_tree", staticmethod(taskkill))
+    grandchild = (
+        "import os, sys, time; from pathlib import Path; "
+        "Path(sys.argv[1]).write_text(str(os.getpid())); "
+        "print('grandchild stdout', flush=True); "
+        "print('grandchild stderr', file=sys.stderr, flush=True); time.sleep(20)"
+    )
+    child = (
+        "import os, subprocess, sys; from pathlib import Path; "
+        "Path(sys.argv[1]).write_text(str(os.getpid())); "
+        "subprocess.Popen([sys.executable, '-c', sys.argv[2], sys.argv[3]]).wait()"
+    )
+    root = (
+        "import subprocess, sys; "
+        "subprocess.Popen([sys.executable, '-c', *sys.argv[1:]]).wait()"
+    )
+    child_pid = tmp_path / "child"
+    grandchild_pid = tmp_path / "grandchild"
+    started = time.monotonic()
+
+    with pytest.raises(GitTimeoutError) as info:
+        python_runner.run(
+            ["-c", root, child, str(child_pid), grandchild, str(grandchild_pid)],
+            timeout=2.0,
+        )
+
+    assert time.monotonic() - started < 5
+    assert "grandchild stdout" in info.value.stdout
+    assert "grandchild stderr" in info.value.stderr
+    assert len(taskkill_calls) == (0 if fail_at is None else 1)
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel.WaitForSingleObject.restype = wintypes.DWORD
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    for pid_file in (child_pid, grandchild_pid):
+        pid = int(pid_file.read_text())
+        process = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        if not process:
+            assert ctypes.get_last_error() == 87  # Процесс уже исчез из таблицы.
+            continue
+        try:
+            assert kernel.WaitForSingleObject(process, 1000) == 0
+        finally:
+            kernel.CloseHandle(process)
+
+
 # 5. Настоящий Git
 # --------------------------------------------------------------------------
 

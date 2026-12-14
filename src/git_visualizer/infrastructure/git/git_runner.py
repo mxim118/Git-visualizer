@@ -5,20 +5,18 @@ GitRunner ничего не знает о репозиториях, истори
 Рабочий каталог (``cwd``) задаётся при каждом вызове, поэтому один экземпляр
 можно использовать для разных репозиториев.
 
-Известное ограничение (проверить на Windows при реализации Fetch/Pull/Push):
-при timeout завершается только процесс ``git``; дочерние процессы (например,
-``git-remote-https`` или ``ssh``) могут продолжить работу и удерживать каналы
-вывода, из-за чего возврат из ``subprocess.run`` способен задержаться.
-Если это подтвердится, завершение дерева процессов добавляется здесь же.
 """
 
+import logging
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from tempfile import TemporaryFile
 from types import MappingProxyType
 from typing import Any
 
@@ -30,7 +28,16 @@ from git_visualizer.infrastructure.git.git_errors import (
 )
 from git_visualizer.infrastructure.git.git_logging import log_git_call, log_git_failure
 
+if sys.platform == "win32":
+    from git_visualizer.infrastructure.git._windows_process_tree import (
+        CREATE_SUSPENDED,
+        WindowsJob,
+        resume_suspended_process,
+    )
+
 DEFAULT_TIMEOUT_SECONDS = 30.0
+_TREE_CLEANUP_TIMEOUT_SECONDS = 5.0
+_logger = logging.getLogger(__name__)
 
 # Переменные окружения, добавляемые каждому процессу Git (ТЗ 9.5, решение 79):
 # - LC_ALL=C: сообщения Git на английском независимо от языка системы;
@@ -81,17 +88,17 @@ class GitRunner:
         git_executable: str = "git",
         default_timeout: float | None = DEFAULT_TIMEOUT_SECONDS,
         *,
-        process_runner: ProcessRunner = subprocess.run,
+        process_runner: ProcessRunner | None = None,
     ) -> None:
         """
         :param git_executable: имя или путь исполняемого файла Git.
         :param default_timeout: timeout по умолчанию в секундах; ``None`` — без ограничения.
-        :param process_runner: функция запуска процесса (``subprocess.run``);
+        :param process_runner: функция запуска с интерфейсом ``subprocess.run``;
             параметр существует для подмены в тестах.
         """
         self._executable = git_executable
         self._default_timeout = default_timeout
-        self._process_runner = process_runner
+        self._process_runner = self._run_process if process_runner is None else process_runner
 
     @property
     def executable(self) -> str:
@@ -227,6 +234,115 @@ class GitRunner:
                 stderr=result.stderr,
             )
         return result
+
+    @staticmethod
+    def _run_process(
+        command: list[str], *, timeout: float | None, input: bytes | None = None, **kwargs: Any
+    ) -> subprocess.CompletedProcess[bytes]:
+        if input is not None:
+            kwargs["stdin"] = subprocess.PIPE
+        if sys.platform == "win32":
+            return GitRunner._run_windows(command, timeout, input, kwargs)
+        with subprocess.Popen(command, start_new_session=True, **kwargs) as process:
+            try:
+                stdout, stderr = process.communicate(input, timeout=timeout)
+            except subprocess.TimeoutExpired as error:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                try:
+                    error.output, error.stderr = process.communicate(timeout=_TREE_CLEANUP_TIMEOUT_SECONDS)
+                except subprocess.TimeoutExpired:
+                    pass
+                raise
+            return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+    @staticmethod
+    def _run_windows(
+        command: list[str], timeout: float | None, input_data: bytes | None, kwargs: dict[str, Any]
+    ) -> subprocess.CompletedProcess[bytes]:
+        job = None
+        try:
+            job = WindowsJob()
+        except OSError as error:
+            _logger.debug("Could not create Git Job Object: %s", error)
+
+        # У subprocess на Windows ожидание EOF на pipe зависит от всех
+        # наследников. Файлы позволяют вернуть даже неполный вывод при сбое
+        # taskkill, не оставляя фоновые потоки чтения открытых pipe.
+        try:
+            with TemporaryFile() as stdout, TemporaryFile() as stderr:
+                kwargs.update(stdout=stdout, stderr=stderr)
+                if job is not None:
+                    kwargs["creationflags"] |= CREATE_SUSPENDED
+                with subprocess.Popen(command, **kwargs) as process:
+                    try:
+                        if job is not None:
+                            try:
+                                job.assign(process.pid)
+                            except OSError as error:
+                                _logger.debug("Could not assign Git to Job Object: %s", error)
+                                job.close()
+                                job = None
+                            # До назначения Git не может запустить SSH или remote helper.
+                            try:
+                                resume_suspended_process(process.pid)
+                            except OSError:
+                                process.kill()
+                                raise
+                        process.communicate(input_data, timeout=timeout)
+                    except subprocess.TimeoutExpired as error:
+                        if job is not None:
+                            job.close()
+                        else:
+                            GitRunner._taskkill_tree(process.pid)
+                        try:
+                            process.wait(timeout=_TREE_CLEANUP_TIMEOUT_SECONDS)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                        stdout.seek(0)
+                        stderr.seek(0)
+                        error.output, error.stderr = stdout.read(), stderr.read()
+                        raise
+                    except BaseException:
+                        if job is not None:
+                            job.close()
+                        elif process.poll() is None:
+                            GitRunner._taskkill_tree(process.pid)
+                            if process.poll() is None:
+                                process.kill()
+                        raise
+                    if job is not None and process.returncode == 0:
+                        try:
+                            job.allow_remaining_processes()
+                        except OSError as error:
+                            _logger.debug("Could not clear Git Job Object limits: %s", error)
+                    stdout.seek(0)
+                    stderr.seek(0)
+                    return subprocess.CompletedProcess(
+                        command, process.returncode, stdout.read(), stderr.read()
+                    )
+        finally:
+            if job is not None:
+                job.close()
+
+    @staticmethod
+    def _taskkill_tree(pid: int) -> None:
+        taskkill = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe")
+        try:
+            subprocess.run(
+                [taskkill, "/PID", str(pid), "/T", "/F"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=_WINDOWS_CREATE_NO_WINDOW,
+                timeout=_TREE_CLEANUP_TIMEOUT_SECONDS,
+                check=True,
+                shell=False,
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            _logger.warning("Could not terminate Git process tree with taskkill: %s", error)
 
     def get_version(self) -> GitVersion:
         """Возвращает версию Git; одновременно служит проверкой наличия Git в системе.

@@ -15,11 +15,13 @@ pull только с ``--ff-only``, push в upstream и первый push с ``-
 Минимальная версия Git: ``switch`` и ``restore`` требуют Git 2.23+.
 """
 
+import os
 import re
 import shutil
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
+from tempfile import TemporaryFile
 
 from git_visualizer.domain.enums import (
     DiffSource,
@@ -564,16 +566,18 @@ def build_operation_skip_arguments(kind: GitOperationKind) -> list[str]:
     return [_operation_command(kind), "--skip"]
 
 
-def build_operation_markers_arguments() -> list[str]:
-    """Аргументы ``git rev-parse --git-path`` для всех известных маркеров.
+def build_operation_markers_arguments(
+    names: Sequence[str] = _OPERATION_MARKERS,
+) -> list[str]:
+    """Аргументы ``git rev-parse --git-path`` для маркеров и других метаданных.
 
     Возвращаются пути в том же порядке, в каком запрошены. Относительный путь
     разрешается от cwd репозитория, абсолютный (linked worktree) используется
     как есть; предположение «``.git`` — каталог» не делается.
     """
     arguments = ["rev-parse"]
-    for marker in _OPERATION_MARKERS:
-        arguments += ["--git-path", marker]
+    for name in names:
+        arguments += ["--git-path", name]
     return arguments
 
 
@@ -1351,6 +1355,14 @@ class GitRepository:
         :raises GitError: Git завершился с ошибкой (например, нет прав на запись).
         """
         self._run(build_init_arguments(target_path))
+
+    def clone_repository(
+        self, *, source: str, destination: Path, timeout: float
+    ) -> None:
+        """Клонирует в новый рабочий каталог, используя родителя как cwd."""
+        if not destination.is_absolute() or destination.parent != self._path:
+            raise ValueError("Clone destination must be an absolute child of the repository cwd")
+        self._run(["clone", "--progress", "--", source, str(destination)], timeout=timeout)
 
     def get_toplevel(self) -> Path:
         """Корень рабочей директории (символические ссылки Git разворачивает сам).
@@ -2387,21 +2399,23 @@ class GitRepository:
         Относительный путь присоединяется к cwd репозитория, абсолютный берётся
         как есть. Существование проверяет вызывающий.
         """
-        result = self._run(build_operation_markers_arguments(), timeout=timeout)
+        return self._resolve_git_paths(_OPERATION_MARKERS, timeout=timeout)
+
+    def _resolve_git_paths(
+        self, names: Sequence[str], *, timeout: float | None = None
+    ) -> Mapping[str, Path]:
+        result = self._run(build_operation_markers_arguments(names), timeout=timeout)
         lines = result.stdout.splitlines()
-        if len(lines) != len(_OPERATION_MARKERS):
+        if len(lines) != len(names):
             raise GitOutputParseError(
                 "Cannot parse git rev-parse --git-path output: expected "
-                f"{len(_OPERATION_MARKERS)} paths, got {len(lines)}",
+                f"{len(names)} paths, got {len(lines)}",
                 command=result.command,
             )
-        markers: dict[str, Path] = {}
-        for marker, line in zip(_OPERATION_MARKERS, lines, strict=True):
-            resolved = Path(line)
-            markers[marker] = (
-                resolved if resolved.is_absolute() else self._path / resolved
-            )
-        return markers
+        return {
+            name: self._path / Path(line)
+            for name, line in zip(names, lines, strict=True)
+        }
 
     def _read_status(
         self, *, timeout: float | None = None
@@ -2803,6 +2817,49 @@ class GitRepository:
             отсутствие настроек автора или неразрешённый конфликт).
         """
         self._run(build_commit_arguments(), stdin_data=message)
+
+    def amend_commit(self, *, message: str | None, timeout: float) -> None:
+        # Git по умолчанию схлопывает пустые строки даже с --no-edit.
+        # Настройка действует только для этого вызова, включая Git 2.23.
+        arguments = ["-c", "commit.cleanup=verbatim", "commit", "--amend"]
+        arguments.extend(["--no-edit"] if message is None else ["-F", "-"])
+        self._run(arguments, stdin_data=message, timeout=timeout)
+
+    def get_commit_message(self, commit_hash: str) -> str:
+        # format: не добавляет разделитель после %B, как tformat:.
+        return self._run(
+            [
+                "log", "-1", "--no-show-signature", "--encoding=UTF-8",
+                "--format=format:%B", commit_hash, "--",
+            ]
+        ).stdout
+
+    def is_commit_writable(self) -> bool:
+        """Проверяет каталоги записи индекса, сообщения, объектов, HEAD и ref."""
+        names = ["HEAD", "index", "COMMIT_EDITMSG", "objects", "logs/HEAD"]
+        branch = self.get_current_branch()
+        if branch is not None:
+            ref = f"refs/heads/{branch}"
+            names.extend((ref, f"logs/{ref}"))
+
+        paths = self._resolve_git_paths(names)
+        directories: set[Path] = set()
+        for name, path in paths.items():
+            if name != "objects" and path.exists() and not os.access(path, os.W_OK):
+                return False
+            directory = path if name == "objects" else path.parent
+            while not directory.exists() and directory != directory.parent:
+                directory = directory.parent
+            directories.add(directory)
+
+        try:
+            for directory in directories:
+                # На Windows os.access не проверяет разрешение ACL на создание файла.
+                with TemporaryFile(prefix="git-visualizer-", dir=directory):
+                    pass
+        except OSError:
+            return False
+        return True
 
     def _run(
         self,

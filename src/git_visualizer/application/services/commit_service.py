@@ -14,14 +14,29 @@ Infrastructure выполнить ``git commit -F -``. Сообщение пер
 """
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 
-from git_visualizer.application.ports import GitRepositoryFactory
+from git_visualizer.application.errors import AmendUnavailableError
+from git_visualizer.application.ports import GitRepositoryFactory, GitRepositoryPort
+from git_visualizer.application.services.operation_service import (
+    DEFAULT_GIT_OPERATION_TIMEOUT_SECONDS,
+    GitOperationService,
+)
 from git_visualizer.domain.models import ChangedFile, Repository
+
+
+@dataclass(frozen=True, kw_only=True)
+class AmendPreview:
+    head_hash: str
+    message: str
+    staged_count: int
 
 
 class CommitService:
     def __init__(self, git_repository_factory: GitRepositoryFactory) -> None:
         self._git_repository_factory = git_repository_factory
+
+        self._operation_service = GitOperationService(git_repository_factory)
 
     @staticmethod
     def validate_message(message: str) -> str:
@@ -47,6 +62,48 @@ class CommitService:
         содержимое индекса, а не рабочей директории.
         """
         return any(change.is_staged for change in changes)
+
+    def prepare_amend(self, repository: Repository, head_hash: str) -> AmendPreview:
+        """Читает полный текст и индекс для подтверждения Amend."""
+        git = self._git_repository_factory(repository.path)
+        return self._get_amend_preview(repository, git, head_hash)
+
+    def amend(self, repository: Repository, head_hash: str, message: str) -> None:
+        """Повторно проверяет предусловия под общим lock перед записью."""
+        message = self.validate_message(message)
+        git = self._git_repository_factory(repository.path)
+        preview = self._get_amend_preview(repository, git, head_hash)
+        changed_message = message if message != preview.message else None
+        if changed_message is None and not preview.staged_count:
+            raise AmendUnavailableError("no_changes")
+        self._require_amend_head(git, head_hash)
+        git.amend_commit(
+            message=changed_message, timeout=DEFAULT_GIT_OPERATION_TIMEOUT_SECONDS
+        )
+
+    def _get_amend_preview(
+        self, repository: Repository, git: GitRepositoryPort, head_hash: str
+    ) -> AmendPreview:
+        self._require_amend_head(git, head_hash)
+        self._operation_service.ensure_writes_allowed(repository)
+        changes = git.get_status()
+        if any(change.is_conflicted for change in changes):
+            raise AmendUnavailableError("unmerged_files")
+        if not git.is_commit_writable():
+            raise AmendUnavailableError("not_writable")
+        return AmendPreview(
+            head_hash=head_hash,
+            message=git.get_commit_message(head_hash),
+            staged_count=sum(change.is_staged for change in changes),
+        )
+
+    @staticmethod
+    def _require_amend_head(git: GitRepositoryPort, head_hash: str) -> None:
+        head = git.get_head_commit()
+        if head is None:
+            raise AmendUnavailableError("no_head")
+        if head != head_hash:
+            raise AmendUnavailableError("head_changed")
 
     def commit(self, repository: Repository, message: str) -> None:
         """Создаёт коммит из staged changes с сообщением ``message``.
