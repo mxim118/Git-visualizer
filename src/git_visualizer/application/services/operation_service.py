@@ -82,17 +82,22 @@ class GitOperationService:
     def timeout(self) -> float:
         return self._timeout
 
-    def get_snapshot(self, repository: Repository) -> GitOperationSnapshot:
+    def get_snapshot(
+        self, repository: Repository, *, known_changes: tuple[ChangedFile, ...] | None = None
+    ) -> GitOperationSnapshot:
         """Читает status и состояние операции, рассчитывает возможности.
 
         Сначала определяются markers (``get_operation_state``), затем читается
         полный status: список unmerged-записей и наличие staged changes влияют
         на Continue/Skip. Возможности не хранятся в Git metadata — они каждый
-        раз выводятся из фактического состояния.
+        раз выводятся из фактического состояния. Свежий status частичной
+        индексации можно переиспользовать, если Git-операция не обнаружена.
         """
         git = self._git_repository_factory(repository.path)
         state = git.get_operation_state(timeout=self._timeout)
-        changes = git.get_status()
+        changes = known_changes
+        if changes is None or state is not None:
+            changes = git.get_status()
         return GitOperationSnapshot(
             changes=changes,
             state=self._with_capabilities(state, changes),
@@ -118,8 +123,8 @@ class GitOperationService:
         """Отмечает разрешённым ровно один конфликтный путь.
 
         Путь обязан присутствовать в свежем списке unmerged-записей. Для
-        rename/delete передаются старый и новый пути одной записи; для
-        rename/rename каждый путь отмечается отдельно. После ``git add -A --``
+        rename/delete индексируется путь unmerged-записи, а второй путь виден
+        в интерфейсе. При rename/rename каждый путь отмечается отдельно. После ``git add -A --``
         status и состояние перечитываются, а ``resolved`` отражает фактический
         вывод Git, а не код возврата.
 
@@ -160,7 +165,9 @@ class GitOperationService:
             path=path, resolved=resolved, snapshot=snapshot
         )
 
-    def continue_operation(self, repository: Repository) -> GitOperationSnapshot:
+    def continue_operation(
+        self, repository: Repository, *, expected_kind: GitOperationKind | None = None
+    ) -> GitOperationSnapshot:
         """Продолжает поддерживаемую операцию после разрешения конфликтов.
 
         Continue разрешён только при отсутствии unmerged paths; для
@@ -171,12 +178,7 @@ class GitOperationService:
         :raises OperationIncompleteError: Git завершился, но marker остался.
         :raises GitError: Git отказал (конфликты, hook, identity).
         """
-        snapshot = self.get_snapshot(repository)
-        state = snapshot.state
-        if state is None or not state.is_supported:
-            raise OperationNotAvailableError(
-                reason=state.reason if state is not None else REASON_NOT_ACTIVE
-            )
+        state = self._require_active_operation(repository, expected_kind)
         if not state.can_continue:
             raise OperationNotAvailableError(
                 reason=state.reason or REASON_NOT_ALLOWED
@@ -185,43 +187,49 @@ class GitOperationService:
         git.continue_operation(kind=state.kind, timeout=self._timeout)
         return self._completed_snapshot(repository)
 
-    def skip_operation(self, repository: Repository) -> GitOperationSnapshot:
+    def skip_operation(
+        self, repository: Repository, *, expected_kind: GitOperationKind | None = None
+    ) -> GitOperationSnapshot:
         """Пропускает текущий шаг Cherry-pick/Revert.
 
         :raises OperationNotAvailableError: Skip недоступен (в том числе Merge).
         :raises OperationIncompleteError: Git завершился, но marker остался.
         :raises GitError: Git отказал.
         """
-        snapshot = self.get_snapshot(repository)
-        state = snapshot.state
-        if state is None or not state.is_supported:
-            raise OperationNotAvailableError(
-                reason=state.reason if state is not None else REASON_NOT_ACTIVE
-            )
+        state = self._require_active_operation(repository, expected_kind)
         if not state.can_skip:
             raise OperationNotAvailableError(reason=REASON_NOT_ALLOWED)
         git = self._git_repository_factory(repository.path)
         git.skip_operation(kind=state.kind, timeout=self._timeout)
         return self._completed_snapshot(repository)
 
-    def abort_operation(self, repository: Repository) -> GitOperationSnapshot:
+    def abort_operation(
+        self, repository: Repository, *, expected_kind: GitOperationKind | None = None
+    ) -> GitOperationSnapshot:
         """Отменяет операцию её штатной Git-командой.
 
         :raises OperationNotAvailableError: Abort недоступен.
         :raises OperationIncompleteError: Git завершился, но marker остался.
         :raises GitError: Git отказал.
         """
-        snapshot = self.get_snapshot(repository)
-        state = snapshot.state
-        if state is None or not state.is_supported:
-            raise OperationNotAvailableError(
-                reason=state.reason if state is not None else REASON_NOT_ACTIVE
-            )
+        state = self._require_active_operation(repository, expected_kind)
         if not state.can_abort:
             raise OperationNotAvailableError(reason=REASON_NOT_ALLOWED)
         git = self._git_repository_factory(repository.path)
         git.abort_operation(kind=state.kind, timeout=self._timeout)
         return self._completed_snapshot(repository)
+
+    def _require_active_operation(
+        self, repository: Repository, expected_kind: GitOperationKind | None
+    ) -> GitOperationState:
+        state = self.get_snapshot(repository).state
+        if state is None or not state.is_supported:
+            raise OperationNotAvailableError(
+                reason=state.reason if state is not None else REASON_NOT_ACTIVE
+            )
+        if expected_kind is not None and state.kind is not expected_kind:
+            raise OperationNotAvailableError(reason=REASON_NOT_ALLOWED)
+        return state
 
     def _completed_snapshot(self, repository: Repository) -> GitOperationSnapshot:
         """Перечитывает состояние после команды и проверяет завершение."""

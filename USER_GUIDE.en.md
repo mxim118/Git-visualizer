@@ -2,10 +2,8 @@
 
 > Russian version: [USER_GUIDE.md](USER_GUIDE.md)
 
-This guide describes working with application version **0.3.1**: running from source or
-using the ready-made portable build from release `v0.3.1` (a `.zip` archive on the releases
-page). Installation and launching are described in the [README](README.en.md); known
-limitations are listed there as well, in the "Known 0.3.1 limitations" section.
+This guide covers Git Visualizer **0.4.0**. See the [README](README.en.md) for
+portable build and source installation instructions.
 
 > Note: the application interface is currently in Russian. Interface element names in this
 > guide are English translations of the Russian labels.
@@ -14,14 +12,15 @@ limitations are listed there as well, in the "Known 0.3.1 limitations" section.
 
 - The application runs on Windows 10/11 x64. Git 2.23 or newer is required in `PATH`; Python
   is not needed for the ready-made build.
-- The v0.3.1 build is included in the release and published as a `.zip` archive on the
-  releases page; `git_visualizer.spec` was not changed (decisions 38, 63).
+- The **0.4.0** portable build is distributed as a `.zip` archive with release
+  `v0.4.0`. Extract the archive and run `GitVisualizer.exe` from `GitVisualizer`.
 - On startup the application checks Git. If Git is not found or its version is lower than
   2.23, the start screen shows a message offering to install or update Git
   (<https://git-scm.com/downloads>). The application does not close in that case.
 - The application never asks for or stores passwords and tokens: authentication is
   performed by Git's standard means (SSH keys, Git Credential Manager, credential helpers).
-  Real GCM/SSH authentication was not re-checked specifically for 0.2.0 or R030-04.
+  The 0.4.0 checks covered loopback transport timeouts. Authentication against
+  an external host is a separate check.
 
 ### If you downloaded the whole repository
 
@@ -53,6 +52,13 @@ a separate confirmation showing the full path. You cannot create a repository in
 top of an existing working tree. If opening a regular folder shows that it is not a
 repository, the error dialog offers **"Create a repository here"**, which runs the same
 Init scenario.
+
+**Cloning a repository.** On the start screen click **"Clone repository"**. Enter a
+local source path or a Git URL and the full path of a new destination folder. You can
+use **"Choose parent folder…"** and edit the suggested destination. Click **"Clone"**.
+The dialog stays open while cloning is in progress. On success, the new working copy
+opens and appears in Recent. If cloning times out, the dialog shows the destination. Check any partial directory before retrying with a
+new destination.
 
 To close the repository and return to the start screen, click **"Close"** in the top panel.
 The repository data is not changed by this.
@@ -224,7 +230,7 @@ For a tracked text file with an unambiguous diff you can select **whole hunks**:
 1. Open the file diff in the required section (unstaged for Stage, staged for Unstage).
 2. In the hunk selection panel choose one block from the list. Exactly one hunk is
    applied per operation; selecting several hunks at once is not supported. Selecting
-   individual lines is out of scope for 0.3.1.
+   individual lines is unavailable.
 3. Click **"Stage hunk"** or **"Unstage hunk"**. Only the index changes; the working
    directory stays byte-for-byte the same.
 4. If the file changed after the diff was opened, the application refuses and asks you to
@@ -268,6 +274,40 @@ history, graph, branches and status are reloaded. If Git refuses (for example, t
 author is not configured, a hook failed, or there are unresolved conflicts), the window
 stays open with the typed text, and a clear message with technical details is shown.
 
+### Amend, Revert and Cherry-pick
+
+- **Amend.** Right-click the current HEAD on the graph and choose **"Amend last commit"**.
+  Stage any files to include or edit the full commit message, then confirm the history
+  rewrite. Unstaged and untracked changes stay outside the commit. The original author
+  is preserved. Coordinate the rewrite before amending a commit others are using.
+  When you amend without editing the message, Git may remove blank lines before the subject.
+- **Revert.** Right-click a single-parent commit and choose **"Revert commit"**. Confirm
+  the target to create a commit with the inverse changes.
+- **Cherry-pick.** Right-click a single-parent commit and choose **"Apply commit to the
+  current branch (Cherry-pick)"**. Check the target branch and confirm. Commits already
+  in the target branch's ancestry are excluded. If all commit data matches, the
+  cherry-picked commit can keep its original hash. After Continue, Git may normalize
+  whitespace and blank lines in the message.
+
+Revert and Cherry-pick require a clean index and working tree and a checked-out local
+branch. If Git reports a conflict, follow the steps below.
+
+### In-progress Git operations
+
+1. In **Changes**, click **"Conflicts (N)…"** or **"Git operation…"**. The window lists
+   unmerged paths and their conflict types. An operation started outside the app is
+   detected when you open the workspace or refresh Changes.
+2. Edit the conflicting files in your editor. Select each finished path and use
+   **"Mark as resolved"**. In a rename/rename conflict, mark each listed entry separately.
+   Use **"Refresh status"** after changes made in Git outside the app.
+3. Click **"Continue"** after resolving the conflicts. Cherry-pick and Revert need
+   staged changes to continue. An active Cherry-pick or Revert offers **"Skip"**,
+   including when the result is empty. Use **"Abort operation"** to ask Git to cancel
+   the operation. Skip and Abort require confirmation and can discard manual resolutions.
+
+Other write actions stay blocked until the operation ends. Handle unsupported operations
+in Git and refresh Changes when finished.
+
 ## 11. Branches
 
 - The branch list is in the left panel: local branches first, then remote-tracking ones.
@@ -281,6 +321,10 @@ stays open with the typed text, and a clear message with technical details is sh
   context menu. If the working directory has uncommitted changes, the application warns
   about that; safety is ensured by Git itself — on a conflict it refuses without deleting
   or overwriting anything.
+- **Merge:** right-click another local branch and choose **"Merge into the current branch"**.
+  Verify the source and destination and confirm. The destination must be a checked-out
+  branch with a clean index and working tree. Git fast-forwards or creates a merge commit
+  as appropriate. Resolve conflicts through the Git operation window.
 - **Upstream:** select a local branch and set an existing remote-tracking branch as its
   upstream, or unset the link. The operation does not depend on which branch is current and
   does not require a detached HEAD; the network is not used. Ahead/Behind is then shown
@@ -421,14 +465,8 @@ there is no automatic rollback.
 
 ## 18. Limitations
 
-The full list of 0.3.1 limitations is given in the [README](README.en.md), section "Known
-0.3.1 limitations". In short: no merge/rebase or conflict resolution, Pull is
-fast-forward only, no force push or forced branch deletion, partial Stage is whole-hunk
-only for supported text files, no cloning, single-file `.exe`, theme or icons; history is
-limited by the load limit. Search is literal-substring only; A/B comparison does not
-compute a merge-base; file history is limited to the ancestry and does not fetch. Remote
-management, including rename and remove, works on Git 2.23. Real GCM/SSH authentication and
-visual GUI checks on a real screen/DPI were not performed for the 0.2.0 final verification
-or R030-04; the new Git scenarios were checked on Git 2.23.0 and 2.56.1, and GUI scenarios
-are covered by offscreen tests. The 0.3.1 portable build is published in release `v0.3.1`
-as a `.zip` archive (decision 63).
+See [Known 0.4.0 limitations](README.en.md#known-040-limitations) for the full list.
+Pull uses fast-forward only. Partial Stage and Unstage operate on whole hunks. Resolve
+conflicts in an external editor and use Git for Rebase, Bisect and multi-step sequences.
+Windows display and DPI checks and external Git authentication are outside the automated
+checks.

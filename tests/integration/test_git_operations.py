@@ -188,13 +188,21 @@ def test_unrelated_change_is_not_staged_by_mark_resolved(
     assert "ordinary.txt" not in git(path, "diff", "--cached", "--name-only")
 
 
+def uses_ort_by_default() -> bool:
+    version = GitRunner().get_version()
+    return (version.major, version.minor) >= (2, 34)
+
+
 def test_rename_delete_old_path_is_restored_in_both_orientations(
     make_repo: MakeRepo, git: Git
 ) -> None:
-    for rename_in_head, conflict in (
-        (False, ConflictType.DELETED_BY_US),
-        (True, ConflictType.DELETED_BY_THEM),
-    ):
+    # recursive reports the renamed destination as added, ort as deleted by the opposite side.
+    conflict_types = (
+        (ConflictType.DELETED_BY_US, ConflictType.DELETED_BY_THEM)
+        if uses_ort_by_default()
+        else (ConflictType.ADDED_BY_THEM, ConflictType.ADDED_BY_US)
+    )
+    for rename_in_head, conflict in zip((False, True), conflict_types, strict=True):
         path = rename_delete_repository(
             git,
             make_repo,
@@ -505,7 +513,11 @@ def test_revert_rename_delete_conflict_and_abort(
         if change.is_conflicted
     ]
     assert conflicted[0].path == "old.txt"
-    assert conflicted[0].conflict_type is ConflictType.DELETED_BY_US
+    assert conflicted[0].old_path == "new.txt"
+    conflict_type = (
+        ConflictType.DELETED_BY_US if uses_ort_by_default() else ConflictType.ADDED_BY_THEM
+    )
+    assert conflicted[0].conflict_type is conflict_type
     assert service.abort_operation(repository).state is None
 
 

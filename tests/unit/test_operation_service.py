@@ -419,6 +419,26 @@ def test_continue_reports_operation_that_remains_active() -> None:
         make_service(port).continue_operation(REPOSITORY)
 
 
+@pytest.mark.parametrize("action", ["continue", "skip", "abort"])
+def test_operation_action_rejects_a_different_kind_than_the_one_selected(action: str) -> None:
+    from git_visualizer.domain.enums import FileChangeType
+
+    port = FakePort(
+        state=cherry_state(kind=GitOperationKind.REVERT),
+        changes=(ChangedFile(path="ready.txt", staged_change=FileChangeType.MODIFIED),),
+    )
+    service = make_service(port)
+
+    with pytest.raises(OperationNotAvailableError):
+        getattr(service, f"{action}_operation")(
+            REPOSITORY, expected_kind=GitOperationKind.CHERRY_PICK
+        )
+
+    assert port.continued == []
+    assert port.skipped == []
+    assert port.aborted == []
+
+
 def test_skip_is_rejected_for_merge() -> None:
     port = FakePort(
         state=merge_state(conflicted_paths=(), can_continue=True),

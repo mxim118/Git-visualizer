@@ -2349,7 +2349,7 @@ class GitRepository:
 
         Команда — ``git --literal-pathspecs add -A -- <path...>``; Stage All не
         выполняется, посторонние пользовательские изменения не затрагиваются.
-        Для rename/delete Application передаёт пару старый/новый путь; для
+        При rename/delete передаётся существующий unmerged-путь. При
         rename/rename каждый из трёх путей отмечается отдельно.
 
         :raises ValueError: список путей пуст или содержит пустой путь.
@@ -2505,7 +2505,11 @@ class GitRepository:
             parent = self._resolve_revision(f"{target}^", timeout)
             if parent is None:
                 return ()
-            return self._rename_pairs(parent, target, timeout=timeout)
+            pairs = self._rename_pairs(parent, target, timeout=timeout)
+            if kind is GitOperationKind.REVERT:
+                # Revert applies the rename in the opposite direction.
+                return tuple((new_path, old_path) for old_path, new_path in pairs)
+            return pairs
         return ()
 
     def _rename_pairs(

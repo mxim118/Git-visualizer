@@ -2517,7 +2517,10 @@ class MainWindow(QMainWindow):
             self._announce_changes_busy()
 
     def _on_operation_continue_requested(self) -> None:
-        if not self._controller.continue_operation():
+        state = self._operation_state
+        if state is None:
+            return
+        if not self._controller.continue_operation(expected_kind=state.kind):
             self._announce_changes_busy()
 
     def _on_operation_skip_requested(self) -> None:
@@ -2526,7 +2529,7 @@ class MainWindow(QMainWindow):
             return
         if not self._confirm_operation(skip_confirmation(state)):
             return
-        if not self._controller.skip_operation():
+        if not self._controller.skip_operation(expected_kind=state.kind):
             self._announce_changes_busy()
 
     def _on_operation_abort_requested(self) -> None:
@@ -2535,7 +2538,7 @@ class MainWindow(QMainWindow):
             return
         if not self._confirm_operation(abort_confirmation(state)):
             return
-        if not self._controller.abort_operation():
+        if not self._controller.abort_operation(expected_kind=state.kind):
             self._announce_changes_busy()
 
     def _confirm_operation(self, confirmation: OperationConfirmation) -> bool:

@@ -9,16 +9,14 @@ The application opens a local Git repository and shows the history of all local 
 remote-tracking branches, commit details, diffs and the working directory state, and lets
 you perform the main everyday operations without a terminal.
 
-> Status: version **0.3.1** is implemented, verified and released (Python 3.14.5,
-> PySide6 6.12.0, Git 2.23+). 0.3.0 added commit search, two-commit
-> comparison and file history; 0.3.1 adds multi-file selection in Changes and a
-> persistent highlight for comparison point A on the graph. Release `v0.3.1` is
-> available on the releases page and includes the portable Windows build (`.zip`
-> archive) and the source code.
+> Version **0.4.0** adds Clone, Amend, Revert, Cherry-pick, local branch Merge,
+> and controls for in-progress Git operations. See below for the portable Windows
+> `.zip` build and source installation instructions.
 
 ## Features
 
 - open a repository by folder (a nested folder opens the repository root), list of recent repositories;
+- clone a repository from a URL or local path into a new folder, then open it and list it in Recent;
 - create a new regular non-bare repository without an initial commit (Init Repository);
 - history of all local and remote-tracking branches, tags and `HEAD` in topological order, configurable load limit with loading of older history;
 - interactive graph: root, regular and merge commits, local/remote branch and tag labels, current branch highlight, wheel zoom, panning, "Fit graph"; large histories are built in chunks without blocking the window;
@@ -28,7 +26,9 @@ you perform the main everyday operations without a terminal.
 - history of a specific file from the selected commit: rename chain, merge entries and a historical diff;
 - diff of a file in a commit and of a working-directory file (staged/unstaged) with highlighted added and removed lines, a message for binary files and a size limit;
 - Changes panel: staged, unstaged, untracked and conflicting files; select one or more files (Shift/Ctrl) and Stage/Unstage the selection, Stage/Unstage a selected hunk, Stage All/Unstage All, Discard Changes for the selection; Diff is available with exactly one file selected;
-- commit creation from the index only, with the message entered in a separate window;
+- commit creation from the index, with Amend for the current HEAD and Revert and Cherry-pick for single-parent commits;
+- local branch Merge with fast-forward support, merge commits and already-up-to-date reporting;
+- the Git operation window lists conflict types and paths and offers Mark as resolved, Continue, Skip or Abort when Git allows the action;
 - local branches: create, switch, rename, safe delete (`git branch --delete`, no `-D`), create a tracking branch from a remote-tracking branch;
 - Upstream: set/unset and Ahead/Behind display based on the last Fetch;
 - tags: lightweight/annotated, list, create, delete a local tag and one remote tag with confirmation, push one tag, explicit Fetch Tags option;
@@ -44,18 +44,14 @@ Detailed usage is described in the [user guide](USER_GUIDE.en.md).
 
 ### Ready-made build (portable folder)
 
-Every project release includes a portable Windows build published as a `.zip` archive on
-the releases page. The **0.3.1** build is part of release `v0.3.1`; no installer and no
-Python are needed, only Git 2.23 or newer in `PATH`. The build runs on Windows 10/11 x64.
+The **0.4.0** portable build for Windows 10/11 x64 is distributed as a `.zip`
+archive with release `v0.4.0`. It requires Git 2.23+ in `PATH`.
 
 - open the repository's releases page
-  (<https://github.com/mxim118/Git-visualizer/releases>) and select the release tagged `v0.3.1`;
+  (<https://github.com/mxim118/Git-visualizer/releases>) and select the release tagged `v0.4.0`;
 - download the `.zip` archive attached to the release and unpack it into any folder — it
   contains the `GitVisualizer` folder with `GitVisualizer.exe`;
 - run `GitVisualizer.exe`; to move it to another machine, copy the whole folder.
-
-`git_visualizer.spec` was not changed (decisions 38, 63). The 0.3.1 build contains the
-0.3.0–0.3.1 features; builds from previous releases do not contain the new features.
 
 ### From source
 
@@ -102,7 +98,8 @@ The tests use the Qt `offscreen` platform, so no windows open during the run.
   branch rename/delete, a repository without remotes, Unicode and spaces in paths,
   multi-line messages, staged and unstaged changes at the same time, untracked files,
   conflicts, partial Stage/Unstage, Stash, Git Identity, Init Repository, as well as
-  Fetch/Pull/Push and tags against a local bare remote.
+  Fetch/Pull/Push and tags against a local bare remote. Separate tests cover Clone,
+  Amend, Revert, Cherry-pick, Merge, and resuming in-progress Git operations.
 
 ## Building the Windows application
 
@@ -126,11 +123,13 @@ temporary directory". The onedir build does not unpack anything at startup. Star
 a normal Explorer window or terminal. To rebuild after changes, just repeat the same
 command; the `build\` and `dist\` directories are in `.gitignore`.
 
-## Known 0.3.1 limitations
+## Known 0.4.0 limitations
 
-- **Merge, rebase, cherry-pick, amend, revert and conflict resolution are not implemented.**
-  Conflicting (unmerged) files are only displayed: Stage/Discard are unavailable for them,
-  and a commit with conflicts fails with a clear Git error message.
+- **Resolve conflicts in an external editor.** The app stages explicitly selected
+  conflict paths and manages in-progress Merge, Revert and Cherry-pick. Rebase,
+  Bisect and multi-commit sequencer operations must be handled in Git.
+- **Clone requires a new destination folder.** The timeout is 10 minutes. Any partial
+  destination left by Git is kept for inspection.
 - **Pull runs with `--ff-only` only.** If the branches have diverged, nothing changes;
   alternative actions (merge, rebase, force) are not offered.
 - **Push is never forced**: force push and its variants are unavailable. A local branch is
@@ -152,9 +151,12 @@ command; the `build\` and `dist\` directories are in `.gitignore`.
   commit's ancestry; copies (`C`) do not continue the chain, history does not fetch and
   sees only objects in the local store. When there is no merge change against the first
   parent, the entry is shown as "change during merge" without a diff.
-- **Repository cloning, Blame, worktrees and submodules** are not implemented.
+- **Blame, worktree management and submodule management** are out of scope.
 - **Bare repositories are not supported** — the application reports this and does not open
-  them (a bare repository is allowed only as a test remote).
+  them as workspaces. A bare repository can be a Clone source or a remote.
+- **Git 2.23.0 limitations.** Some history and search entries omit the expected
+  `HEAD` label. Invalid Partial Stage patches and duplicate remote names may
+  produce a generic Git error.
 - **History is limited by the load limit** (3000 commits by default, settings range
   100–20 000). If the history does not fit the limit, the application says so and shows a
   "Load more" button that loads the next page of older commits (FR-HIST-07).
@@ -165,9 +167,8 @@ command; the `build\` and `dist\` directories are in `.gitignore`.
   are used.
 - **The build is a portable folder, not a single `.exe`**; there is no installer and no
   custom icon. The single-file mode is not used because of the temporary-directory error
-  on some machines (decision 38). The 0.3.1 build is published as a `.zip` archive in
-  release `v0.3.1`; `git_visualizer.spec` and build settings were not changed
-  (decision 63).
+  on some machines (decision 38). Build settings are defined in
+  `git_visualizer.spec` (decision 63).
 - **Authentication** is performed by Git's standard means; the application never asks for
   or stores passwords, tokens or private keys. Real GCM/SSH authentication was not
   re-checked separately; secret redaction in the local log is provided.
@@ -182,6 +183,7 @@ command; the `build\` and `dist\` directories are in `.gitignore`.
 - The README and user guide in the repository root are versioned.
 - Development working documents (`docs/specs/v0.1.0/TECH_SPEC.md`,
   `docs/specs/v0.2.0/TECH_SPEC.md`, `docs/specs/v0.3.0/TECH_SPEC.md`,
+  `docs/specs/v0.4.0/TECH_SPEC.md`,
   `docs/PROJECT_STATUS.md`, `docs/DECISIONS.md`, `docs/VERIFICATION.md`,
   `docs/REFERENCE.md`) live in a separate `docs/` repository (decision 64): the `docs/`
   directory is excluded from the main repository and is not shipped.

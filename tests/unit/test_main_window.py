@@ -626,15 +626,18 @@ class FakeGitOperationService:
         self.abort_requests = 0
         self.mark_requests: list[str] = []
 
-    def get_snapshot(self, repository: Repository):
+    def get_snapshot(self, repository: Repository, *, known_changes=None):
         from git_visualizer.application.services.operation_service import (
             GitOperationSnapshot,
         )
 
         if self.snapshot_error is not None:
             raise self.snapshot_error
+        changes = known_changes
+        if changes is None or self.state is not None:
+            changes = self.changes_service.get_status(repository)
         return GitOperationSnapshot(
-            changes=self.changes_service.get_status(repository),
+            changes=changes,
             state=self.state,
         )
 
@@ -657,19 +660,19 @@ class FakeGitOperationService:
             path=path, resolved=self.resolved, snapshot=snapshot
         )
 
-    def continue_operation(self, repository: Repository):
+    def continue_operation(self, repository: Repository, *, expected_kind=None):
         self.continue_requests += 1
         if self.operation_error is not None:
             raise self.operation_error
         return self._completed_snapshot(repository)
 
-    def skip_operation(self, repository: Repository):
+    def skip_operation(self, repository: Repository, *, expected_kind=None):
         self.skip_requests += 1
         if self.operation_error is not None:
             raise self.operation_error
         return self._completed_snapshot(repository)
 
-    def abort_operation(self, repository: Repository):
+    def abort_operation(self, repository: Repository, *, expected_kind=None):
         self.abort_requests += 1
         if self.operation_error is not None:
             raise self.operation_error

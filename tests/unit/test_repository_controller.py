@@ -536,6 +536,9 @@ class FakeChangesService:
         self._raise_operation_error()
         return None
 
+    def get_stashes(self, repository: Repository) -> tuple[StashEntry, ...]:
+        return ()
+
     def drop_stash(self, repository: Repository, entry) -> None:
         self._raise_operation_error()
 
@@ -800,7 +803,7 @@ class FakeGitOperationService:
         self.abort_requests = 0
         self.mark_requests: list[str] = []
 
-    def get_snapshot(self, repository: Repository):
+    def get_snapshot(self, repository: Repository, *, known_changes=None):
         from git_visualizer.application.services.operation_service import (
             GitOperationSnapshot,
         )
@@ -808,8 +811,11 @@ class FakeGitOperationService:
         self.snapshot_requests += 1
         if self.snapshot_error is not None:
             raise self.snapshot_error
+        changes = known_changes
+        if changes is None or self.state is not None:
+            changes = self.changes_service.get_status(repository)
         return GitOperationSnapshot(
-            changes=self.changes_service.get_status(repository),
+            changes=changes,
             state=self.state,
         )
 
@@ -832,13 +838,13 @@ class FakeGitOperationService:
             path=path, resolved=self.resolved, snapshot=snapshot
         )
 
-    def continue_operation(self, repository: Repository):
+    def continue_operation(self, repository: Repository, *, expected_kind=None):
         return self._run_operation(repository, "continue")
 
-    def skip_operation(self, repository: Repository):
+    def skip_operation(self, repository: Repository, *, expected_kind=None):
         return self._run_operation(repository, "skip")
 
-    def abort_operation(self, repository: Repository):
+    def abort_operation(self, repository: Repository, *, expected_kind=None):
         return self._run_operation(repository, "abort")
 
     def _run_operation(self, repository: Repository, action: str):
@@ -1529,8 +1535,9 @@ def test_unstage_and_bulk_operations_are_submitted(
     controller.wait_for_done()
 
 
+@pytest.mark.parametrize("external_operation", [False, True])
 def test_partial_hunk_operation_publishes_fresh_status_and_diffs(
-    qt_app, tmp_path: Path
+    qt_app, tmp_path: Path, external_operation: bool
 ) -> None:
     changed = ChangedFile(
         path="file.txt", unstaged_change=FileChangeType.MODIFIED
@@ -1554,11 +1561,13 @@ def test_partial_hunk_operation_publishes_fresh_status_and_diffs(
         (changed,), gate=gate, started=started
     )
     changes_service.hunk_result = result
+    operations = FakeGitOperationService(changes_service)
     commit = make_commit("only")
     controller, _, _, _ = build_controller(
         repository=make_repository(tmp_path, head_commit=commit.hash),
         commits=(commit,),
         changes_service=changes_service,
+        operation_service=operations,
     )
     loaded: list[tuple[ChangedFile, ...]] = []
     results: list[PartialStageResult] = []
@@ -1583,6 +1592,9 @@ def test_partial_hunk_operation_publishes_fresh_status_and_diffs(
         )
         is False
     )
+    if external_operation:
+        changes_service.changes = (after,)
+        operations.state = _operation_state()
     gate.set()
 
     wait_until(qt_app, lambda: bool(succeeded))
@@ -1590,7 +1602,12 @@ def test_partial_hunk_operation_publishes_fresh_status_and_diffs(
     assert loaded == [(after,)]
     assert controller.changes == (after,)
     # Application уже перечитал status; отдельный load_changes не запускается.
-    assert changes_service.status_requests == 0
+    if external_operation:
+        assert controller.operation_state is operations.state
+        assert changes_service.status_requests == 1
+    else:
+        assert controller.operation_state is None
+        assert changes_service.status_requests == 0
     assert changes_service.hunk_requests == [
         ("stage", 1, "fingerprint")
     ]
@@ -3468,6 +3485,64 @@ def test_continue_operation_emits_result_and_reloads(qt_app, tmp_path: Path) -> 
     assert controller.operation_state is None
 
 
+def test_reopened_repository_cannot_start_a_second_write_during_continue(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repository = make_repository(tmp_path, head_commit="a" * 40)
+    operation = FakeGitOperationService(FakeChangesService(()), state=_operation_state())
+    controller, _, _, _ = build_controller(repository=repository, operation_service=operation)
+    started = threading.Event()
+    release = threading.Event()
+    continue_operation = operation.continue_operation
+
+    def blocked_continue(repository: Repository, *, expected_kind=None):
+        started.set()
+        assert release.wait(5)
+        return continue_operation(repository)
+
+    monkeypatch.setattr(operation, "continue_operation", blocked_continue)
+    controller.open_repository(str(tmp_path))
+    wait_until(qt_app, lambda: controller.workspace is not None)
+    succeeded: list[str] = []
+    controller.operation_action_succeeded.connect(succeeded.append)
+    try:
+        assert controller.continue_operation()
+        wait_until(qt_app, started.is_set)
+        controller.close_repository()
+        controller.open_repository(str(tmp_path))
+        wait_until(qt_app, lambda: controller.workspace is not None)
+        assert not controller.abort_operation()
+    finally:
+        release.set()
+        wait_until(qt_app, lambda: not controller.active_task_names())
+
+    assert succeeded == []
+    assert controller.abort_operation()
+    wait_until(qt_app, lambda: not controller.active_task_names())
+
+
+@pytest.mark.parametrize("close_during_clone", [False, True])
+def test_clone_failure_is_delivered_only_to_its_session(
+    qt_app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, close_during_clone: bool
+) -> None:
+    repository = make_repository(tmp_path, head_commit=None)
+    controller, repository_service, _, _ = build_controller(repository=repository)
+    error = RuntimeError("clone failed")
+    failures: list[TaskFailure] = []
+    controller.clone_failed.connect(failures.append)
+
+    def fail_clone(*, source: str, destination: str) -> Repository:
+        raise error
+
+    monkeypatch.setattr(repository_service, "clone_repository", fail_clone, raising=False)
+    assert controller.clone_repository(source="origin", destination=str(tmp_path))
+    if close_during_clone:
+        controller.close_repository()
+    wait_until(qt_app, lambda: not controller.active_task_names())
+
+    assert [failure.exception for failure in failures] == ([] if close_during_clone else [error])
+
+
 def test_skip_and_abort_are_submitted_with_common_key(qt_app, tmp_path: Path) -> None:
     repository = make_repository(tmp_path, head_commit="a" * 40)
     operation = FakeGitOperationService(FakeChangesService(()), state=_operation_state())
@@ -3494,6 +3569,34 @@ def test_skip_and_abort_are_submitted_with_common_key(qt_app, tmp_path: Path) ->
         and not controller.active_task_names(),
     )
     assert operation.abort_requests == 1
+
+
+@pytest.mark.parametrize("action", ["branch", "identity", "stash-drop"])
+def test_legacy_write_reloads_operation_state(qt_app, tmp_path: Path, action: str) -> None:
+    repository = make_repository(tmp_path, head_commit="a" * 40)
+    changes = FakeChangesService(())
+    operations = FakeGitOperationService(changes)
+    controller, _, _, _ = build_controller(
+        repository=repository, changes_service=changes, operation_service=operations
+    )
+    controller.open_repository(str(tmp_path))
+    wait_until(qt_app, lambda: controller.workspace is not None)
+    assert controller.operation_state is None
+    if action == "stash-drop":
+        entry = StashEntry(selector="stash@{0}", commit_hash="a" * 40, message="work")
+        controller.stash_operation_succeeded.connect(
+            lambda *_: setattr(operations, "state", _operation_state())
+        )
+        assert controller.drop_stash(entry)
+    else:
+        operations.state = _operation_state()
+        if action == "branch":
+            assert controller.switch_branch("other")
+        else:
+            assert controller.update_local_identity("Test", "test@example.com")
+    wait_until(qt_app, lambda: not controller.active_task_names())
+    assert operations.state is not None
+    assert controller.operation_state is operations.state
 
 
 def test_every_existing_write_action_is_blocked_by_an_active_operation(

@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
+from os.path import normcase
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
@@ -315,6 +316,7 @@ class RepositoryController(QObject):
         self._file_history_id = 0
         self._repository: Repository | None = None
         self._workspace: WorkspaceData | None = None
+        self._write_keys: dict[str, str] = {}
         self._changes: tuple[ChangedFile, ...] = ()
         # Последнее опубликованное состояние операции и её поколение. Результаты
         # задач, запущенных для прежнего состояния/сессии, не применяются.
@@ -439,9 +441,13 @@ class RepositoryController(QObject):
             return False
         session = self._begin_repository_session()
         task.succeeded.connect(partial(self._handle_repository_opened, session))
-        task.failed.connect(self.clone_failed)
+        task.failed.connect(partial(self._handle_clone_failed, session))
         self.repository_opening.emit(destination)
         return True
+
+    def _handle_clone_failed(self, session: int, failure: TaskFailure) -> None:
+        if session == self._session:
+            self.clone_failed.emit(failure)
 
     def refresh(self) -> bool:
         """Запускает повторную загрузку истории и веток.
@@ -870,8 +876,8 @@ class RepositoryController(QObject):
         """Отмечает разрешённым конфликтный путь в фоновой задаче.
 
         Application заново проверяет, что путь входит в актуальный список
-        unmerged-записей, и передаёт Git ровно этот путь (или пару старый/новый
-        для rename/delete). После команды status и operation state
+        unmerged-записей, и передаёт Git ровно этот путь.
+        После команды status и operation state
         перечитываются; результат публикуется только для той же сессии и
         поколения операции.
 
@@ -886,7 +892,7 @@ class RepositoryController(QObject):
         task = self._runner.submit(
             partial(self._operation_service.mark_resolved, repository, path),
             name="mark-conflict-resolved",
-            key=f"changes-operation:{session}",
+            key=self._write_key(repository),
         )
         if task is None:
             return False
@@ -904,22 +910,31 @@ class RepositoryController(QObject):
         )
         return True
 
-    def continue_operation(self) -> bool:
+    def continue_operation(
+        self, *, expected_kind: GitOperationKind | None = None
+    ) -> bool:
         """Продолжает обнаруженную Merge/Revert/Cherry-pick операцию."""
         return self._submit_operation_action(
-            "continue", self._operation_service.continue_operation
+            "continue",
+            partial(self._operation_service.continue_operation, expected_kind=expected_kind),
         )
 
-    def skip_operation(self) -> bool:
+    def skip_operation(
+        self, *, expected_kind: GitOperationKind | None = None
+    ) -> bool:
         """Пропускает текущий шаг Cherry-pick/Revert."""
         return self._submit_operation_action(
-            "skip", self._operation_service.skip_operation
+            "skip",
+            partial(self._operation_service.skip_operation, expected_kind=expected_kind),
         )
 
-    def abort_operation(self) -> bool:
+    def abort_operation(
+        self, *, expected_kind: GitOperationKind | None = None
+    ) -> bool:
         """Отменяет текущую Merge/Revert/Cherry-pick операцию."""
         return self._submit_operation_action(
-            "abort", self._operation_service.abort_operation
+            "abort",
+            partial(self._operation_service.abort_operation, expected_kind=expected_kind),
         )
 
     def revert(self, commit_hash: str) -> bool:
@@ -936,13 +951,11 @@ class RepositoryController(QObject):
         repository = self._repository
         commit = self._find_commit(commit_hash)
         session = self._session
-        write_key = f"changes-operation:{session}"
-        if (
-            repository is None
-            or commit is None
-            or self.is_loading
-            or self._runner.is_running(write_key)
-        ):
+        if repository is None or commit is None or self.is_loading:
+            on_checked(CherryPickUnavailableError("busy"))
+            return
+        write_key = self._write_key(repository)
+        if self._runner.is_running(write_key):
             on_checked(CherryPickUnavailableError("busy"))
             return
 
@@ -976,8 +989,10 @@ class RepositoryController(QObject):
         """Проверяет Merge до подтверждения и отбрасывает результат старой сессии."""
         repository = self._repository
         session = self._session
-        write_key = f"changes-operation:{session}"
-        if repository is None or self.is_loading or self._runner.is_running(write_key):
+        if repository is None or self.is_loading:
+            return False
+        write_key = self._write_key(repository)
+        if self._runner.is_running(write_key):
             return False
 
         def deliver(error: BaseException | None) -> None:
@@ -1017,7 +1032,7 @@ class RepositoryController(QObject):
         task = self._runner.submit(
             partial(operation, repository),
             name=f"operation-{action}",
-            key=f"changes-operation:{session}",
+            key=self._write_key(repository),
         )
         if task is None:
             return False
@@ -1271,7 +1286,7 @@ class RepositoryController(QObject):
         task = self._runner.submit(
             partial(self._commit_service.prepare_amend, repository, head_hash),
             name="prepare-amend",
-            key=f"changes-operation:{session}",
+            key=self._write_key(repository),
         )
         if task is None:
             return False
@@ -1308,7 +1323,7 @@ class RepositoryController(QObject):
         task = self._runner.submit(
             work,
             name="amend" if amend_head is not None else "commit",
-            key=f"changes-operation:{session}",
+            key=self._write_key(repository),
         )
         if task is None:
             return False
@@ -1848,7 +1863,7 @@ class RepositoryController(QObject):
         task = self._runner.submit(
             partial(self._guard_write, repository, work),
             name=f"identity-update-{scope.value}",
-            key=f"changes-operation:{session}",
+            key=self._write_key(repository),
         )
         if task is None:
             return False
@@ -1880,6 +1895,7 @@ class RepositoryController(QObject):
     ) -> None:
         if session != self._session:
             return
+        self.load_changes()
         self.identity_update_succeeded.emit(result)
 
     def _handle_identity_update_failed(
@@ -1890,6 +1906,7 @@ class RepositoryController(QObject):
     ) -> None:
         if session != self._session:
             return
+        self.load_changes()
         self.identity_update_failed.emit(scope, failure)
 
     def _submit_remote_configuration(
@@ -1911,7 +1928,7 @@ class RepositoryController(QObject):
         task = self._runner.submit(
             partial(self._guard_write, repository, work),
             name=f"remote-config-{context.operation}",
-            key=f"changes-operation:{session}",
+            key=self._write_key(repository),
         )
         if task is None:
             return False
@@ -1945,7 +1962,7 @@ class RepositoryController(QObject):
         task = self._runner.submit(
             partial(self._guard_write, repository, work),
             name=f"remote-{context.operation}",
-            key=f"changes-operation:{session}",
+            key=self._write_key(repository),
         )
         if task is None:
             return False
@@ -1972,7 +1989,7 @@ class RepositoryController(QObject):
         task = self._runner.submit(
             partial(self._guard_write, repository, work),
             name=f"tag-{operation}",
-            key=f"changes-operation:{session}",
+            key=self._write_key(repository),
         )
         if task is None:
             return False
@@ -2009,7 +2026,7 @@ class RepositoryController(QObject):
         task = self._runner.submit(
             partial(self._guard_write, repository, work),
             name=f"branch-{operation}",
-            key=f"changes-operation:{session}",
+            key=self._write_key(repository),
         )
         if task is None:
             return False
@@ -2051,7 +2068,7 @@ class RepositoryController(QObject):
         task = self._runner.submit(
             partial(self._guard_write, repository, work),
             name=f"stash-{context.operation}",
-            key=f"changes-operation:{session}",
+            key=self._write_key(repository),
         )
         if task is None:
             return False
@@ -2099,7 +2116,7 @@ class RepositoryController(QObject):
             return False
 
         session = self._session
-        key = f"changes-operation:{session}"
+        key = self._write_key(repository)
         task = self._runner.submit(
             partial(self._guard_write, repository, partial(operation, repository, *args)),
             name=name,
@@ -2127,30 +2144,34 @@ class RepositoryController(QObject):
     ) -> bool:
         """Запускает Partial Stage/Unstage; успех несёт свежие status и оба diff.
 
-        В отличие от полного Stage/Unstage, Application уже перечитал состояние
-        после ``git apply``, поэтому контроллер не запрашивает status повторно:
-        результат приходит сигналом ``partial_stage_succeeded``. При ошибке
-        действует общий путь с перечитыванием статуса.
+        После ``git apply`` проверяются маркеры. Если операции нет, используется
+        уже полученный status из Partial Stage/Unstage. При ошибке действует
+        общий путь с перечитыванием статуса.
         """
         repository = self._repository
         if repository is None:
             return False
 
         session = self._session
-        task = self._runner.submit(
-            partial(
-                self._guard_write,
+
+        def apply_hunk() -> tuple[object, GitOperationSnapshot]:
+            self._operation_service.ensure_writes_allowed(repository)
+            result = operation(
                 repository,
-                partial(
-                    operation,
-                    repository,
-                    changed_file,
-                    hunk_index=hunk_index,
-                    source_fingerprint=source_fingerprint,
-                ),
-            ),
+                changed_file,
+                hunk_index=hunk_index,
+                source_fingerprint=source_fingerprint,
+            )
+            known_changes = result.changes if isinstance(result, PartialStageResult) else None
+            snapshot = self._operation_service.get_snapshot(
+                repository, known_changes=known_changes
+            )
+            return result, snapshot
+
+        task = self._runner.submit(
+            apply_hunk,
             name=name,
-            key=f"changes-operation:{session}",
+            key=self._write_key(repository),
         )
         if task is None:
             return False
@@ -2694,23 +2715,15 @@ class RepositoryController(QObject):
         self.load_changes()
 
     def _handle_partial_hunk_succeeded(
-        self, session: int, result: object = None
+        self, session: int, outcome: tuple[object, GitOperationSnapshot]
     ) -> None:
-        """Публикует результат Partial Stage/Unstage после перечитывания состояния.
-
-        Application вернул свежий status и оба diff; отдельный ``load_changes`` не
-        нужен и создал бы лишний Git-процесс. Сначала обновляется список
-        изменений, затем сигнал с diff — успех не показывается раньше состояния.
-        """
         if session != self._session:
             return
-        if not isinstance(result, PartialStageResult):
-            self._handle_changes_operation_succeeded(session, result)
-            return
-        self._changes = result.changes
-        self.changes_loaded.emit(result.changes)
+        result, snapshot = outcome
+        self._apply_snapshot(snapshot)
         self.changes_operation_succeeded.emit()
-        self.partial_stage_succeeded.emit(result)
+        if isinstance(result, PartialStageResult):
+            self.partial_stage_succeeded.emit(result)
 
     def _handle_changes_operation_failed(
         self, session: int, failure: TaskFailure
@@ -2743,11 +2756,7 @@ class RepositoryController(QObject):
         if session != self._session:
             return
         self.stash_operation_succeeded.emit(context, result)
-        # Drop меняет только refs/stash — статус рабочей директории не трогаем.
-        # Create/Apply/Pop меняют рабочую директорию и/или индекс, поэтому
-        # перечитываются и Changes, и список Stash.
-        if context.operation != "drop":
-            self.load_changes()
+        self.load_changes()
         self.load_stashes()
 
     def _handle_stash_operation_failed(
@@ -2850,6 +2859,8 @@ class RepositoryController(QObject):
         self.branch_operation_failed.emit(operation, name, failure)
         if operation == "delete":
             self._reload_after_head_change("reload-after-branch-failure")
+        else:
+            self.load_changes()
 
     def _handle_tag_operation_succeeded(
         self, session: int, operation: str, name: str, _result: object = None
@@ -2996,6 +3007,15 @@ class RepositoryController(QObject):
             ),
             None,
         )
+
+    def _write_key(self, repository: Repository) -> str:
+        # Keep the existing TaskRunner key for a write that outlives its session.
+        self._write_keys = {
+            path: key for path, key in self._write_keys.items()
+            if self._runner.is_running(key)
+        }
+        path = normcase(repository.path)
+        return self._write_keys.setdefault(path, f"changes-operation:{self._session}")
 
     def _load_key(self) -> str:
         return f"load:{self._session}"
