@@ -16,7 +16,11 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
 
-from git_visualizer.application.errors import AmendUnavailableError, RevertUnavailableError
+from git_visualizer.application.errors import (
+    AmendUnavailableError,
+    CherryPickUnavailableError,
+    RevertUnavailableError,
+)
 from git_visualizer.application.services.branch_service import BranchService, build_ref_labels
 from git_visualizer.application.services.changes_service import (
     ChangesService,
@@ -197,7 +201,7 @@ class RepositoryController(QObject):
     # сигналом: Presentation не вычисляет состояние самостоятельно.
     operation_state_changed = Signal(object)
     revert_availability_changed = Signal(object)  # причина блокировки или None
-    operation_action_started = Signal(str)  # "revert"/"continue"/"skip"/"abort"
+    operation_action_started = Signal(str)  # "revert"/"cherry-pick"/"continue"/"skip"/"abort"
     operation_action_succeeded = Signal(str)
     operation_action_failed = Signal(str, object)  # действие, TaskFailure
     conflict_mark_started = Signal(str)  # путь
@@ -921,6 +925,46 @@ class RepositoryController(QObject):
             "revert", lambda repository: self._commit_service.revert(repository, commit)
         )
 
+    def check_cherry_pick_availability(
+        self, commit_hash: str, on_checked: Callable[[BaseException | None], None]
+    ) -> None:
+        repository = self._repository
+        commit = self._find_commit(commit_hash)
+        session = self._session
+        write_key = f"changes-operation:{session}"
+        if (
+            repository is None
+            or commit is None
+            or self.is_loading
+            or self._runner.is_running(write_key)
+        ):
+            on_checked(CherryPickUnavailableError("busy"))
+            return
+
+        def deliver(error: BaseException | None) -> None:
+            if session != self._session:
+                return
+            if self._runner.is_running(write_key):
+                error = CherryPickUnavailableError("busy")
+            on_checked(error)
+
+        task = self._runner.submit(
+            partial(self._commit_service.check_cherry_pick, repository, commit),
+            name="check-cherry-pick",
+        )
+        if task is not None:
+            task.succeeded.connect(lambda _result: deliver(None))
+            task.failed.connect(lambda failure: deliver(failure.exception))
+
+    def cherry_pick(self, commit_hash: str) -> bool:
+        commit = self._find_commit(commit_hash)
+        if commit is None or self.is_loading:
+            return False
+        return self._submit_operation_action(
+            "cherry-pick",
+            lambda repository: self._commit_service.cherry_pick(repository, commit),
+        )
+
     def _submit_operation_action(
         self, action: str, operation: Callable[..., object]
     ) -> bool:
@@ -946,12 +990,7 @@ class RepositoryController(QObject):
             )
         )
         task.failed.connect(
-            partial(
-                self._handle_operation_action_failed,
-                session,
-                operation_id,
-                action,
-            )
+            partial(self._handle_operation_action_failed, session, action)
         )
         return True
 
@@ -2561,29 +2600,36 @@ class RepositoryController(QObject):
         action: str,
         result: object = None,
     ) -> None:
-        # Revert начинает операцию: параллельный Refresh мог уже увидеть её marker.
-        if session != self._session or (action != "revert" and operation_id != self._operation_id):
+        if session != self._session:
             return
-        if isinstance(result, GitOperationSnapshot):
+        # Refresh может увидеть появление или исчезновение marker раньше callback.
+        # При смене поколения берём свежий снимок при reload.
+        if (
+            operation_id == self._operation_id
+            and isinstance(result, GitOperationSnapshot)
+        ):
             self._apply_snapshot(result)
         self.operation_action_succeeded.emit(action)
         # Continue/Abort/Skip могут менять HEAD и рабочую директорию: снимок
         # Repository устарел. Перезагрузка идёт существующим механизмом, а
         # состояние операции и Changes обновятся после неё.
-        self._reload_after_head_change(f"reload-after-operation-{action}")
+        self._reload_after_head_change(
+            f"reload-after-operation-{action}", preserve_history=True
+        )
 
     def _handle_operation_action_failed(
         self,
         session: int,
-        operation_id: int,
         action: str,
         failure: TaskFailure,
     ) -> None:
-        if session != self._session or (action != "revert" and operation_id != self._operation_id):
+        if session != self._session:
             return
         # Сначала запускаем обновление: модальный диалог ошибки не задерживает
         # перечитывание HEAD, markers и status после отказа или таймаута.
-        self._reload_after_head_change(f"reload-after-operation-{action}-failure")
+        self._reload_after_head_change(
+            f"reload-after-operation-{action}-failure", preserve_history=True
+        )
         self.operation_action_failed.emit(action, failure)
 
     def _handle_changes_failed(self, session: int, failure: TaskFailure) -> None:

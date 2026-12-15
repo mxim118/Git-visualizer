@@ -1388,6 +1388,9 @@ def test_context_menu_event_uses_node_under_cursor(qt_app, monkeypatch) -> None:
         def exec(self, position) -> None:
             calls.append(("exec", position))
 
+        def deleteLater(self) -> None:
+            calls.append(("delete", None))
+
     def fake_build(commit_hash: str):
         calls.append(("menu", commit_hash))
         return FakeMenu()
@@ -1405,5 +1408,6 @@ def test_context_menu_event_uses_node_under_cursor(qt_app, monkeypatch) -> None:
 
         assert calls[0] == ("menu", MERGE)
         assert calls[1][0] == "exec"
+        assert calls[2] == ("delete", None)
     finally:
         view.close()

@@ -10,13 +10,14 @@ import pytest
 
 from git_visualizer.application.errors import (
     AmendUnavailableError,
+    CherryPickUnavailableError,
     OperationWriteBlockedError,
     RevertUnavailableError,
 )
 from git_visualizer.application.services.commit_service import CommitService
 from git_visualizer.domain.enums import FileChangeType
 from git_visualizer.domain.models import ChangedFile, Commit, GitOperationKind, GitOperationState, Repository
-from git_visualizer.infrastructure.git.git_errors import GitCommandError
+from git_visualizer.infrastructure.git.git_errors import GitCommandError, GitTimeoutError
 from git_visualizer.infrastructure.git.git_repository import (
     GitRepository,
     build_commit_arguments,
@@ -347,7 +348,7 @@ class FakeRevertGit(FakeAmendGit):
         assert timeout == 120.0
         return self.parents
 
-    def is_revert_writable(self) -> bool:
+    def is_patch_operation_writable(self) -> bool:
         return self.writable
 
     def revert_commit(self, *, commit_hash: str, timeout: float) -> None:
@@ -438,3 +439,149 @@ def test_revert_command_failure_is_a_conflict_only_with_revert_marker() -> None:
     snapshot = service.revert(REPOSITORY, TARGET)
     assert snapshot.state is not None and snapshot.state.can_skip
     assert git.revert_calls == [(TARGET.hash, 120.0)] * 2
+
+# --- Cherry-pick ---
+
+
+class FakeCherryPickGit(FakeRevertGit):
+    def __init__(self) -> None:
+        super().__init__()
+        self.already_ancestor = False
+        self.ancestry_calls = []
+        self.cherry_pick_calls = []
+        self.status_after_failure = ()
+        self.operation_reads = 0
+
+    def get_operation_state(self, *, timeout: float) -> GitOperationState | None:
+        self.operation_reads += 1
+        return super().get_operation_state(timeout=timeout)
+
+    def is_ancestor(self, *, ancestor_hash: str, descendant_hash: str, timeout: float) -> bool:
+        self.ancestry_calls.append((ancestor_hash, descendant_hash, timeout))
+        return self.already_ancestor
+
+    def cherry_pick_commit(self, *, commit_hash: str, timeout: float) -> None:
+        self.cherry_pick_calls.append((commit_hash, timeout))
+        if self.failure:
+            self.status = self.status_after_failure
+            self.operation = self.state_after_failure
+            raise self.failure
+
+
+@pytest.mark.parametrize("hash_length", [40, 64])
+def test_cherry_pick_passes_one_hash_and_checks_ancestry_with_separate_args(hash_length):
+    runner = RecordingRunner()
+    git = GitRepository(runner, Path("repo"))
+    source, head = "1" * hash_length, "2" * hash_length
+
+    assert git.is_ancestor(ancestor_hash=source, descendant_hash=head, timeout=120.0)
+    git.cherry_pick_commit(commit_hash=source, timeout=120.0)
+
+    assert [call["args"] for call in runner.calls] == [
+        ["merge-base", "--is-ancestor", source, head],
+        ["cherry-pick", source],
+    ]
+    assert [call["check"] for call in runner.calls] == [False, True]
+    assert all(call["timeout"] == 120.0 for call in runner.calls)
+
+
+@pytest.mark.parametrize("target_hash", [TARGET.short_hash, "HEAD", f"{H}..{PARENT}", f"{H} {PARENT}"])
+def test_cherry_pick_rejects_revisions_ranges_and_multiple_hashes(target_hash):
+    def unexpected_git(_path):
+        pytest.fail("Git was called with an invalid commit model")
+
+    with pytest.raises(CherryPickUnavailableError, match="invalid_hash"):
+        CommitService(unexpected_git).cherry_pick(REPOSITORY, replace(TARGET, hash=target_hash))
+    runner = RecordingRunner()
+    with pytest.raises(ValueError, match="full commit hash"):
+        GitRepository(runner, Path("repo")).cherry_pick_commit(
+            commit_hash=target_hash, timeout=120.0
+        )
+    assert not runner.calls
+
+
+@pytest.mark.parametrize(("parents", "reason"), [((), "root_commit"), ((PARENT, H), "merge_commit")])
+def test_cherry_pick_rejects_root_and_merge_from_model_and_git(parents, reason):
+    git = FakeCherryPickGit()
+    service = build_service(git)
+    with pytest.raises(CherryPickUnavailableError, match=reason):
+        service.check_cherry_pick(REPOSITORY, replace(TARGET, parent_hashes=parents))
+    git.parents = parents
+    with pytest.raises(CherryPickUnavailableError, match=reason):
+        service.cherry_pick(REPOSITORY, TARGET)
+    assert not git.cherry_pick_calls
+    assert not git.ancestry_calls
+
+
+def test_cherry_pick_checks_ancestor_before_confirmation_and_again_under_lock():
+    git = FakeCherryPickGit()
+    service = build_service(git)
+    service.check_cherry_pick(REPOSITORY, TARGET)
+    git.already_ancestor = True
+
+    with pytest.raises(CherryPickUnavailableError, match="already_ancestor"):
+        service.cherry_pick(REPOSITORY, TARGET)
+    with pytest.raises(CherryPickUnavailableError, match="already_ancestor"):
+        service.check_cherry_pick(REPOSITORY, TARGET)
+
+    assert git.ancestry_calls == [(TARGET.hash, H, 120.0)] * 3
+    assert not git.cherry_pick_calls
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "reason"),
+    [
+        ("head", None, "no_head"),
+        ("branch", None, "detached_head"),
+        ("branch", "side", "head_changed"),
+        ("head", "8" * 40, "head_changed"),
+        ("writable", False, "not_writable"),
+        ("status", (STAGED,), "dirty_worktree"),
+        ("status", (UNSTAGED,), "dirty_worktree"),
+        ("status", (ChangedFile(path="new.txt", is_untracked=True),), "dirty_worktree"),
+        ("status", (ChangedFile(path="conflict.txt", is_conflicted=True),), "dirty_worktree"),
+    ],
+)
+def test_cherry_pick_rechecks_destination_after_preview(field, value, reason):
+    git = FakeCherryPickGit()
+    service = build_service(git)
+    service.check_cherry_pick(REPOSITORY, TARGET)
+    setattr(git, field, value)
+
+    with pytest.raises(CherryPickUnavailableError, match=reason):
+        service.cherry_pick(REPOSITORY, TARGET)
+    assert not git.cherry_pick_calls
+
+
+@pytest.mark.parametrize("kind", list(GitOperationKind))
+def test_cherry_pick_rechecks_operation_markers_after_preview(kind):
+    git = FakeCherryPickGit()
+    service = build_service(git)
+    service.check_cherry_pick(REPOSITORY, TARGET)
+    git.operation = GitOperationState(kind=kind)
+
+    with pytest.raises(OperationWriteBlockedError):
+        service.cherry_pick(REPOSITORY, TARGET)
+    assert not git.cherry_pick_calls
+
+
+@pytest.mark.parametrize("failed", ["no-marker", "commit-refused", "timeout"])
+def test_cherry_pick_rereads_state_and_status_after_failure(failed):
+    git = FakeCherryPickGit()
+    git.failure = (
+        GitCommandError(1, command=("git", "cherry-pick", TARGET.hash))
+        if failed != "timeout"
+        else GitTimeoutError(120.0, command=("git", "cherry-pick", TARGET.hash))
+    )
+    git.state_after_failure = (
+        GitOperationState(kind=GitOperationKind.CHERRY_PICK) if failed != "no-marker" else None
+    )
+    if failed == "commit-refused":
+        git.status_after_failure = (STAGED,)
+
+    with pytest.raises(type(git.failure)) as error:
+        build_service(git).cherry_pick(REPOSITORY, TARGET)
+
+    assert error.value is git.failure
+    assert git.cherry_pick_calls == [(TARGET.hash, 120.0)]
+    assert git.operation_reads == git.status_requests == 2

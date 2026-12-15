@@ -36,8 +36,9 @@ from PySide6.QtWidgets import (
     QStyleOptionGraphicsItem,
     QWidget,
 )
+from shiboken6 import isValid
 
-from git_visualizer.application.errors import RevertUnavailableError
+from git_visualizer.application.errors import CherryPickUnavailableError, RevertUnavailableError
 from git_visualizer.application.services.graph_service import ROW_HEIGHT
 from git_visualizer.domain.enums import RefKind
 from git_visualizer.domain.models import Commit, GraphEdge, GraphLayout, GraphNode, RefLabel
@@ -153,6 +154,8 @@ class GraphView(QGraphicsView):
     compare_with_base_requested = Signal(str)
     amend_requested = Signal(str)
     revert_requested = Signal(object)  # Commit
+    cherry_pick_availability_requested = Signal(str, object)  # hash, callback
+    cherry_pick_requested = Signal(object)  # Commit
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -739,7 +742,34 @@ class GraphView(QGraphicsView):
             action.triggered.connect(
                 lambda _checked=False: self.revert_requested.emit(commit)
             )
+            if len(commit.parent_hashes) == 1:
+                self._add_cherry_pick_action(menu, commit)
         return menu
+
+    def _add_cherry_pick_action(self, menu: QMenu, commit: Commit) -> None:
+        action = menu.addAction("Применить коммит к текущей ветке (Cherry-pick)")
+        action.setObjectName("graph_cherry_pick_commit")
+        action.setEnabled(False)
+        action.setToolTip("Проверяется доступность Cherry-pick…")
+        action.triggered.connect(
+            lambda _checked=False: self.cherry_pick_requested.emit(commit)
+        )
+
+        def checked(error: BaseException | None) -> None:
+            if not isValid(action):
+                return
+            if (
+                isinstance(error, CherryPickUnavailableError)
+                and error.reason == "already_ancestor"
+            ):
+                action.setVisible(False)
+                return
+            action.setEnabled(error is None)
+            action.setToolTip(user_message(error) if error is not None else "")
+
+        menu.aboutToShow.connect(
+            lambda: self.cherry_pick_availability_requested.emit(commit.hash, checked)
+        )
 
     def _ensure_labels_visible(self) -> None:
         """Доводит масштаб до читаемого, если подписи скрыты сильным отдалением."""
@@ -869,13 +899,14 @@ class GraphView(QGraphicsView):
         super().mouseReleaseEvent(event)
 
     def contextMenuEvent(self, event) -> None:  # noqa: N802 (Qt API)
-        """Контекстное меню узла коммита: выбор точки A и сравнение с ней."""
+        """Контекстное меню узла коммита."""
         item = self._node_at(event.pos())
         if item is None:
             event.ignore()
             return
         menu = self.build_commit_menu(item.commit_hash)
         menu.exec(event.globalPos())
+        menu.deleteLater()
         event.accept()
 
     def resizeEvent(self, event) -> None:  # noqa: N802 (Qt API)

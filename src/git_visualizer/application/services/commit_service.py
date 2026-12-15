@@ -16,7 +16,12 @@ Infrastructure выполнить ``git commit -F -``. Сообщение пер
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from git_visualizer.application.errors import AmendUnavailableError, RevertUnavailableError
+from git_visualizer.application.errors import (
+    AmendUnavailableError,
+    CherryPickUnavailableError,
+    OperationIncompleteError,
+    RevertUnavailableError,
+)
 from git_visualizer.application.ports import GitRepositoryFactory, GitRepositoryPort
 from git_visualizer.application.services.operation_service import (
     DEFAULT_GIT_OPERATION_TIMEOUT_SECONDS,
@@ -25,7 +30,7 @@ from git_visualizer.application.services.operation_service import (
 )
 from git_visualizer.domain.models import ChangedFile, Commit, GitOperationKind, Repository
 from git_visualizer.domain.models.commit import is_full_commit_hash
-from git_visualizer.infrastructure.git.git_errors import GitCommandError
+from git_visualizer.infrastructure.git.git_errors import GitCommandError, GitError
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -111,21 +116,14 @@ class CommitService:
     def check_revert_destination(self, repository: Repository) -> None:
         """Проверяет HEAD и право записи для доступности действия в графе."""
         git = self._git_repository_factory(repository.path)
-        self._require_revert_destination(repository, git)
+        self._require_patch_destination(repository, git, RevertUnavailableError)
 
     def revert(self, repository: Repository, commit: Commit) -> GitOperationSnapshot:
         """Отменяет один коммит из графа после повторной проверки под общим lock."""
-        if not is_full_commit_hash(commit.hash):
-            raise RevertUnavailableError("invalid_hash")
-        self._require_single_parent(commit.parent_hashes)
-        git = self._git_repository_factory(repository.path)
+        git = self._get_patch_source(repository, commit, RevertUnavailableError)
         timeout = DEFAULT_GIT_OPERATION_TIMEOUT_SECONDS
-        parents = git.get_commit_parents(commit_hash=commit.hash, timeout=timeout)
-        self._require_single_parent(parents)
-        if parents != commit.parent_hashes:
-            raise RevertUnavailableError("target_changed")
         self._operation_service.ensure_writes_allowed(repository)
-        self._require_revert_destination(repository, git)
+        self._require_patch_destination(repository, git, RevertUnavailableError)
         if git.get_status():
             raise RevertUnavailableError("dirty_worktree")
 
@@ -138,25 +136,101 @@ class CommitService:
             return snapshot
         return self._operation_service.get_snapshot(repository)
 
-    @staticmethod
-    def _require_single_parent(parents: tuple[str, ...]) -> None:
+    def check_cherry_pick(self, repository: Repository, commit: Commit) -> None:
+        """Проверяет доступность Cherry-pick до подтверждения."""
+        self._require_cherry_pick(repository, commit)
+
+    def cherry_pick(
+        self, repository: Repository, commit: Commit
+    ) -> GitOperationSnapshot:
+        """Переносит один коммит после повторной проверки под общим lock."""
+        git = self._require_cherry_pick(repository, commit)
+        try:
+            git.cherry_pick_commit(
+                commit_hash=commit.hash, timeout=DEFAULT_GIT_OPERATION_TIMEOUT_SECONDS
+            )
+        except GitError as command_error:
+            try:
+                snapshot = self._operation_service.get_snapshot(repository)
+            except GitError as read_error:
+                raise command_error from read_error
+            if (
+                isinstance(command_error, GitCommandError)
+                and snapshot.state is not None
+                and snapshot.state.kind is GitOperationKind.CHERRY_PICK
+                and not snapshot.state.can_continue
+            ):
+                # Конфликт или пустой шаг. Остальные отказы Git показываем как ошибки.
+                return snapshot
+            raise
+
+        snapshot = self._operation_service.get_snapshot(repository)
+        if (
+            snapshot.state is not None
+            and snapshot.state.kind is not GitOperationKind.CHERRY_PICK
+        ):
+            raise OperationIncompleteError(snapshot.state)
+        return snapshot
+
+    def _require_cherry_pick(
+        self, repository: Repository, commit: Commit
+    ) -> GitRepositoryPort:
+        git = self._get_patch_source(repository, commit, CherryPickUnavailableError)
+        self._operation_service.ensure_writes_allowed(repository)
+        head = self._require_patch_destination(
+            repository, git, CherryPickUnavailableError
+        )
+        if git.get_status():
+            raise CherryPickUnavailableError("dirty_worktree")
+        if git.is_ancestor(
+            ancestor_hash=commit.hash,
+            descendant_hash=head,
+            timeout=DEFAULT_GIT_OPERATION_TIMEOUT_SECONDS,
+        ):
+            raise CherryPickUnavailableError("already_ancestor")
+        return git
+
+    def _get_patch_source(
+        self,
+        repository: Repository,
+        commit: Commit,
+        error_type: type[RevertUnavailableError] | type[CherryPickUnavailableError],
+    ) -> GitRepositoryPort:
+        if not is_full_commit_hash(commit.hash):
+            raise error_type("invalid_hash")
+        if commit.is_root:
+            raise error_type("root_commit")
+        if commit.is_merge:
+            raise error_type("merge_commit")
+        git = self._git_repository_factory(repository.path)
+        parents = git.get_commit_parents(
+            commit_hash=commit.hash, timeout=DEFAULT_GIT_OPERATION_TIMEOUT_SECONDS
+        )
         if not parents:
-            raise RevertUnavailableError("root_commit")
+            raise error_type("root_commit")
         if len(parents) != 1:
-            raise RevertUnavailableError("merge_commit")
+            raise error_type("merge_commit")
+        if parents != commit.parent_hashes:
+            raise error_type("target_changed")
+        return git
 
     @staticmethod
-    def _require_revert_destination(repository: Repository, git: GitRepositoryPort) -> None:
+    def _require_patch_destination(
+        repository: Repository,
+        git: GitRepositoryPort,
+        error_type: type[RevertUnavailableError] | type[CherryPickUnavailableError],
+    ) -> str:
         head = git.get_head_commit()
         if head is None:
-            raise RevertUnavailableError("no_head")
+            raise error_type("no_head")
         branch = git.get_current_branch()
         if branch is None:
-            raise RevertUnavailableError("detached_head")
+            raise error_type("detached_head")
         if head != repository.head_commit or branch != repository.current_branch:
-            raise RevertUnavailableError("head_changed")
-        if not git.is_revert_writable():
-            raise RevertUnavailableError("not_writable")
+            raise error_type("head_changed")
+        if not git.is_patch_operation_writable():
+            raise error_type("not_writable")
+        return head
 
     def commit(self, repository: Repository, message: str) -> None:
         """Создаёт коммит из staged changes с сообщением ``message``.

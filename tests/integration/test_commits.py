@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from stat import S_IREAD, S_IWRITE
+from threading import Event
 
 import pytest
 from PySide6.QtCore import Qt
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from git_visualizer.application.errors import (
     AmendUnavailableError,
+    CherryPickUnavailableError,
     OperationWriteBlockedError,
     RevertUnavailableError,
 )
@@ -1217,4 +1219,297 @@ def test_gui_revert_reloads_head_and_operation_state_after_timeout(
         assert window.workspace_page.changes_panel.is_clean
         assert not revert_action(window, target)[1].isEnabled()
     finally:
+        window.close()
+
+# --- R040-05: Cherry-pick из графа ---
+
+
+def make_cherry_pick_case(make_repo: MakeRepo, git: Git, case: str):
+    path = make_repo(f"cherry-pick-{case}", commits=2)
+    configure_author(git, path)
+    git(path, "checkout", "-qb", "source")
+    file = path / ("from source.txt" if case == "clean" else "file0.txt")
+    file.write_text("source\n", encoding="utf-8")
+    git(path, "add", "--", file.name)
+    git(path, "commit", "-qF", "-", stdin="Перенос изменений\n\nОписание.\n\nВторой абзац.\n")
+    source = current_head(git, path)
+    git(path, "checkout", "-q", "main")
+    destination = path / "file0.txt"
+    destination.write_text("source\n" if case == "empty" else "destination\n", encoding="utf-8")
+    git(path, "commit", "-qam", "destination change")
+    return path, source, current_head(git, path), file
+
+
+def cherry_pick_menu(window: MainWindow, source: str):
+    menu = window.workspace_page.graph_view.build_commit_menu(source)
+    action = next(
+        (item for item in menu.actions() if item.objectName() == "graph_cherry_pick_commit"),
+        None,
+    )
+    menu.aboutToShow.emit()
+    return menu, action
+
+
+def assert_cherry_pick_workspace(window: MainWindow, head: str, source: str) -> None:
+    data = window.workspace_page.workspace_data
+    assert data.repository.head_commit == head
+    assert {head, source} <= {commit.hash for commit in data.commits}
+    assert data.ref_labels[head] and data.ref_labels[source]
+    assert any(branch.is_current and branch.commit_hash == head for branch in data.branches)
+    assert window.workspace_page.graph_view.select_commit(head)
+    assert window.workspace_page.graph_view.selected_commit_hash == head
+
+
+def test_gui_cherry_pick_preserves_message_and_updates_graph_after_confirmation(
+    qt_app, make_repo, git, monkeypatch, app_settings
+):
+    path, source, before, file = make_cherry_pick_case(make_repo, git, "clean")
+    outcomes = iter((QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes))
+    prompts = []
+
+    def confirm(box):
+        assert box.defaultButton() == box.button(QMessageBox.StandardButton.No)
+        prompts.append((box.text(), box.informativeText()))
+        return next(outcomes)
+
+    monkeypatch.setattr(QMessageBox, "exec", confirm)
+    window = open_window(qt_app, path, monkeypatch, app_settings)
+    try:
+        menu, action = cherry_pick_menu(window, source)
+        wait_until(qt_app, action.isEnabled)
+        assert action.text() == "Применить коммит к текущей ветке (Cherry-pick)"
+        action.trigger()
+        assert source in prompts[0][0] and "Перенос изменений" in prompts[0][0]
+        assert "main" in prompts[0][1]
+        assert current_head(git, path) == before and not file.exists()
+
+        action.trigger()
+        controller = window._controller
+        wait_until(qt_app, lambda: not controller.active_task_names())
+        head = current_head(git, path)
+        assert head not in (before, source)
+        assert git(path, "rev-parse", "HEAD^").strip() == before
+        assert git(path, "rev-parse", "source").strip() == source
+        repository = make_factory()(path)
+        assert repository.get_commit_message(head) == repository.get_commit_message(source)
+        assert file.read_text(encoding="utf-8") == "source\n"
+        assert_cherry_pick_workspace(window, head, source)
+        assert window.workspace_page.changes_panel.is_clean
+        assert controller.operation_state is None
+        assert not window.operation_dialog.skip_operation_button.isEnabled()
+    finally:
+        window.close()
+
+
+def test_gui_cherry_pick_does_not_offer_ancestors_root_or_merge(
+    qt_app, make_repo, git, monkeypatch, app_settings
+):
+    path, source, before, _ = make_cherry_pick_case(make_repo, git, "clean")
+    ancestor = git(path, "rev-parse", "HEAD^").strip()
+    root = git(path, "rev-parse", "HEAD^^").strip()
+    git(path, "merge", "--no-ff", "--no-edit", "source")
+    merge = current_head(git, path)
+    repository, service = load(path)
+    for commit_hash, reason in [(ancestor, "already_ancestor"), (root, "root_commit"),
+                                (merge, "merge_commit")]:
+        with pytest.raises(CherryPickUnavailableError, match=reason):
+            service.cherry_pick(repository, commit_from_history(path, commit_hash))
+
+    window = open_window(qt_app, path, monkeypatch, app_settings)
+    try:
+        for commit_hash in (root, merge):
+            menu, action = cherry_pick_menu(window, commit_hash)
+            assert action is None
+        for commit_hash in (source, ancestor, before):
+            menu, action = cherry_pick_menu(window, commit_hash)
+            assert not action.isEnabled()
+            wait_until(qt_app, lambda: not action.isVisible())
+        assert current_head(git, path) == merge
+        assert not (path / ".git" / "CHERRY_PICK_HEAD").exists()
+    finally:
+        window.close()
+
+
+@pytest.mark.parametrize("resolution", ["continue", "abort", "skip-empty", "skip-conflict-resolved"])
+def test_gui_cherry_pick_uses_common_conflict_and_empty_workflow(
+    qt_app, make_repo, git, monkeypatch, app_settings, resolution
+):
+    empty = resolution == "skip-empty"
+    path, source, before, file = make_cherry_pick_case(
+        make_repo, git, "empty" if empty else "conflict"
+    )
+    prompts, errors = [], []
+    window = open_window(qt_app, path, monkeypatch, app_settings)
+    window.show()
+    monkeypatch.setattr(window, "_show_error", lambda _title, error: errors.append(error))
+    monkeypatch.setattr(window, "_confirm_operation", lambda prompt: prompts.append(prompt) or True)
+    try:
+        controller = window._controller
+        panel = window.workspace_page.changes_panel
+        dialog = window.operation_dialog
+        menu, action = cherry_pick_menu(window, source)
+        wait_until(qt_app, action.isEnabled)
+        action.trigger()
+        wait_until(qt_app, lambda: dialog.isVisible() and not controller.active_task_names())
+        state = controller.operation_state
+        assert state.kind is GitOperationKind.CHERRY_PICK
+        assert state.conflicted_paths == (() if empty else (file.name,))
+        assert state.can_skip and state.can_abort and not state.can_continue
+        assert panel.is_clean if empty else bool(panel.conflicted_files)
+        assert current_head(git, path) == before
+        assert not dialog.continue_operation_button.isEnabled()
+        panel.commit_button.click()
+        assert len(errors) == 1 and isinstance(errors.pop(), OperationWriteBlockedError)
+
+        if resolution in {"continue", "skip-conflict-resolved"}:
+            content = "resolved\n" if resolution == "continue" else "destination\n"
+            file.write_text(content, encoding="utf-8")
+            dialog.conflicts_tree.setCurrentItem(dialog.conflicts_tree.topLevelItem(0))
+            dialog.mark_resolved_button.click()
+            wait_until(qt_app, lambda: not panel.conflicted_files and not controller.active_task_names())
+            assert dialog.continue_operation_button.isEnabled() == (resolution == "continue")
+
+        if resolution == "continue":
+            dialog.continue_operation_button.click()
+        else:
+            button = (dialog.abort_operation_button if resolution == "abort"
+                      else dialog.skip_operation_button)
+            assert button.isEnabled()
+            monkeypatch.setattr(
+                window, "_confirm_operation", lambda prompt: prompts.append(prompt) or False
+            )
+            button.click()
+            assert "Cherry-pick" in prompts[-1].title
+            assert controller.operation_state.kind is GitOperationKind.CHERRY_PICK
+            assert not controller.active_task_names()
+            monkeypatch.setattr(window, "_confirm_operation", lambda _prompt: True)
+            button.click()
+
+        wait_until(qt_app, lambda: not controller.active_task_names() and panel.is_clean)
+        assert not errors
+        assert controller.operation_state is None and not dialog.isVisible()
+        assert not dialog.skip_operation_button.isEnabled()
+        assert not (path / ".git" / "CHERRY_PICK_HEAD").exists()
+        head = current_head(git, path)
+        assert_cherry_pick_workspace(window, head, source)
+        if resolution == "continue":
+            assert head not in (before, source)
+            assert file.read_text(encoding="utf-8") == "resolved\n"
+            repository = make_factory()(path)
+            assert repository.get_commit_message(head) == repository.get_commit_message(source)
+        else:
+            assert head == before
+            assert file.read_text(encoding="utf-8") == ("source\n" if empty else "destination\n")
+    finally:
+        window.close()
+
+
+@pytest.mark.parametrize(
+    ("condition", "reason"),
+    [
+        ("detached", "detached_head"),
+        ("unborn", "no_head"),
+        ("staged", "dirty_worktree"),
+        ("unstaged", "dirty_worktree"),
+        ("untracked", "dirty_worktree"),
+        ("read-only", "not_writable"),
+        ("operation", None),
+    ],
+)
+def test_gui_cherry_pick_rechecks_live_guards_before_writing(
+    qt_app, make_repo, git, monkeypatch, app_settings, condition, reason
+):
+    path, source, before, _ = make_cherry_pick_case(make_repo, git, "clean")
+    window = open_window(qt_app, path, monkeypatch, app_settings)
+    errors = []
+    monkeypatch.setattr(window, "_show_error", lambda _title, error: errors.append(error))
+    index = path / ".git" / "index"
+    try:
+        menu, action = cherry_pick_menu(window, source)
+        wait_until(qt_app, action.isEnabled)
+        if condition == "detached":
+            git(path, "checkout", "-q", "--detach")
+        elif condition == "unborn":
+            git(path, "symbolic-ref", "HEAD", "refs/heads/unborn")
+        elif condition in {"staged", "unstaged"}:
+            (path / "file0.txt").write_text("dirty\n", encoding="utf-8")
+            if condition == "staged":
+                git(path, "add", "--", "file0.txt")
+        elif condition == "untracked":
+            (path / "untracked.txt").touch()
+        elif condition == "read-only":
+            index.chmod(S_IREAD)
+            if os.access(index, os.W_OK):
+                pytest.skip("test process can write to a read-only index")
+        else:
+            (path / ".git" / "BISECT_LOG").touch()
+
+        controller = window._controller
+        assert controller.cherry_pick(source)
+        wait_until(qt_app, lambda: errors and not controller.active_task_names())
+        if reason is None:
+            assert isinstance(errors[0], OperationWriteBlockedError)
+        else:
+            assert isinstance(errors[0], CherryPickUnavailableError) and errors[0].reason == reason
+        menu, action = cherry_pick_menu(window, source)
+        wait_until(qt_app, lambda: not controller.active_task_names())
+        assert not action.isEnabled() and action.toolTip()
+        assert not (path / ".git" / "CHERRY_PICK_HEAD").exists()
+        assert git(path, "rev-parse", "main").strip() == before
+    finally:
+        if condition == "read-only":
+            index.chmod(S_IREAD | S_IWRITE)
+        window.close()
+
+
+@pytest.mark.parametrize("replace_session", [False, True])
+def test_gui_cherry_pick_timeout_refreshes_or_ignores_stale_session(
+    qt_app, make_repo, git, monkeypatch, app_settings, replace_session
+):
+    path, source, before, _ = make_cherry_pick_case(make_repo, git, "clean")
+    other = make_repo("other") if replace_session else None
+    original = GitRepository.cherry_pick_commit
+    timeout_error = GitTimeoutError(120.0, command=("git", "cherry-pick", source))
+    entered, finish = Event(), Event()
+
+    def cherry_pick_then_timeout(self, *, commit_hash, timeout):
+        assert timeout == 120.0
+        entered.set()
+        assert finish.wait(15)
+        original(self, commit_hash=commit_hash, timeout=timeout)
+        (path / "created externally.txt").touch()
+        raise timeout_error
+
+    monkeypatch.setattr(GitRepository, "cherry_pick_commit", cherry_pick_then_timeout)
+    window = open_window(qt_app, path, monkeypatch, app_settings)
+    monkeypatch.setattr(window, "_confirm_operation", lambda _prompt: True)
+    errors, reloaded_paths = [], []
+    monkeypatch.setattr(window, "_show_error", lambda _title, error: errors.append(error))
+    try:
+        controller = window._controller
+        controller.repository_loaded.connect(lambda data: reloaded_paths.append(data.repository.path))
+        menu, action = cherry_pick_menu(window, source)
+        wait_until(qt_app, action.isEnabled)
+        action.trigger()
+        assert not controller.stage_files(("file0.txt",))
+        wait_until(qt_app, entered.is_set)
+        if replace_session:
+            controller.open_repository(str(other))
+            wait_until(qt_app, lambda: other in reloaded_paths)
+        finish.set()
+        wait_until(qt_app, lambda: not controller.active_task_names())
+        head = current_head(git, path)
+        assert head not in (before, source)
+        if replace_session:
+            assert reloaded_paths == [other]
+            assert window.workspace_page.changes_panel.is_clean
+            assert not errors
+        else:
+            assert reloaded_paths == [path]
+            assert errors == [timeout_error] and controller.operation_state is None
+            assert_cherry_pick_workspace(window, head, source)
+            panel = window.workspace_page.changes_panel
+            assert [change.path for change in panel.unstaged_files] == ["created externally.txt"]
+    finally:
+        finish.set()
         window.close()

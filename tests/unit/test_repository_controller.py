@@ -3454,7 +3454,7 @@ def test_continue_operation_emits_result_and_reloads(qt_app, tmp_path: Path) -> 
         operation_service=operation,
     )
     controller.open_repository(str(tmp_path))
-    wait_until(qt_app, lambda: controller.repository is not None)
+    wait_until(qt_app, lambda: controller.workspace is not None)
     succeeded: list[str] = []
     reloaded: list[object] = []
     controller.operation_action_succeeded.connect(succeeded.append)

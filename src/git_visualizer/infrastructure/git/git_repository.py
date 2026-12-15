@@ -2831,6 +2831,30 @@ class GitRepository:
             raise ValueError("Revert requires a full commit hash")
         self._run(["revert", "--no-edit", commit_hash], timeout=timeout)
 
+    def cherry_pick_commit(self, *, commit_hash: str, timeout: float) -> None:
+        if not is_full_commit_hash(commit_hash):
+            raise ValueError("Cherry-pick requires a full commit hash")
+        self._run(["cherry-pick", commit_hash], timeout=timeout)
+
+    def is_ancestor(
+        self, *, ancestor_hash: str, descendant_hash: str, timeout: float
+    ) -> bool:
+        if not all(map(is_full_commit_hash, (ancestor_hash, descendant_hash))):
+            raise ValueError("Checking ancestry requires full commit hashes")
+        result = self._run(
+            ["merge-base", "--is-ancestor", ancestor_hash, descendant_hash],
+            check=False,
+            timeout=timeout,
+        )
+        if result.returncode in (0, 1):
+            return result.returncode == 0
+        raise GitCommandError(
+            result.returncode,
+            command=result.command,
+            stdout=result.stdout,
+            stderr=result.stderr,
+        )
+
     def get_commit_parents(self, *, commit_hash: str, timeout: float) -> tuple[str, ...]:
         if not is_full_commit_hash(commit_hash):
             raise ValueError("Reading commit parents requires a full commit hash")
@@ -2845,10 +2869,11 @@ class GitRepository:
             )
         return hashes[1:]
 
-    def is_revert_writable(self) -> bool:
-        # Revert пишет и в Git metadata, и в рабочую директорию.
+    def is_patch_operation_writable(self) -> bool:
+        # Revert и Cherry-pick пишут в Git metadata и рабочую директорию.
+        # Каталог operation markers совпадает с git-path MERGE_MSG.
         return _can_create_worktree_entries(self._path) and self._is_commit_writable(
-            revert=True
+            extra_paths=("MERGE_MSG",)
         )
 
     def get_commit_message(self, commit_hash: str) -> str:
@@ -2862,12 +2887,10 @@ class GitRepository:
 
     def is_commit_writable(self) -> bool:
         """Проверяет каталоги записи индекса, сообщения, объектов, HEAD и ref."""
-        return self._is_commit_writable(revert=False)
+        return self._is_commit_writable()
 
-    def _is_commit_writable(self, *, revert: bool) -> bool:
-        names = ["HEAD", "index", "COMMIT_EDITMSG", "objects", "logs/HEAD"]
-        if revert:
-            names.extend(("REVERT_HEAD", "MERGE_MSG"))
+    def _is_commit_writable(self, *, extra_paths: tuple[str, ...] = ()) -> bool:
+        names = ["HEAD", "index", "COMMIT_EDITMSG", "objects", "logs/HEAD", *extra_paths]
         branch = self.get_current_branch()
         if branch is not None:
             ref = f"refs/heads/{branch}"

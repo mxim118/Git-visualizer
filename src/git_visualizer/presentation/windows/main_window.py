@@ -827,6 +827,12 @@ class MainWindow(QMainWindow):
         self.workspace_page.graph_view.revert_requested.connect(
             self._write_action(self._on_revert_requested)
         )
+        self.workspace_page.graph_view.cherry_pick_availability_requested.connect(
+            self._controller.check_cherry_pick_availability
+        )
+        self.workspace_page.graph_view.cherry_pick_requested.connect(
+            self._write_action(self._on_cherry_pick_requested)
+        )
         self.commit_overlay.submitted.connect(
             self._write_action(self._on_commit_submitted)
         )
@@ -2451,10 +2457,10 @@ class MainWindow(QMainWindow):
     def _on_operation_action_succeeded(self, action: str) -> None:
         self.workspace_page.changes_panel.set_busy(False)
         self.operation_dialog.set_busy(False)
-        if action == "revert" and self._operation_state is not None:
-            self._open_operation_dialog()
-            return
-        if action == "revert":
+        if action in ("revert", "cherry-pick"):
+            if self._operation_state is not None:
+                self._open_operation_dialog()
+                return
             self._pending_workspace_status = operation_success_text(action)
         self.statusBar().showMessage(operation_success_text(action))
 
@@ -2463,6 +2469,7 @@ class MainWindow(QMainWindow):
         self.operation_dialog.set_busy(False)
         titles = {
             "revert": "Не удалось отменить коммит",
+            "cherry-pick": "Не удалось применить коммит к текущей ветке",
             "continue": "Не удалось продолжить Git-операцию",
             "skip": "Не удалось пропустить шаг Git-операции",
             "abort": "Не удалось отменить Git-операцию",
@@ -3161,6 +3168,24 @@ class MainWindow(QMainWindow):
         if not self._confirm_operation(confirmation):
             return
         if repository is self._controller.repository and not self._controller.revert(commit.hash):
+            self._announce_changes_busy()
+
+    def _on_cherry_pick_requested(self, commit: Commit) -> None:
+        repository = self._controller.repository
+        if repository is None:
+            return
+        confirmation = OperationConfirmation(
+            title="Применить коммит к текущей ветке (Cherry-pick)",
+            question=f"{commit.subject}\n{commit.hash}",
+            warning=f"Git применит изменения к текущей ветке «{repository.current_branch}».",
+            details="",
+        )
+        if not self._confirm_operation(confirmation):
+            return
+        if (
+            repository is self._controller.repository
+            and not self._controller.cherry_pick(commit.hash)
+        ):
             self._announce_changes_busy()
 
     def _on_amend_requested(self, head_hash: str) -> None:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from git_visualizer.application.errors import (
     AmendUnavailableError,
+    CherryPickUnavailableError,
     CloneValidationError,
     RepositoryCloneError,
     BareRepositoryNotSupportedError,
@@ -286,6 +287,20 @@ def user_message(error: BaseException) -> str:
             "head_changed": "Текущая ветка или HEAD изменились. Обновите историю.",
             "dirty_worktree": "Для Revert рабочая директория и индекс должны быть чистыми.",
             "not_writable": "Нет доступа на запись в репозиторий или рабочую директорию.",
+        }[error.reason]
+    if isinstance(error, CherryPickUnavailableError):
+        return {
+            "invalid_hash": "Для Cherry-pick нужен полный хеш коммита из графа.",
+            "root_commit": "У корневого коммита нет родителя. Cherry-pick недоступен.",
+            "merge_commit": "У коммита слияния несколько родителей. Cherry-pick недоступен.",
+            "target_changed": "Родитель выбранного коммита изменился. Обновите историю.",
+            "no_head": "Текущая ветка ещё не содержит коммитов.",
+            "detached_head": "Для Cherry-pick переключитесь на локальную ветку.",
+            "head_changed": "Текущая ветка или HEAD изменились. Обновите историю.",
+            "dirty_worktree": "Для Cherry-pick рабочая директория и индекс должны быть чистыми.",
+            "not_writable": "Нет доступа на запись в репозиторий или рабочую директорию.",
+            "already_ancestor": "Выбранный коммит уже входит в историю текущей ветки.",
+            "busy": "Дождитесь окончания текущей операции.",
         }[error.reason]
     if isinstance(error, OperationWriteBlockedError):
         return operation_write_blocked_text(error.state)

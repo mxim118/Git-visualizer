@@ -48,6 +48,14 @@ class RevertUnavailableError(ValueError):
         super().__init__(f"Revert unavailable: {reason}")
 
 
+class CherryPickUnavailableError(ValueError):
+    """Предусловие переноса выбранного коммита не выполнено."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__(f"Cherry-pick unavailable: {reason}")
+
+
 class CloneValidationError(ValueError):
     """Проверка входных данных Clone до запуска команды клонирования."""
 
