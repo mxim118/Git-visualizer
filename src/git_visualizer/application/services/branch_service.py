@@ -21,30 +21,47 @@ remote-tracking ветка и сбой подсчёта — разные сос�
 """
 
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 
 from git_visualizer.application.errors import (
     BranchAlreadyExistsError,
     BranchInUseError,
     BranchNotFoundError,
+    MergeUnavailableError,
+    OperationIncompleteError,
     RemoteTrackingBranchNotFoundError,
     UpstreamBranchNotFoundError,
     UpstreamNotConfiguredError,
 )
-from git_visualizer.application.ports import GitRepositoryFactory
+from git_visualizer.application.ports import GitRepositoryFactory, GitRepositoryPort
+from git_visualizer.application.services.operation_service import (
+    DEFAULT_GIT_OPERATION_TIMEOUT_SECONDS,
+    GitOperationService,
+    GitOperationSnapshot,
+)
 from git_visualizer.domain.enums import RefKind
 from git_visualizer.domain.models import (
     Branch,
     BranchTrackingStatus,
+    GitOperationKind,
     RefLabel,
     Repository,
     Tag,
 )
-from git_visualizer.infrastructure.git.git_errors import GitError
+from git_visualizer.domain.models.commit import is_full_commit_hash
+from git_visualizer.infrastructure.git.git_errors import GitCommandError, GitError
+
+
+@dataclass(frozen=True, kw_only=True)
+class MergeResult:
+    snapshot: GitOperationSnapshot
+    already_up_to_date: bool = False
 
 
 class BranchService:
     def __init__(self, git_repository_factory: GitRepositoryFactory) -> None:
         self._git_repository_factory = git_repository_factory
+        self._operation_service = GitOperationService(git_repository_factory)
 
     def get_branches(self, repository: Repository) -> tuple[Branch, ...]:
         """Локальные и remote-tracking ветки репозитория.
@@ -70,6 +87,72 @@ class BranchService:
             )
             branches = (unborn, *branches)
         return branches
+
+    def check_merge(self, repository: Repository, source_ref: str) -> None:
+        """Проверяет Merge до подтверждения; tip для запуска не сохраняется."""
+        git = self._git_repository_factory(repository.path)
+        self._require_merge_source_tip(repository, git, source_ref)
+
+    def merge(self, repository: Repository, source_ref: str) -> MergeResult:
+        """Под общим lock перепроверяет условия и сливает актуальный tip."""
+        git = self._git_repository_factory(repository.path)
+        tip = self._require_merge_source_tip(repository, git, source_ref)
+        try:
+            git.merge_commit(
+                source_commit_hash=tip, timeout=DEFAULT_GIT_OPERATION_TIMEOUT_SECONDS
+            )
+        except GitError as command_error:
+            try:
+                snapshot = self._operation_service.get_snapshot(repository)
+            except GitError as read_error:
+                raise command_error from read_error
+            state = snapshot.state
+            if (
+                isinstance(command_error, GitCommandError)
+                and state is not None
+                and state.kind is GitOperationKind.MERGE
+                and state.conflicted_paths
+            ):
+                return MergeResult(snapshot=snapshot)
+            raise
+
+        snapshot = self._operation_service.get_snapshot(repository)
+        if snapshot.state is not None:
+            raise OperationIncompleteError(snapshot.state)
+        return MergeResult(
+            snapshot=snapshot,
+            already_up_to_date=(
+                git.get_head_commit() == repository.head_commit and not snapshot.changes
+            ),
+        )
+
+    def _require_merge_source_tip(
+        self, repository: Repository, git: GitRepositoryPort, source_ref: str
+    ) -> str:
+        branch_name = source_ref.removeprefix("refs/heads/")
+        if branch_name == source_ref or not branch_name or "\0" in branch_name:
+            raise MergeUnavailableError("invalid_source")
+        self._operation_service.ensure_writes_allowed(repository)
+        head = git.get_head_commit()
+        if head is None:
+            raise MergeUnavailableError("no_head")
+        branch = git.get_current_branch()
+        if branch is None:
+            raise MergeUnavailableError("detached_head")
+        if branch == branch_name:
+            raise MergeUnavailableError("self_merge")
+        if head != repository.head_commit or branch != repository.current_branch:
+            raise MergeUnavailableError("head_changed")
+        if git.get_status():
+            raise MergeUnavailableError("dirty_worktree")
+        if not git.is_patch_operation_writable():
+            raise MergeUnavailableError("not_writable")
+        tip = git.get_branch_tip(
+            branch_name=branch_name, timeout=DEFAULT_GIT_OPERATION_TIMEOUT_SECONDS
+        )
+        if not is_full_commit_hash(tip):
+            raise MergeUnavailableError("invalid_source")
+        return tip
 
     def get_ref_labels(
         self,

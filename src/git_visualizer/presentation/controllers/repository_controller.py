@@ -19,9 +19,14 @@ from PySide6.QtCore import QObject, Signal
 from git_visualizer.application.errors import (
     AmendUnavailableError,
     CherryPickUnavailableError,
+    MergeUnavailableError,
     RevertUnavailableError,
 )
-from git_visualizer.application.services.branch_service import BranchService, build_ref_labels
+from git_visualizer.application.services.branch_service import (
+    BranchService,
+    MergeResult,
+    build_ref_labels,
+)
 from git_visualizer.application.services.changes_service import (
     ChangesService,
     PartialStageResult,
@@ -201,7 +206,7 @@ class RepositoryController(QObject):
     # сигналом: Presentation не вычисляет состояние самостоятельно.
     operation_state_changed = Signal(object)
     revert_availability_changed = Signal(object)  # причина блокировки или None
-    operation_action_started = Signal(str)  # "revert"/"cherry-pick"/"continue"/"skip"/"abort"
+    operation_action_started = Signal(str)
     operation_action_succeeded = Signal(str)
     operation_action_failed = Signal(str, object)  # действие, TaskFailure
     conflict_mark_started = Signal(str)  # путь
@@ -963,6 +968,42 @@ class RepositoryController(QObject):
         return self._submit_operation_action(
             "cherry-pick",
             lambda repository: self._commit_service.cherry_pick(repository, commit),
+        )
+
+    def prepare_merge(
+        self, source_ref: str, on_checked: Callable[[BaseException | None], None]
+    ) -> bool:
+        """Проверяет Merge до подтверждения и отбрасывает результат старой сессии."""
+        repository = self._repository
+        session = self._session
+        write_key = f"changes-operation:{session}"
+        if repository is None or self.is_loading or self._runner.is_running(write_key):
+            return False
+
+        def deliver(error: BaseException | None) -> None:
+            if session != self._session:
+                return
+            if self._runner.is_running(write_key):
+                error = MergeUnavailableError("busy")
+            on_checked(error)
+
+        task = self._runner.submit(
+            partial(self._branch_service.check_merge, repository, source_ref),
+            name="check-merge",
+            key=f"check-merge:{session}",
+        )
+        if task is None:
+            return False
+        task.succeeded.connect(lambda _result: deliver(None))
+        task.failed.connect(lambda failure: deliver(failure.exception))
+        return True
+
+    def merge(self, source_ref: str) -> bool:
+        if self.is_loading:
+            return False
+        return self._submit_operation_action(
+            "merge",
+            lambda repository: self._branch_service.merge(repository, source_ref),
         )
 
     def _submit_operation_action(
@@ -2602,6 +2643,11 @@ class RepositoryController(QObject):
     ) -> None:
         if session != self._session:
             return
+        outcome = action
+        if isinstance(result, MergeResult):
+            if result.already_up_to_date:
+                outcome = "merge-up-to-date"
+            result = result.snapshot
         # Refresh может увидеть появление или исчезновение marker раньше callback.
         # При смене поколения берём свежий снимок при reload.
         if (
@@ -2609,7 +2655,7 @@ class RepositoryController(QObject):
             and isinstance(result, GitOperationSnapshot)
         ):
             self._apply_snapshot(result)
-        self.operation_action_succeeded.emit(action)
+        self.operation_action_succeeded.emit(outcome)
         # Continue/Abort/Skip могут менять HEAD и рабочую директорию: снимок
         # Repository устарел. Перезагрузка идёт существующим механизмом, а
         # состояние операции и Changes обновятся после неё.

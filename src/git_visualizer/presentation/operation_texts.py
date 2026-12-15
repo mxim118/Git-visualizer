@@ -70,6 +70,7 @@ _REASON_TEXTS: dict[str, str] = {
 _ACTION_PROGRESS_TEXTS: dict[str, str] = {
     "revert": "Создание отменяющего коммита…",
     "cherry-pick": "Применение коммита к текущей ветке…",
+    "merge": "Слияние веток…",
     "continue": "Продолжение Git-операции…",
     "skip": "Пропуск текущего шага Git-операции…",
     "abort": "Отмена Git-операции…",
@@ -78,6 +79,8 @@ _ACTION_PROGRESS_TEXTS: dict[str, str] = {
 _ACTION_SUCCESS_TEXTS: dict[str, str] = {
     "revert": "Отменяющий коммит создан.",
     "cherry-pick": "Коммит применён к текущей ветке.",
+    "merge": "Ветки слиты.",
+    "merge-up-to-date": "Текущая ветка уже содержит все коммиты выбранной ветки.",
     "continue": "Git-операция продолжена.",
     "skip": "Текущий шаг Git-операции пропущен.",
     "abort": "Git-операция отменена.",

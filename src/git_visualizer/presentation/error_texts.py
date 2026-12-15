@@ -10,6 +10,7 @@ from __future__ import annotations
 from git_visualizer.application.errors import (
     AmendUnavailableError,
     CherryPickUnavailableError,
+    MergeUnavailableError,
     CloneValidationError,
     RepositoryCloneError,
     BareRepositoryNotSupportedError,
@@ -300,6 +301,17 @@ def user_message(error: BaseException) -> str:
             "dirty_worktree": "Для Cherry-pick рабочая директория и индекс должны быть чистыми.",
             "not_writable": "Нет доступа на запись в репозиторий или рабочую директорию.",
             "already_ancestor": "Выбранный коммит уже входит в историю текущей ветки.",
+            "busy": "Дождитесь окончания текущей операции.",
+        }[error.reason]
+    if isinstance(error, MergeUnavailableError):
+        return {
+            "invalid_source": "Выберите локальную ветку с коммитом.",
+            "self_merge": "Текущую ветку нельзя слить саму в себя.",
+            "no_head": "Текущая ветка ещё не содержит коммитов.",
+            "detached_head": "Для слияния переключитесь на локальную ветку.",
+            "head_changed": "Текущая ветка или HEAD изменились. Обновите историю.",
+            "dirty_worktree": "Для слияния рабочая директория и индекс должны быть чистыми.",
+            "not_writable": "Нет доступа на запись в репозиторий или рабочую директорию.",
             "busy": "Дождитесь окончания текущей операции.",
         }[error.reason]
     if isinstance(error, OperationWriteBlockedError):

@@ -1,6 +1,7 @@
 """BranchService и сопоставление refs с коммитами — с подменой порта, без запуска Git."""
 
 from pathlib import Path
+from unittest.mock import call, create_autospec
 
 import pytest
 
@@ -8,20 +9,26 @@ from git_visualizer.application.errors import (
     BranchAlreadyExistsError,
     BranchInUseError,
     BranchNotFoundError,
+    MergeUnavailableError,
+    OperationWriteBlockedError,
     RemoteTrackingBranchNotFoundError,
     UpstreamBranchNotFoundError,
     UpstreamNotConfiguredError,
 )
+from git_visualizer.application.ports import GitRepositoryPort
 from git_visualizer.application.services.branch_service import BranchService, build_ref_labels
-from git_visualizer.domain.enums import RefKind
+from git_visualizer.domain.enums import FileChangeType, RefKind
 from git_visualizer.domain.models import (
     Branch,
     BranchTrackingStatus,
+    ChangedFile,
+    GitOperationKind,
+    GitOperationState,
     RefLabel,
     Repository,
     Tag,
 )
-from git_visualizer.infrastructure.git.git_errors import GitCommandError
+from git_visualizer.infrastructure.git.git_errors import GitCommandError, GitTimeoutError
 
 H1, H2, H3 = "1" * 40, "2" * 40, "3" * 40
 
@@ -1299,3 +1306,119 @@ def test_tracking_status_rejects_negative_counts() -> None:
             ahead_count=0,
             behind_count=-2,
         )
+
+
+# --- Merge ---
+
+@pytest.fixture
+def merge_git():
+    git = create_autospec(GitRepositoryPort, instance=True)
+    git.get_head_commit.return_value = H1
+    git.get_current_branch.return_value = "main"
+    git.get_operation_state.return_value = None
+    git.get_status.return_value = ()
+    git.is_patch_operation_writable.return_value = True
+    git.get_branch_tip.return_value = H2
+    return git
+
+
+def test_merge_resolves_source_again_after_preflight(tmp_path, merge_git) -> None:
+    repository = make_repository(tmp_path)
+    service = BranchService(lambda _: merge_git)
+    merge_git.get_head_commit.side_effect = [H1, H1, H3]
+
+    service.check_merge(repository, "refs/heads/feature/dev")
+    merge_git.merge_commit.assert_not_called()
+    merge_git.get_branch_tip.return_value = H3
+    result = service.merge(repository, "refs/heads/feature/dev")
+
+    get_tip = call.get_branch_tip(branch_name="feature/dev", timeout=120.0)
+    assert merge_git.get_branch_tip.call_args_list == [get_tip, get_tip]
+    assert merge_git.mock_calls[-5:] == [
+        get_tip, call.merge_commit(source_commit_hash=H3, timeout=120.0),
+        call.get_operation_state(timeout=120.0), call.get_status(), call.get_head_commit(),
+    ]
+    assert not result.already_up_to_date and result.snapshot.state is None
+
+
+@pytest.mark.parametrize("source_ref", ["", "dev", "refs/heads/", "refs/remotes/origin/dev", "refs/tags/dev"])
+def test_merge_rejects_non_local_source_refs(tmp_path, merge_git, source_ref) -> None:
+    service = BranchService(lambda _: merge_git)
+    with pytest.raises(MergeUnavailableError, match="invalid_source"):
+        service.merge(make_repository(tmp_path), source_ref)
+    assert merge_git.mock_calls == []
+
+
+@pytest.mark.parametrize(("method", "value", "reason"), [
+    ("get_head_commit", None, "no_head"),
+    ("get_current_branch", None, "detached_head"),
+    ("get_current_branch", "dev", "self_merge"),
+    ("get_current_branch", "other", "head_changed"),
+    ("get_head_commit", H3, "head_changed"),
+    ("get_status", (ChangedFile(path="x", staged_change=FileChangeType.ADDED),), "dirty_worktree"),
+    ("get_status", (ChangedFile(path="x", unstaged_change=FileChangeType.MODIFIED),), "dirty_worktree"),
+    ("get_status", (ChangedFile(path="x", is_untracked=True),), "dirty_worktree"),
+    ("get_status", (ChangedFile(path="x", is_conflicted=True),), "dirty_worktree"),
+    ("get_branch_tip", "", "invalid_source"),
+    ("is_patch_operation_writable", False, "not_writable"),
+])
+def test_merge_revalidates_preconditions_after_preflight(
+    tmp_path, merge_git, method, value, reason
+) -> None:
+    service = BranchService(lambda _: merge_git)
+    repository = make_repository(tmp_path)
+    service.check_merge(repository, "refs/heads/dev")
+    getattr(merge_git, method).return_value = value
+
+    with pytest.raises(MergeUnavailableError, match=reason):
+        service.merge(repository, "refs/heads/dev")
+    merge_git.merge_commit.assert_not_called()
+
+
+@pytest.mark.parametrize("kind", list(GitOperationKind))
+def test_merge_checks_live_operation_state(tmp_path, merge_git, kind) -> None:
+    service = BranchService(lambda _: merge_git)
+    repository = make_repository(tmp_path)
+    service.check_merge(repository, "refs/heads/dev")
+    state = GitOperationState(kind=kind)
+    merge_git.get_operation_state.return_value = state
+
+    with pytest.raises(OperationWriteBlockedError) as error:
+        service.merge(repository, "refs/heads/dev")
+    assert error.value.state is state
+    merge_git.merge_commit.assert_not_called()
+
+
+@pytest.mark.parametrize("conflict", [False, True])
+def test_merge_distinguishes_command_refusal_from_merge_conflicts(
+    tmp_path, merge_git, conflict
+) -> None:
+    repository = make_repository(tmp_path)
+    service = BranchService(lambda _: merge_git)
+    error = GitCommandError(1, command=("git", "merge", "--no-edit", H2))
+    merge_git.merge_commit.side_effect = error
+    state = GitOperationState(kind=GitOperationKind.MERGE)
+    merge_git.get_operation_state.side_effect = [None, state]
+    changes = (ChangedFile(path="conflict", is_conflicted=True),) if conflict else ()
+    merge_git.get_status.side_effect = [(), changes]
+
+    if conflict:
+        snapshot = service.merge(repository, "refs/heads/dev").snapshot
+        assert snapshot.state.kind is GitOperationKind.MERGE
+        assert snapshot.state.conflicted_paths == ("conflict",)
+        assert not snapshot.state.can_continue and not snapshot.state.can_skip
+    else:
+        with pytest.raises(GitCommandError) as caught:
+            service.merge(repository, "refs/heads/dev")
+        assert caught.value is error
+    assert merge_git.get_status.call_count == 2
+
+
+def test_merge_rereads_state_and_status_after_timeout(tmp_path, merge_git) -> None:
+    service = BranchService(lambda _: merge_git)
+    error = GitTimeoutError(120.0, command=("git", "merge", "--no-edit", H2))
+    merge_git.merge_commit.side_effect = error
+    with pytest.raises(GitTimeoutError) as caught:
+        service.merge(make_repository(tmp_path), "refs/heads/dev")
+    assert caught.value is error
+    assert merge_git.mock_calls[-2:] == [call.get_operation_state(timeout=120.0), call.get_status()]

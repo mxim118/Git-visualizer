@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from git_visualizer.domain.models import ChangedFile, GitOperationState
+from git_visualizer.domain.models import ChangedFile, GitOperationKind, GitOperationState
 from git_visualizer.presentation.operation_texts import (
     conflict_type_text,
     operation_abort_unavailable_text,
@@ -198,10 +198,12 @@ class GitOperationDialog(QDialog):
         for button in (
             self.mark_resolved_button,
             self.continue_operation_button,
-            self.skip_operation_button,
             self.abort_operation_button,
         ):
             button.setVisible(supported)
+        self.skip_operation_button.setVisible(
+            supported and state.kind is not GitOperationKind.MERGE
+        )
 
         self.mark_resolved_button.setEnabled(
             available and bool(self.conflicts_tree.selectedItems())

@@ -462,6 +462,7 @@ class MainWindow(QMainWindow):
         self._workspace_update_in_progress = False
         # Сообщение, которое нужно показать после перезагрузки после смены HEAD.
         self._pending_workspace_status: str | None = None
+        self._pending_merge_status: str | None = None
         self._amend_reload_head: str | None = None
         self._amend_replace_selection = False
         # Контекст и результат последней сетевой операции.
@@ -756,6 +757,9 @@ class MainWindow(QMainWindow):
         )
         self.workspace_page.branch_switch_requested.connect(
             self._write_action(self._on_branch_switch_requested)
+        )
+        self.workspace_page.branch_merge_requested.connect(
+            self._write_action(self._on_branch_merge_requested)
         )
         self.workspace_page.branch_track_requested.connect(
             self._write_action(self._on_branch_track_requested)
@@ -1489,6 +1493,7 @@ class MainWindow(QMainWindow):
         self._stash_status_holds = False
         self._reset_branch_operation()
         self._pending_workspace_status = None
+        self._pending_merge_status = None
         self._pending_reveal = None
         self._reset_search()
         self._reset_comparison_state()
@@ -1612,6 +1617,7 @@ class MainWindow(QMainWindow):
         self._stash_status_holds = False
         self._reset_branch_operation()
         self._pending_workspace_status = None
+        self._pending_merge_status = None
         self._pending_reveal = None
         self._reset_search()
         self._reset_comparison_state()
@@ -1704,6 +1710,7 @@ class MainWindow(QMainWindow):
     def _on_load_failed(self, failure: TaskFailure) -> None:
         self._amend_reload_head = None
         self._pending_workspace_status = None
+        self._pending_merge_status = None
         self._pending_reveal = None
         self._reset_branch_operation()
         self._reset_comparison_state()
@@ -2356,11 +2363,17 @@ class MainWindow(QMainWindow):
         self._update_stash_context()
         self.commit_overlay.update_staged_count(len(panel.staged_files))
         self._apply_pending_diff_refresh()
+        merge_status = self._pending_merge_status
+        self._pending_merge_status = None
         if self._pending_stash_success is not None or self._stash_status_holds:
             # Итог Stash показывается после перечитывания списка записей
             # (_apply_pending_stash_result); общий счётчик изменений не должен
             # перетирать его, даже если status пришёл позже списка Stash.
             self._stash_status_holds = False
+            return
+        if merge_status is not None:
+            # Changes загружается после истории. Показываем результат Merge по завершении refresh.
+            self.statusBar().showMessage(merge_status)
             return
         if changes:
             self.statusBar().showMessage(f"Изменений: {len(changes)}.")
@@ -2373,6 +2386,7 @@ class MainWindow(QMainWindow):
                 )
 
     def _on_changes_failed(self, failure: TaskFailure) -> None:
+        self._pending_merge_status = None
         self._pending_worktree_diff_refresh = None
         self._partial_operation = None
         self._hide_diff_overlay()
@@ -2457,12 +2471,16 @@ class MainWindow(QMainWindow):
     def _on_operation_action_succeeded(self, action: str) -> None:
         self.workspace_page.changes_panel.set_busy(False)
         self.operation_dialog.set_busy(False)
-        if action in ("revert", "cherry-pick"):
+        if action in ("revert", "cherry-pick", "merge", "merge-up-to-date"):
             if self._operation_state is not None:
                 self._open_operation_dialog()
                 return
-            self._pending_workspace_status = operation_success_text(action)
-        self.statusBar().showMessage(operation_success_text(action))
+        message = operation_success_text(action)
+        if action in ("merge", "merge-up-to-date"):
+            self._pending_merge_status = message
+        elif action in ("revert", "cherry-pick"):
+            self._pending_workspace_status = message
+        self.statusBar().showMessage(message)
 
     def _on_operation_action_failed(self, action: str, failure: TaskFailure) -> None:
         self.workspace_page.changes_panel.set_busy(False)
@@ -2470,6 +2488,7 @@ class MainWindow(QMainWindow):
         titles = {
             "revert": "Не удалось отменить коммит",
             "cherry-pick": "Не удалось применить коммит к текущей ветке",
+            "merge": "Не удалось слить ветки",
             "continue": "Не удалось продолжить Git-операцию",
             "skip": "Не удалось пропустить шаг Git-операции",
             "abort": "Не удалось отменить Git-операцию",
@@ -3288,6 +3307,38 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(
                 "Другая операция с индексом или смена HEAD уже выполняется…"
             )
+
+    def _on_branch_merge_requested(self, source_ref: str) -> None:
+        repository = self._controller.repository
+        if repository is None:
+            return
+
+        def confirm(error: BaseException | None) -> None:
+            if error is not None:
+                self._show_error("Слияние недоступно", error)
+                return
+            source_branch = source_ref.removeprefix("refs/heads/")
+            confirmation = OperationConfirmation(
+                title="Слить в текущую ветку",
+                question=(
+                    f"Исходная ветка «{source_branch}»\n"
+                    f"Текущая ветка «{repository.current_branch}»"
+                ),
+                warning=(
+                    "Git обновит текущую ветку. Возможен fast-forward "
+                    "или создание коммита слияния."
+                ),
+                details="",
+            )
+            if (
+                self._confirm_operation(confirmation)
+                and repository is self._controller.repository
+                and not self._controller.merge(source_ref)
+            ):
+                self._announce_changes_busy()
+
+        if not self._controller.prepare_merge(source_ref, confirm):
+            self._announce_changes_busy()
 
     def _on_branch_switch_requested(self, name: str) -> None:
         """Переключает на существующую локальную ветку."""

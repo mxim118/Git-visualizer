@@ -2831,6 +2831,29 @@ class GitRepository:
             raise ValueError("Revert requires a full commit hash")
         self._run(["revert", "--no-edit", commit_hash], timeout=timeout)
 
+    def merge_commit(self, *, source_commit_hash: str, timeout: float) -> None:
+        if not is_full_commit_hash(source_commit_hash):
+            raise ValueError("Merge requires a full commit hash")
+        self._run(["merge", "--no-edit", source_commit_hash], timeout=timeout)
+
+    def get_branch_tip(self, *, branch_name: str, timeout: float) -> str:
+        """Разрешает точный локальный ref в коммит, без DWIM поиска по тегам."""
+        result = self._run(
+            ["show-ref", "--verify", "--hash", f"refs/heads/{branch_name}"],
+            timeout=timeout,
+        )
+        tip = result.stdout.strip()
+        if not is_full_commit_hash(tip):
+            raise GitOutputParseError(
+                "Invalid local branch object ID", command=result.command
+            )
+        object_type = self._run(["cat-file", "-t", tip], timeout=timeout)
+        if object_type.stdout.strip() != "commit":
+            raise GitOutputParseError(
+                "Local branch tip is not a commit", command=object_type.command
+            )
+        return tip
+
     def cherry_pick_commit(self, *, commit_hash: str, timeout: float) -> None:
         if not is_full_commit_hash(commit_hash):
             raise ValueError("Cherry-pick requires a full commit hash")
@@ -2870,7 +2893,7 @@ class GitRepository:
         return hashes[1:]
 
     def is_patch_operation_writable(self) -> bool:
-        # Revert и Cherry-pick пишут в Git metadata и рабочую директорию.
+        # Merge, Revert и Cherry-pick пишут в Git metadata и рабочую директорию.
         # Каталог operation markers совпадает с git-path MERGE_MSG.
         return _can_create_worktree_entries(self._path) and self._is_commit_writable(
             extra_paths=("MERGE_MSG",)

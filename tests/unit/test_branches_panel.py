@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog
 
@@ -874,12 +875,53 @@ def test_local_branch_context_menu_offers_branch_actions(qt_app) -> None:
             actions = [action for action in menu.actions() if not action.isSeparator()]
             assert actions == [
                 panel.switch_branch_action,
+                panel.merge_branch_action,
                 panel.upstream_action,
                 panel.rename_branch_action,
                 panel.delete_branch_action,
             ]
         finally:
             menu.deleteLater()
+    finally:
+        panel.close()
+
+
+def test_merge_action_emits_local_full_ref_only(qt_app) -> None:
+    panel = make_panel()
+    requested = []
+    panel.merge_branch_requested.connect(requested.append)
+    try:
+        assert panel.select_branch("dev")
+        panel.merge_branch_action.trigger()
+        assert panel.select_branch("main")
+        menu = panel._create_local_branch_context_menu()
+        assert panel.merge_branch_action not in menu.actions()
+        menu.deleteLater()
+        panel.merge_branch_action.trigger()
+        assert panel.select_branch("origin/main", remote=True)
+        panel.merge_branch_action.trigger()
+        assert requested == ["refs/heads/dev"]
+    finally:
+        panel.close()
+
+
+@pytest.mark.parametrize("branches", [
+    (Branch(name="dev", is_remote=False, is_current=False, commit_hash=HASH),),
+    (
+        Branch(name="main", is_remote=False, is_current=True, commit_hash=None),
+        Branch(name="dev", is_remote=False, is_current=False, commit_hash=HASH),
+    ),
+    (
+        Branch(name="main", is_remote=False, is_current=True, commit_hash=HASH),
+        Branch(name="dev", is_remote=False, is_current=False, commit_hash=None),
+    ),
+])
+def test_merge_requires_a_source_and_target_tip(qt_app, branches) -> None:
+    panel = BranchesPanel()
+    try:
+        panel.set_branches(branches, ())
+        assert panel.select_branch("dev")
+        assert not panel.merge_branch_action.isEnabled()
     finally:
         panel.close()
 

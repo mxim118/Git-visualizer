@@ -96,6 +96,7 @@ class BranchesPanel(QWidget):
 
     create_branch_requested = Signal(str, object)  # имя, hash коммита или None
     switch_branch_requested = Signal(str)  # имя локальной ветки
+    merge_branch_requested = Signal(str)  # полный refs/heads/<name>
     track_branch_requested = Signal(str, str)  # remote-tracking ветка, локальное имя
     set_upstream_requested = Signal(str, str)  # локальная ветка, upstream
     unset_upstream_requested = Signal(str)  # локальная ветка
@@ -146,6 +147,9 @@ class BranchesPanel(QWidget):
         self.switch_branch_action = QAction("Переключиться", self)
         self.switch_branch_action.setObjectName("branches_switch_action")
         self.switch_branch_action.triggered.connect(self._request_switch)
+        self.merge_branch_action = QAction("Слить в текущую ветку", self)
+        self.merge_branch_action.setObjectName("branches_merge_action")
+        self.merge_branch_action.triggered.connect(self._request_merge)
 
         self.upstream_action = QAction("Настроить upstream", self)
         self.upstream_action.setObjectName("branches_upstream_action")
@@ -453,6 +457,14 @@ class BranchesPanel(QWidget):
             and not branch.is_current
         )
         self.switch_branch_action.setEnabled(can_switch)
+        self.merge_branch_action.setEnabled(
+            can_switch
+            and branch.commit_hash is not None
+            and any(
+                not target.is_remote and target.is_current and target.commit_hash is not None
+                for target in self._branches
+            )
+        )
         self.switch_branch_action.setToolTip(self._switch_tooltip(branch))
         self.track_branch_action.setEnabled(self._can_track(ready, branch))
         self.track_branch_action.setToolTip(self._track_tooltip(ready, branch))
@@ -726,6 +738,9 @@ class BranchesPanel(QWidget):
         menu = QMenu(self.tree)
         menu.setObjectName("branches_local_context_menu")
         menu.addAction(self.switch_branch_action)
+        branch = self.selected_branch
+        if branch is not None and not branch.is_remote and not branch.is_current:
+            menu.addAction(self.merge_branch_action)
         menu.addAction(self.upstream_action)
         menu.addSeparator()
         menu.addAction(self.rename_branch_action)
@@ -809,6 +824,11 @@ class BranchesPanel(QWidget):
         if branch is None or not self.switch_branch_action.isEnabled():
             return
         self.switch_branch_requested.emit(branch.name)
+
+    def _request_merge(self, _checked: bool = False) -> None:
+        branch = self.selected_branch
+        if branch is not None and self.merge_branch_action.isEnabled():
+            self.merge_branch_requested.emit(branch.ref_name)
 
     def _request_track(self, _checked: bool = False) -> None:
         branch = self.selected_branch

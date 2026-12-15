@@ -1,8 +1,12 @@
 """Аргументы Git-команд для проверки, создания, переключения и upstream веток."""
 
+from pathlib import Path
+from unittest.mock import Mock, call
+
 import pytest
 
 from git_visualizer.infrastructure.git.git_repository import (
+    GitRepository,
     build_ahead_behind_arguments,
     build_create_branch_arguments,
     build_create_tracking_branch_arguments,
@@ -17,6 +21,7 @@ from git_visualizer.infrastructure.git.git_repository import (
     build_unset_upstream_arguments,
     build_validate_branch_name_arguments,
 )
+from git_visualizer.infrastructure.git.git_runner import GitResult
 
 
 def test_validate_branch_name_uses_check_ref_format() -> None:
@@ -289,3 +294,37 @@ def test_remote_tracking_ref_helpers_never_use_branch_remotes() -> None:
     assert "--remotes" not in delete
     assert "branch" not in exists
     assert "branch" not in delete
+
+
+@pytest.mark.parametrize("tip", ["a" * 40, "a" * 64])
+def test_merge_passes_full_hash_and_timeout(tip: str) -> None:
+    runner = Mock()
+    path = Path("repo")
+    GitRepository(runner, path).merge_commit(source_commit_hash=tip, timeout=120.0)
+    runner.run.assert_called_once_with(["merge", "--no-edit", tip], cwd=path, check=True, timeout=120.0)
+
+
+@pytest.mark.parametrize("tip", ["feature/x", "--abort", "deadbee"])
+def test_merge_refuses_non_full_hash_before_git(tip: str) -> None:
+    runner = Mock()
+    with pytest.raises(ValueError):
+        GitRepository(runner, Path("repo")).merge_commit(source_commit_hash=tip, timeout=120.0)
+    runner.run.assert_not_called()
+
+
+def test_branch_tip_resolves_exact_local_ref_and_checks_object_type() -> None:
+    runner = Mock()
+    path = Path("repo")
+    tip = "a" * 40
+    ref_args = ["show-ref", "--verify", "--hash", "refs/heads/feature/x"]
+    type_args = ["cat-file", "-t", tip]
+    runner.run.side_effect = [
+        GitResult(command=tuple(ref_args), returncode=0, stdout=tip + "\n", stderr=""),
+        GitResult(command=tuple(type_args), returncode=0, stdout="commit\n", stderr=""),
+    ]
+
+    assert GitRepository(runner, path).get_branch_tip(branch_name="feature/x", timeout=120.0) == tip
+    assert runner.run.call_args_list == [
+        call(ref_args, cwd=path, check=True, timeout=120.0),
+        call(type_args, cwd=path, check=True, timeout=120.0),
+    ]

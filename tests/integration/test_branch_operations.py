@@ -5,14 +5,19 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 from pathlib import Path
+from stat import S_IREAD, S_IWRITE
+from threading import Event
 
 import pytest
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QFileDialog
+from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from git_visualizer.application.errors import (
     BranchAlreadyExistsError,
     BranchInUseError,
+    MergeUnavailableError,
+    OperationNotAvailableError,
+    OperationWriteBlockedError,
 )
 from git_visualizer.application.services.branch_service import BranchService
 from git_visualizer.application.services.changes_service import ChangesService
@@ -28,7 +33,12 @@ from git_visualizer.application.services.operation_service import GitOperationSe
 from git_visualizer.application.services.repository_service import RepositoryService
 from git_visualizer.application.services.tag_service import TagService
 from git_visualizer.application.services.remote_service import RemoteService
-from git_visualizer.infrastructure.git.git_errors import GitCommandError, GitErrorKind
+from git_visualizer.domain.models import GitOperationKind
+from git_visualizer.infrastructure.git.git_errors import (
+    GitCommandError,
+    GitErrorKind,
+    GitTimeoutError,
+)
 from git_visualizer.infrastructure.git.git_repository import GitRepository
 from git_visualizer.infrastructure.git.git_runner import GitRunner
 from git_visualizer.presentation.controllers.repository_controller import (
@@ -597,4 +607,426 @@ def test_gui_creates_branch_from_selected_commit(
         assert window.workspace_page.graph_view.commit_count == 3
         wait_until(qt_app, lambda: not window.workspace_page.changes_panel.changes)
     finally:
+        window.close()
+
+
+# --- R040-06 Merge ---
+
+MERGE_SOURCE = "feature/side"
+MERGE_SOURCE_REF = f"refs/heads/{MERGE_SOURCE}"
+
+
+def make_merge_case(make_repo: MakeRepo, git: Git, case: str) -> tuple[Path, str, str]:
+    path = make_repo(f"merge-{case}")
+    configure_author(git, path)
+    git(path, "checkout", "-qb", MERGE_SOURCE)
+    if case == "rename-delete":
+        git(path, "mv", "file0.txt", "side.txt")
+    elif case == "delete-rename":
+        git(path, "rm", "file0.txt")
+    elif case == "rename-rename":
+        git(path, "mv", "file0.txt", "side.txt")
+    else:
+        file = "file0.txt" if case == "conflict" else "from side.txt"
+        (path / file).write_text("side", encoding="utf-8")
+    git(path, "add", "-A")
+    git(path, "commit", "-qm", "source change")
+    source_tip = rev(git, path, "HEAD")
+    git(path, "checkout", "-q", "main")
+    if case == "rename-delete":
+        git(path, "rm", "file0.txt")
+    elif case in ("delete-rename", "rename-rename"):
+        git(path, "mv", "file0.txt", "main.txt")
+    elif case in ("diverged", "conflict"):
+        file = "file0.txt" if case == "conflict" else "from main.txt"
+        (path / file).write_text("main", encoding="utf-8")
+    if case != "fast-forward":
+        git(path, "add", "-A")
+        git(path, "commit", "-qm", "target change")
+    return path, source_tip, rev(git, path, "HEAD")
+
+
+@pytest.mark.parametrize("case", ["fast-forward", "diverged"])
+def test_merge_updates_only_target_and_reports_already_up_to_date(make_repo, git, case):
+    path, source, before = make_merge_case(make_repo, git, case)
+    repository = open_repository(path)
+    service = branch_service()
+
+    result = service.merge(repository, MERGE_SOURCE_REF)
+    head = rev(git, path, "HEAD")
+    assert result.snapshot.state is None and not result.snapshot.changes
+    assert not result.already_up_to_date
+    assert (path / "from side.txt").read_text(encoding="utf-8") == "side"
+    assert git(path, "branch", "--show-current").strip() == "main"
+    assert rev(git, path, MERGE_SOURCE_REF) == source
+    if case == "fast-forward":
+        assert head == source
+        assert git(path, "rev-list", "--parents", "-1", "HEAD").split() == [head, before]
+    else:
+        assert head not in (before, source)
+        assert git(path, "rev-list", "--parents", "-1", "HEAD").split() == [head, before, source]
+
+    before_repeat = snapshot(git, path)
+    result = service.merge(open_repository(path), MERGE_SOURCE_REF)
+    assert result.already_up_to_date and result.snapshot.state is None
+    assert snapshot(git, path) == before_repeat
+
+
+def test_merge_refuses_unrelated_histories_without_modifying_repository(make_repo, git):
+    path = make_repo("merge-unrelated")
+    configure_author(git, path)
+    unrelated = git(path, "commit-tree", "HEAD^{tree}", "-m", "unrelated root").strip()
+    git(path, "branch", MERGE_SOURCE, unrelated)
+    saved_refs = snapshot(git, path)
+    saved_index = git(path, "ls-files", "--stage")
+    saved_file = (path / "file0.txt").read_bytes()
+    repository = open_repository(path)
+
+    with pytest.raises(GitCommandError) as error:
+        branch_service().merge(repository, MERGE_SOURCE_REF)
+    assert "refusing to merge unrelated histories" in error.value.stderr
+
+    assert snapshot(git, path) == saved_refs
+    assert git(path, "ls-files", "--stage") == saved_index
+    assert (path / "file0.txt").read_bytes() == saved_file
+    current = GitOperationService(make_factory()).get_snapshot(repository)
+    assert current.state is None and not current.changes
+
+
+def test_merge_does_not_resolve_missing_local_source_via_other_refs(make_repo, git):
+    path = make_repo("merge-missing")
+    git(path, "tag", MERGE_SOURCE_REF)
+    git(path, "update-ref", f"refs/remotes/{MERGE_SOURCE}", "HEAD")
+    repository = open_repository(path)
+    service = branch_service()
+    saved_refs = snapshot(git, path)
+
+    with pytest.raises(GitCommandError):
+        service.merge(repository, MERGE_SOURCE_REF)
+    with pytest.raises(MergeUnavailableError, match="self_merge"):
+        service.merge(repository, "refs/heads/main")
+    with pytest.raises(MergeUnavailableError, match="invalid_source"):
+        service.merge(repository, f"refs/remotes/{MERGE_SOURCE}")
+    assert snapshot(git, path) == saved_refs
+
+
+@pytest.mark.parametrize(("guard", "reason"), [
+    ("detached", "detached_head"),
+    ("unborn", "no_head"),
+    ("staged", "dirty_worktree"),
+    ("unstaged", "dirty_worktree"),
+    ("untracked", "dirty_worktree"),
+    ("read-only", "not_writable"),
+])
+def test_merge_rechecks_repository_after_preflight(make_repo, git, guard, reason):
+    path, source, before = make_merge_case(make_repo, git, "fast-forward")
+    repository = open_repository(path)
+    service = branch_service()
+    service.check_merge(repository, MERGE_SOURCE_REF)
+    index = path / ".git" / "index"
+    if guard == "detached":
+        git(path, "checkout", "-q", "--detach")
+    elif guard == "unborn":
+        git(path, "symbolic-ref", "HEAD", "refs/heads/unborn")
+    elif guard == "read-only":
+        index.chmod(S_IREAD)
+    elif guard == "untracked":
+        (path / "untracked.txt").touch()
+    else:
+        (path / "file0.txt").write_text("edited", encoding="utf-8")
+        if guard == "staged":
+            git(path, "add", "file0.txt")
+    try:
+        if guard == "read-only" and GitRepository(GitRunner(), path).is_patch_operation_writable():
+            pytest.skip("This process can still write to the read-only index")
+        with pytest.raises(MergeUnavailableError, match=reason):
+            service.merge(repository, MERGE_SOURCE_REF)
+        assert rev(git, path, "refs/heads/main") == before
+        assert rev(git, path, MERGE_SOURCE_REF) == source
+        assert not (path / "from side.txt").exists()
+    finally:
+        if guard == "read-only":
+            index.chmod(S_IREAD | S_IWRITE)
+
+
+@pytest.mark.parametrize(("case", "paths"), [
+    ("rename-delete", {"side.txt"}),
+    ("delete-rename", {"main.txt"}),
+    ("rename-rename", {"file0.txt", "main.txt", "side.txt"}),
+])
+def test_merge_rename_conflicts_use_common_resolution(make_repo, git, case, paths):
+    path, source, before = make_merge_case(make_repo, git, case)
+    repository = open_repository(path)
+    service = branch_service()
+    operations = GitOperationService(make_factory())
+
+    result = service.merge(repository, MERGE_SOURCE_REF)
+    state = result.snapshot.state
+    assert state.kind is GitOperationKind.MERGE
+    assert set(state.conflicted_paths) == paths
+    assert state.can_abort and not state.can_continue and not state.can_skip
+    for change in result.snapshot.changes:
+        if change.is_conflicted:
+            assert change.old_path == (None if case == "rename-rename" else "file0.txt")
+    with pytest.raises(OperationWriteBlockedError):
+        service.merge(repository, MERGE_SOURCE_REF)
+    with pytest.raises(OperationNotAvailableError):
+        operations.skip_operation(repository)
+    assert rev(git, path, "HEAD") == before
+
+    for index, name in enumerate(sorted(paths), start=1):
+        (path / name).write_text("resolved", encoding="utf-8")
+        marked = operations.mark_resolved(repository, name)
+        assert marked.resolved
+        assert marked.snapshot.state.can_continue == (index == len(paths))
+
+    completed = operations.continue_operation(repository)
+    assert completed.state is None and not completed.changes
+    assert git(path, "rev-list", "--parents", "-1", "HEAD").split()[1:] == [before, source]
+    assert rev(git, path, MERGE_SOURCE_REF) == source
+
+
+def test_merge_timeout_from_post_merge_hook_reports_changed_head(
+    make_repo, git, monkeypatch
+):
+    path, source, before = make_merge_case(make_repo, git, "fast-forward")
+    hooks = path / ".git" / "hooks"
+    hooks.mkdir(exist_ok=True)
+    hook = hooks / "post-merge"
+    hook.write_bytes(b"#!/bin/sh\nsleep 15\n")
+    hook.chmod(0o755)
+    monkeypatch.setattr(
+        "git_visualizer.application.services.branch_service.DEFAULT_GIT_OPERATION_TIMEOUT_SECONDS",
+        3.0,
+    )
+    repository = open_repository(path)
+
+    with pytest.raises(GitTimeoutError) as error:
+        branch_service().merge(repository, MERGE_SOURCE_REF)
+    assert error.value.timeout == 3.0
+    assert error.value.command[-3:] == ("merge", "--no-edit", source)
+
+    assert before != source and rev(git, path, "HEAD") == source
+    assert rev(git, path, MERGE_SOURCE_REF) == source
+    current = GitOperationService(make_factory()).get_snapshot(repository)
+    assert current.state is None and not current.changes
+
+
+def merge_menu_action(window: MainWindow, monkeypatch: pytest.MonkeyPatch):
+    panel = window.workspace_page.branches_panel
+    # Правая кнопка на source, пока в дереве выбрана текущая ветка.
+    assert panel.select_branch(MERGE_SOURCE)
+    source_item = panel.tree.currentItem()
+    assert panel.select_branch("main")
+    actions = []
+    monkeypatch.setattr(panel, "_exec_menu", lambda menu, _position: actions.extend(menu.actions()))
+    panel._show_context_menu(panel.tree.visualItemRect(source_item).center())
+    assert panel.selected_branch.ref_name == MERGE_SOURCE_REF
+    return next(action for action in actions if action.objectName() == "branches_merge_action")
+
+
+def assert_merge_workspace(window: MainWindow, head: str, source: str) -> None:
+    data = window.workspace_page.workspace_data
+    assert data.repository.head_commit == head and data.repository.current_branch == "main"
+    assert {head, source} <= {commit.hash for commit in data.commits}
+    assert any(label.full_name == "refs/heads/main" for label in data.ref_labels[head])
+    assert any(label.full_name == MERGE_SOURCE_REF for label in data.ref_labels[source])
+    branches = {branch.name: branch for branch in data.branches}
+    assert branches["main"].is_current and branches["main"].commit_hash == head
+    assert not branches[MERGE_SOURCE].is_current and branches[MERGE_SOURCE].commit_hash == source
+    assert window.workspace_page.graph_view.select_commit(head)
+
+
+def test_gui_merge_confirmation_live_tip_and_already_up_to_date(
+    qt_app, make_repo, git, monkeypatch, app_settings
+):
+    path, old_tip, before = make_merge_case(make_repo, git, "fast-forward")
+    window = open_window(qt_app, path, monkeypatch, app_settings)
+    window.show()
+    controller = window._controller
+    prompts, errors, outcomes = [], [], []
+    new_tip = None
+    controller.operation_action_succeeded.connect(outcomes.append)
+    monkeypatch.setattr(window, "_show_error", lambda _title, error, **_kwargs: errors.append(error))
+
+    def confirm(box):
+        nonlocal new_tip
+        assert box.defaultButton() == box.button(QMessageBox.StandardButton.No)
+        prompts.append((box.text(), box.informativeText()))
+        if len(prompts) == 1:
+            return QMessageBox.StandardButton.No
+        if len(prompts) == 2:
+            new_tip = git(path, "commit-tree", f"{old_tip}^{{tree}}", "-p", old_tip, "-m", "updated tip").strip()
+            git(path, "update-ref", MERGE_SOURCE_REF, new_tip, old_tip)
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(QMessageBox, "exec", confirm)
+    try:
+        wait_until(qt_app, lambda: not controller.active_task_names())
+        action = merge_menu_action(window, monkeypatch)
+        assert action.text() == "Слить в текущую ветку" and action.isEnabled()
+        action.trigger()
+        wait_until(qt_app, lambda: not controller.active_task_names())
+        assert len(prompts) == 1 and not outcomes and not errors
+        assert MERGE_SOURCE in prompts[0][0] and "main" in prompts[0][0]
+        assert "fast-forward" in prompts[0][1] and "коммита слияния" in prompts[0][1]
+        assert rev(git, path, "HEAD") == before
+
+        action.trigger()
+        wait_until(qt_app, lambda: not controller.active_task_names())
+        assert new_tip not in (None, before, old_tip)
+        assert rev(git, path, "HEAD") == new_tip
+        assert_merge_workspace(window, new_tip, new_tip)
+        assert window.workspace_page.changes_panel.is_clean
+        assert not errors
+
+        merge_menu_action(window, monkeypatch).trigger()
+        wait_until(qt_app, lambda: not controller.active_task_names())
+        assert outcomes == ["merge", "merge-up-to-date"]
+        assert rev(git, path, "HEAD") == new_tip
+        assert_merge_workspace(window, new_tip, new_tip)
+        assert "уже содержит все коммиты" in window.statusBar().currentMessage()
+    finally:
+        window.close()
+
+
+@pytest.mark.parametrize("finish_action", ["continue", "abort"])
+def test_gui_merge_conflict_uses_changes_panel_workflow(
+    qt_app, make_repo, git, monkeypatch, app_settings, finish_action
+):
+    path, source, before = make_merge_case(make_repo, git, "conflict")
+    window = open_window(qt_app, path, monkeypatch, app_settings)
+    window.show()
+    controller = window._controller
+    panel = window.workspace_page.changes_panel
+    dialog = window.operation_dialog
+    errors, abort_commands, prompts = [], [], []
+    original = GitRepository.abort_operation
+
+    def abort(self, *, kind, timeout):
+        abort_commands.append((kind, timeout))
+        return original(self, kind=kind, timeout=timeout)
+
+    def confirm(box):
+        assert box.defaultButton() == box.button(QMessageBox.StandardButton.No)
+        prompts.append(box.detailedText())
+        # При Abort сначала отменяем подтверждение, затем принимаем.
+        if len(prompts) == 2:
+            return QMessageBox.StandardButton.No
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(GitRepository, "abort_operation", abort)
+    monkeypatch.setattr(QMessageBox, "exec", confirm)
+    monkeypatch.setattr(window, "_show_error", lambda _title, error, **_kwargs: errors.append(error))
+    try:
+        wait_until(qt_app, lambda: not controller.active_task_names())
+        merge_menu_action(window, monkeypatch).trigger()
+        wait_until(qt_app, lambda: not controller.active_task_names())
+        assert not errors
+        assert panel.operation_button.isVisible() and dialog.isVisible()
+        assert panel.operation_state.kind is GitOperationKind.MERGE
+        assert panel.operation_state.conflicted_paths == ("file0.txt",)
+        assert not dialog.continue_operation_button.isEnabled()
+        assert dialog.skip_operation_button.isHidden()
+        assert_merge_workspace(window, before, source)
+
+        # Другой write и новый Merge блокируются свежим operation state.
+        assert controller.create_branch("blocked")
+        wait_until(qt_app, lambda: not controller.active_task_names())
+        assert isinstance(errors.pop(), OperationWriteBlockedError)
+        assert controller.merge(MERGE_SOURCE_REF)
+        wait_until(qt_app, lambda: not controller.active_task_names())
+        assert isinstance(errors.pop(), OperationWriteBlockedError)
+
+        (path / "file0.txt").write_text("resolved", encoding="utf-8")
+        if finish_action == "continue":
+            dialog.conflicts_tree.setCurrentItem(dialog.conflicts_tree.topLevelItem(0))
+            dialog.mark_resolved_button.click()
+            wait_until(qt_app, lambda: dialog.continue_operation_button.isEnabled())
+            dialog.continue_operation_button.click()
+        else:
+            dialog.abort_operation_button.click()
+            assert not abort_commands and panel.operation_state.kind is GitOperationKind.MERGE
+            dialog.abort_operation_button.click()
+
+        wait_until(qt_app, lambda: not controller.active_task_names())
+        head = rev(git, path, "HEAD")
+        assert_merge_workspace(window, head, source)
+        assert panel.operation_state is None and panel.is_clean
+        assert panel.operation_button.isHidden() and not dialog.isVisible()
+        assert rev(git, path, MERGE_SOURCE_REF) == source and not errors
+        if finish_action == "continue":
+            assert git(path, "rev-list", "--parents", "-1", "HEAD").split() == [head, before, source]
+            assert (path / "file0.txt").read_text(encoding="utf-8") == "resolved"
+        else:
+            assert abort_commands == [(GitOperationKind.MERGE, 120.0)]
+            assert "git merge --abort" in prompts[-1]
+            assert head == before
+            assert (path / "file0.txt").read_text(encoding="utf-8") == "main"
+    finally:
+        window.close()
+
+
+@pytest.mark.parametrize("mode", ["completed", "conflicted", "stale"])
+def test_gui_merge_timeout_refreshes_or_rejects_stale_session(
+    qt_app, make_repo, git, monkeypatch, app_settings, mode
+):
+    path, source, before = make_merge_case(
+        make_repo, git, "conflict" if mode == "conflicted" else "fast-forward"
+    )
+    other = make_repo("other") if mode == "stale" else None
+    entered, finish = Event(), Event()
+    original = GitRepository.merge_commit
+    timeout_error = GitTimeoutError(120.0, command=("git", "merge", "--no-edit", source))
+
+    def merge_then_timeout(self, *, source_commit_hash, timeout):
+        assert timeout == 120.0 and source_commit_hash == source
+        entered.set()
+        assert finish.wait(15)
+        try:
+            original(self, source_commit_hash=source_commit_hash, timeout=timeout)
+        except GitCommandError:
+            assert mode == "conflicted"
+        if mode != "conflicted":
+            (path / "external.txt").touch()
+        raise timeout_error
+
+    monkeypatch.setattr(GitRepository, "merge_commit", merge_then_timeout)
+    window = open_window(qt_app, path, monkeypatch, app_settings)
+    window.show()
+    controller = window._controller
+    errors, reloaded = [], []
+    monkeypatch.setattr(window, "_confirm_operation", lambda _prompt: True)
+    monkeypatch.setattr(window, "_show_error", lambda _title, error, **_kwargs: errors.append(error))
+    controller.repository_loaded.connect(lambda data: reloaded.append(data.repository.path))
+    try:
+        wait_until(qt_app, lambda: not controller.active_task_names())
+        merge_menu_action(window, monkeypatch).trigger()
+        wait_until(qt_app, entered.is_set)
+        assert not controller.stage_files(("file0.txt",))
+        assert not controller.merge(MERGE_SOURCE_REF)
+        if other is not None:
+            controller.open_repository(str(other))
+            wait_until(qt_app, lambda: other in reloaded)
+        finish.set()
+        wait_until(qt_app, lambda: not controller.active_task_names())
+        state = controller.operation_state
+
+        if other is not None:
+            assert reloaded == [other] and not errors
+            assert state is None and not controller.changes
+            assert rev(git, path, "HEAD") == source
+        else:
+            assert reloaded == [path] and errors == [timeout_error]
+            if mode == "conflicted":
+                assert_merge_workspace(window, before, source)
+                assert state.kind is GitOperationKind.MERGE
+                assert state.conflicted_paths == ("file0.txt",)
+                assert window.workspace_page.changes_panel.operation_button.isVisible()
+            else:
+                assert_merge_workspace(window, source, source)
+                assert state is None
+                assert [change.path for change in controller.changes] == ["external.txt"]
+    finally:
+        finish.set()
         window.close()
