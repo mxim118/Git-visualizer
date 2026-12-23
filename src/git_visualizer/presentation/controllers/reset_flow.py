@@ -1,0 +1,110 @@
+"""Modeless Reset workflow. Controller owns session, generation and write lock."""
+
+from functools import partial
+
+from PySide6.QtCore import QTimer
+
+from git_visualizer.domain.models.reset import ResetMode
+
+
+class ResetFlow:
+    def reset_block_reason(self):
+        if (self.is_loading or self.reset_busy or self.recovery_busy or self._rebase_busy
+                or self.recovery_read_failed or self._rebase_read_failed or not self.displayed_operation):
+            return "Дождитесь загрузки или обновите состояние репозитория."
+        if not self.repository or not self.repository.current_branch or not self.repository.head_commit:
+            return "Нужна локальная ветка с коммитом."
+        if self.operation_state or any(c.is_conflicted for c in self.displayed_operation.changes):
+            return "Сначала завершите Git-операцию и разрешите конфликты."
+        return ""
+
+    def open_reset(self, oid):
+        if not self._find_commit(oid) or self.reset_block_reason():
+            return None
+        self._reset_view += 1
+        self._reset_oid = oid
+        self._reset_preview = None
+        return self._reset_view
+
+    def close_reset(self, view):
+        if view == self._reset_view and not self.reset_busy:
+            self._reset_view += 1
+            self._reset_oid = self._reset_preview = None
+
+    def request_reset(self, view, mode):
+        repo, session, oid = self.repository, self._session, self._reset_oid
+        if not repo or not oid or self.reset_busy or view != self._reset_view:
+            return False
+        self._reset_request += 1
+        number = self._reset_request
+        self._reset_preview = None
+        if not isinstance(mode, ResetMode):
+            return False
+        key = f"reset:{session}:{view}"
+        def live():
+            return (self._session == session and self._reset_view == view
+                    and self._reset_oid == oid and self._reset_request == number)
+        def start():
+            if not live():
+                return
+            task = self._runner.submit(partial(self._commit_service.prepare_reset, repo, oid, mode),
+                                       name="reset-preview", key=key)
+            if task is None:
+                active = self._runner.active_task(key)
+                if active:
+                    active.finished.connect(lambda: QTimer.singleShot(0, start))
+                return
+            def ready(value, error=None):
+                if live():
+                    self._reset_preview = value
+                    self.reset_prepared.emit(view, value, error)
+            task.succeeded.connect(ready)
+            task.failed.connect(lambda f: ready(None, f.exception))
+        start()
+        return True
+
+    def perform_reset(self, view, preview, hard_word):
+        if (self.reset_block_reason() or view != self._reset_view or preview is None
+                or preview is not self._reset_preview or self._reset_oid != preview.oid):
+            return False
+        repository, session = self.repository, self._session
+        limit = max(self.history_limit, len(self.workspace.commits) if self.workspace else 0)
+        def work():
+            err = None
+            try:
+                self._commit_service.reset(repository, preview, hard_word=hard_word)
+            except Exception as exc:
+                err = exc
+            try:
+                workspace = self._open_and_load(repository.path, history_limit=limit)
+                pair = self._load_changes_with_revert_availability(workspace.repository)
+                page = self._history_service.get_reflog_page(workspace.repository)
+                return err, None, (workspace, pair, page)
+            except Exception as exc:
+                return err, exc, None
+        task = self._runner.submit(work, key=self._write_key(repository), name="reset")
+        if task is None:
+            return False
+        self.reset_busy = True
+        self._reset_preview = None
+        self._reset_request += 1
+        self._changes_request += 1
+        self._reflog_request += 1
+        self._recovery_ticket = self._reflog_target = None
+        def done(result):
+            if session != self._session:
+                return
+            err, read_err, data = result
+            self.recovery_read_failed = read_err is not None
+            if data:
+                workspace, (snapshot, revert_error), page = data
+                self._reload_after_head_change("reload-after-reset", preloaded=workspace)
+                self._apply_snapshot(snapshot)
+                self.revert_availability_changed.emit(revert_error)
+                if self._reflog_open:
+                    self._publish_reflog_page(self._reflog_view, page)
+            self.reset_busy = False
+            self.reset_finished.emit(view, err, read_err)
+        task.succeeded.connect(done)
+        task.failed.connect(lambda f: done((f.exception, f.exception, None)))
+        return True

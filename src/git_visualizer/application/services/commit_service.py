@@ -29,6 +29,7 @@ from git_visualizer.application.services.operation_service import (
     GitOperationSnapshot,
 )
 from git_visualizer.domain.models import ChangedFile, Commit, GitOperationKind, Repository
+from git_visualizer.domain.models.reset import ResetMode, ResetPreview, validate_reset
 from git_visualizer.domain.models.commit import is_full_commit_hash
 from git_visualizer.infrastructure.git.git_errors import GitCommandError, GitError
 
@@ -70,6 +71,32 @@ class CommitService:
         содержимое индекса, а не рабочей директории.
         """
         return any(change.is_staged for change in changes)
+
+    def prepare_reset(self, repository: Repository, oid: str, mode: ResetMode) -> ResetPreview:
+        validate_reset(oid, mode)
+        git = self._git_repository_factory(repository.path)
+        snapshot = self._operation_service.get_snapshot(repository)
+        if snapshot.state is not None or any(c.is_conflicted for c in snapshot.changes):
+            raise ValueError("Сброс недоступен: завершите текущую Git-операцию или разрешите конфликты.")
+        branch, head = git.get_current_branch(), git.get_head_commit()
+        if not branch or "\ufffd" in branch or not head or not is_full_commit_hash(head):
+            raise ValueError("Сброс возможен только на локальной ветке с коммитом.")
+        if any("\ufffd" in p for c in snapshot.changes for p in (c.path, c.old_path or "")):
+            raise ValueError("Невозможно безопасно прочитать пути изменений.")
+        evidence = git.get_reset_evidence(oid=oid, mode=mode, timeout=DEFAULT_GIT_OPERATION_TIMEOUT_SECONDS)
+        return ResetPreview(branch=branch, head=head, oid=oid, mode=mode,
+                            changes=snapshot.changes, evidence=evidence)
+
+    def reset(self, repository: Repository, expected: ResetPreview, *, hard_word: str = "") -> None:
+        validate_reset(expected.oid, expected.mode)
+        if expected.mode is ResetMode.HARD and hard_word != "HARD":
+            raise ValueError("Для Hard введите HARD.")
+        if expected.mode is ResetMode.SOFT and expected.head == expected.oid:
+            raise ValueError("Soft не меняет ничего: цель совпадает с HEAD.")
+        if self.prepare_reset(repository, expected.oid, expected.mode) != expected:
+            raise ValueError("Состояние изменилось. Ничего не записано. Проверьте новый предпросмотр.")
+        git = self._git_repository_factory(repository.path)
+        git.reset_to_commit(oid=expected.oid, mode=expected.mode, timeout=DEFAULT_GIT_OPERATION_TIMEOUT_SECONDS)
 
     def prepare_amend(self, repository: Repository, head_hash: str) -> AmendPreview:
         """Читает полный текст и индекс для подтверждения Amend."""

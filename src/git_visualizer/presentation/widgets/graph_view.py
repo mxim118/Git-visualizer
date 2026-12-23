@@ -143,6 +143,7 @@ class GraphViewState:
 class GraphView(QGraphicsView):
     """Отображает готовую раскладку истории; выбранный hash сообщается сигналом."""
 
+    reset_requested = Signal(str)
     reflog_requested = Signal()
     commit_selected = Signal(str)
     # Полный ref тега (``refs/tags/<name>``), по метке которого кликнули.
@@ -176,6 +177,7 @@ class GraphView(QGraphicsView):
         self._amend_head: str | None = None
         self._amend_enabled = False
         self._revert_disabled_reason = "Обновите состояние репозитория."
+        self.reset_block_reason = lambda: "Обновите состояние репозитория."
         self._panning = False
         self._pan_start = QPoint()
         # Нажатие ЛКМ по пустому месту сначала считается возможным кликом:
@@ -730,6 +732,12 @@ class GraphView(QGraphicsView):
                 lambda _checked=False, h=commit_hash: self.amend_requested.emit(h)
             )
         if commit is not None:
+            reset = menu.addAction("Сбросить текущую ветку сюда…")
+            reset.setObjectName("graph_reset_commit")
+            reason = self.reset_block_reason()
+            reset.setEnabled(not reason)
+            reset.setToolTip(reason)
+            reset.triggered.connect(lambda: self.reset_requested.emit(commit.hash))
             action = menu.addAction("Отменить коммит (Revert)")
             action.setObjectName("graph_revert_commit")
             reason = self._revert_disabled_reason

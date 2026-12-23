@@ -49,6 +49,8 @@ from git_visualizer.domain.models import (
     StashEntry,
     Tag,
 )
+from git_visualizer.domain.models.reset import ResetMode
+from .reset import reset_arguments, reset_evidence
 from git_visualizer.domain.models.reflog import ReflogEntry, validate_recovery_target
 from git_visualizer.infrastructure.git.reflog import parse_reflog, read_arguments
 from git_visualizer.infrastructure.git.git_errors import ReflogCommitUnavailableError
@@ -1380,6 +1382,12 @@ class GitRepository:
         """
         result = self._run(["rev-parse", "--show-toplevel"])
         return Path(result.stdout.removesuffix("\n"))
+
+    def get_reset_evidence(self, *, oid: str, mode: ResetMode, timeout: float) -> str:
+        return reset_evidence(self._path, self._run, oid, mode, timeout)
+
+    def reset_to_commit(self, *, oid: str, mode: ResetMode, timeout: float) -> None:
+        self._run(reset_arguments(oid, mode), timeout=timeout)
 
     def read_reflog(self, *, skip: int, limit: int, timeout: float) -> tuple[ReflogEntry, ...]:
         args = read_arguments(skip, limit)

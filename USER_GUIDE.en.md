@@ -122,6 +122,16 @@ panel back appears in the freed space.
 
 Reflog entries can expire. If Git reports **Коммит больше недоступен** (commit no longer available), that entry cannot be used to recover the commit. The reflog does not restore uncommitted changes.
 
+### Reset the current branch
+
+In the 0.5.0 source, right-click the **target commit** and choose **Сбросить текущую ветку сюда…**. Check the branch, both full OIDs and separate staged, unstaged and untracked lists. Choose a mode explicitly:
+
+- **Soft:** move the branch only; index and working files stay unchanged. Disabled when the target is already HEAD.
+- **Mixed:** move the branch and replace the index with the target tree; keep working files.
+- **Hard:** replace working files as well. Obstructing untracked **and ignored** files can be lost. Type exactly `HARD`, click **Подтвердить…** and confirm the target. Submodule worktrees are not reset; an ambiguous scope is refused before writing.
+
+Mixed and Hard can discard changes even at the current HEAD. Reflog can recover commit references, **not** uncommitted changes. A change to confirmed data requires a new preview and confirmation, including typing HARD again. Refresh the repository after a failed state reload before retrying.
+
 ## 5. Commit details and diff
 
 For the selected commit the right panel shows:

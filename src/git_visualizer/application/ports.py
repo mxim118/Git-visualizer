@@ -11,6 +11,7 @@ from typing import Protocol
 from git_visualizer.domain.enums import IdentityField, IdentityScope
 from git_visualizer.domain.models.discard import DiscardState
 from git_visualizer.domain.models.reflog import ReflogEntry
+from git_visualizer.domain.models.reset import ResetMode
 from git_visualizer.domain.models import (
     Branch,
     ChangedFile,
@@ -47,6 +48,10 @@ class GitRepositoryPort(Protocol):
     def get_current_branch(self) -> str | None: ...
 
     def get_head_commit(self) -> str | None: ...
+
+    def get_reset_evidence(self, *, oid: str, mode: ResetMode, timeout: float) -> str: ...
+
+    def reset_to_commit(self, *, oid: str, mode: ResetMode, timeout: float) -> None: ...
 
     def get_status(self) -> tuple[ChangedFile, ...]: ...
 
