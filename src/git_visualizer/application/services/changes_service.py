@@ -50,6 +50,7 @@ from git_visualizer.application.services.diff_service import (
 )
 from git_visualizer.application.services.patch_builder import build_partial_patch
 from git_visualizer.domain.enums import FileChangeType, PatchDirection
+from git_visualizer.domain.models.discard import DiscardPlan, DiscardStateChangedError
 from git_visualizer.domain.models import (
     ChangedFile,
     Diff,
@@ -296,54 +297,66 @@ class ChangesService:
             return
         git.unstage_all()
 
-    def discard_file(self, repository: Repository, changed_file: ChangedFile) -> None:
-        """Отменяет все незакоммиченные изменения выбранного файла.
-
-        Отслеживаемый файл восстанавливается к ``HEAD`` сразу в индексе и рабочей
-        директории; при переименовании/копировании передаются оба пути, иначе
-        Git оставил бы половину изменения. Неотслеживаемый файл удаляется с диска:
-        Git не хранит его содержимое, и восстановить файл из коммита невозможно.
-        Другие файлы репозитория не затрагиваются.
-
-        :raises ValueError: файл конфликтует или не имеет незакоммиченных изменений.
-        :raises GitError: команда Git завершилась с ошибкой (пробрасывается без изменений).
-        :raises UntrackedFileDeleteError: файловую систему не удалось изменить
-            (нет прав, файл занят другой программой и т. п.).
-        """
-        if changed_file.is_conflicted:
-            raise ValueError(
-                f"Conflicted file cannot be discarded: {changed_file.path!r}"
-            )
-        if not changed_file.can_discard:
-            raise ValueError(
-                f"File has no changes to discard: {changed_file.path!r}"
-            )
+    def prepare_discard(
+        self, repository: Repository, changed_files: Sequence[ChangedFile]
+    ) -> DiscardPlan:
+        """Read a fresh selection, index and exact eligible leaves before confirmation."""
+        files = tuple(changed_files)
+        if not files or any(not f.can_discard for f in files):
+            raise ValueError("An explicit discardable selection is required")
+        if len({c.path for c in files}) != len(files):
+            raise ValueError("Duplicate discard path")
         git = self._git_repository_factory(repository.path)
-        if changed_file.is_untracked:
+        current = {c.path: c for c in git.get_status()}
+        if any(current.get(f.path) != f for f in files):
+            raise DiscardStateChangedError("Selected status changed")
+        state = git.get_discard_state(files)
+        return DiscardPlan(repository_path=repository.path, changes=files, state=state)
+
+    def discard_confirmed(self, repository: Repository, plan: DiscardPlan) -> None:
+        """Preflight the entire confirmed batch before the first irreversible change."""
+        if repository.path != plan.repository_path or self.prepare_discard(repository, plan.changes) != plan:
+            raise DiscardStateChangedError("Confirmed discard snapshot is stale")
+        git = self._git_repository_factory(repository.path)
+        stamps = dict(plan.state.stamps)
+        for path in plan.state.untracked:
+            stamp = stamps[path]
+            if stamp is None:
+                raise DiscardStateChangedError(path)
             try:
-                git.delete_untracked_path(changed_file.path)
+                git.delete_untracked_path(path, expected=stamp)
             except OSError as error:
                 raise UntrackedFileDeleteError(
-                    f"Failed to delete untracked path: {changed_file.path!r}",
-                    path=changed_file.path,
-                    details=str(error),
+                    f"Failed to delete untracked path: {path!r}",
+                    path=path, details=str(error),
                 ) from error
-            return
-        git.restore_files(_operation_paths(changed_file))
+        roots = tuple(c.path for c in plan.changes if c.is_untracked and c.path.endswith("/"))
+        if roots:
+            git.prune_discarded_dirs(roots, plan.state.untracked)
+        tracked = tuple(change for change in plan.changes if not change.is_untracked)
+        for change in tracked:
+            if plan.state.untracked or len(tracked) > 1:
+                # Earlier items may take time. Revalidate this tracked path before
+                # restoring it, independently of already-completed selections.
+                paths = set(_operation_paths(change))
+                index = "".join(entry + "\0" for entry in plan.state.index.split("\0")
+                                if entry and entry.partition("\t")[2] in paths)
+                observed = self.prepare_discard(repository, (change,)).state
+                expected = replace(
+                    plan.state, index=index, untracked=(),
+                    stamps=tuple(v for v in plan.state.stamps if v[0] in paths),
+                )
+                if observed != expected:
+                    raise DiscardStateChangedError(change.path)
+            git.restore_files(_operation_paths(change))
 
-    def discard_files(
-        self, repository: Repository, changed_files: Sequence[ChangedFile]
-    ) -> None:
-        """Отменяет изменения нескольких выбранных файлов по одному.
+    def discard_file(self, repository: Repository, changed_file: ChangedFile) -> None:
+        """Single-item API. Interactive clients must pass their original confirmed plan."""
+        self.discard_files(repository, (changed_file,))
 
-        Каждый файл обрабатывается как в ``discard_file``: отслеживаемый
-        восстанавливается к ``HEAD``, неотслеживаемый удаляется с диска. Если
-        отмена одного файла завершилась ошибкой, операция прерывается: уже
-        отменённые файлы не возвращаются, а Presentation показывает ошибку и
-        перечитывает фактическое состояние.
-        """
-        for changed_file in changed_files:
-            self.discard_file(repository, changed_file)
+    def discard_files(self, repository: Repository, changed_files: Sequence[ChangedFile]) -> None:
+        """Immediate service operation; the GUI uses prepare_discard/discard_confirmed."""
+        self.discard_confirmed(repository, self.prepare_discard(repository, changed_files))
 
     # --- Partial Stage / Unstage: только целые hunks (FR-CHANGES-08–10) ---
 

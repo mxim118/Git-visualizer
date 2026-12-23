@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import shlex
+import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -793,7 +795,10 @@ def test_merge_timeout_from_post_merge_hook_reports_changed_head(
     hooks = path / ".git" / "hooks"
     hooks.mkdir(exist_ok=True)
     hook = hooks / "post-merge"
-    hook.write_bytes(b"#!/bin/sh\nsleep 15\n")
+    # MinGit provides sh for hooks but not the standalone coreutils sleep.
+    # The test interpreter gives the hook the same real delay on both Git versions.
+    python = shlex.quote(Path(sys.executable).as_posix())
+    hook.write_bytes(f"#!/bin/sh\nexec {python} -I -S -B -c 'import time; time.sleep(15)'\n".encode("utf-8"))
     hook.chmod(0o755)
     monkeypatch.setattr(
         "git_visualizer.application.services.branch_service.DEFAULT_GIT_OPERATION_TIMEOUT_SECONDS",

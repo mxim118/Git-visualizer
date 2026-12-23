@@ -60,6 +60,7 @@ from git_visualizer.application.services.remote_service import (
     RemoteOperationResult,
 )
 from git_visualizer.domain.enums import IdentityScope
+from git_visualizer.domain.models.discard import DiscardPlan
 from git_visualizer.domain.models import (
     Branch,
     ChangedFile,
@@ -968,6 +969,8 @@ class MainWindow(QMainWindow):
         self._controller.stash_content_failed.connect(
             self._on_stash_content_failed
         )
+        self._controller.discard_prepared.connect(self._on_discard_prepared)
+        self._controller.discard_prepare_failed.connect(self._on_discard_prepare_failed)
         self._controller.amend_prepared.connect(self._on_amend_prepared)
         self._controller.amend_prepare_failed.connect(self._on_amend_prepare_failed)
         self._controller.commit_started.connect(self._on_commit_started)
@@ -2800,7 +2803,15 @@ class MainWindow(QMainWindow):
         )
         if repository is None or not files:
             return
-        if not self._confirm_discard(files, has_head=not repository.is_unborn):
+        if not self._controller.prepare_discard(files):
+            self.statusBar().showMessage("Другая операция уже выполняется…")
+
+    def _on_discard_prepare_failed(self, failure: TaskFailure) -> None:
+        self._show_error("Не удалось подготовить отмену изменений", failure.exception)
+
+    def _on_discard_prepared(self, plan: DiscardPlan) -> None:
+        files = plan.changes
+        if not self._confirm_discard(plan.confirmation_files, has_head=plan.state.head is not None):
             return
 
         # Отменённые файлы исчезнут из списков (или перестанут быть
@@ -2812,7 +2823,7 @@ class MainWindow(QMainWindow):
         self._changes_operation = (
             "discard-file" if len(files) == 1 else "discard-files"
         )
-        if not self._controller.discard_files(files):
+        if not self._controller.discard_confirmed(plan):
             self._changes_operation = None
             self.statusBar().showMessage(
                 "Другая операция с индексом уже выполняется…"

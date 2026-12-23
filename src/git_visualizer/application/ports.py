@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Protocol
 
 from git_visualizer.domain.enums import IdentityField, IdentityScope
+from git_visualizer.domain.models.discard import DiscardState
 from git_visualizer.domain.models import (
     Branch,
     ChangedFile,
@@ -105,7 +106,11 @@ class GitRepositoryPort(Protocol):
 
     def restore_files(self, paths: Sequence[str]) -> None: ...
 
-    def delete_untracked_path(self, path: str) -> None: ...
+    def get_discard_state(self, changes: Sequence[ChangedFile]) -> DiscardState: ...
+
+    def delete_untracked_path(self, path: str, *, expected: tuple[int, ...]) -> None: ...
+
+    def prune_discarded_dirs(self, roots: Sequence[str], leaves: Sequence[str]) -> None: ...
 
     def commit(self, message: str) -> None: ...
 

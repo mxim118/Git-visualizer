@@ -47,6 +47,7 @@ from git_visualizer.application.errors import (
     UpstreamBranchNotFoundError,
     UpstreamNotConfiguredError,
 )
+from git_visualizer.domain.models.discard import DiscardStateChangedError
 from git_visualizer.domain.enums import IdentityField
 from git_visualizer.infrastructure.git.git_errors import (
     GitCommandError,
@@ -221,6 +222,11 @@ def user_message(error: BaseException) -> str:
         return f"Не удалось создать Git-репозиторий: «{error.path}»."
     if isinstance(error, RepositoryOpenError):
         return f"Не удалось открыть репозиторий: «{error.path}»."
+    if isinstance(error, DiscardStateChangedError):
+        return (
+            "Состояние файлов изменилось или список нельзя безопасно подтвердить. "
+            "Операция остановлена. Проверьте обновлённый список и подтвердите заново."
+        )
     if isinstance(error, UntrackedFileDeleteError):
         return (
             f"Не удалось удалить неотслеживаемый файл «{error.path}». "

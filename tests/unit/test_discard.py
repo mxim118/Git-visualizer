@@ -10,10 +10,12 @@ from git_visualizer.application.errors import UntrackedFileDeleteError
 from git_visualizer.application.services.changes_service import ChangesService
 from git_visualizer.domain.enums import FileChangeType
 from git_visualizer.domain.models import ChangedFile, Repository
+from git_visualizer.domain.models.discard import DiscardState, DiscardStateChangedError
 from git_visualizer.infrastructure.git.git_errors import GitCommandError
 from git_visualizer.infrastructure.git.git_repository import (
     GitRepository,
     build_restore_arguments,
+    _discard_stamp,
 )
 from git_visualizer.infrastructure.git.git_runner import GitResult
 
@@ -131,14 +133,15 @@ def test_repository_uses_rm_cached_when_there_is_no_head() -> None:
     ]
 
 
-def _repository_with_toplevel(root: Path) -> GitRepository:
+def _repository_with_toplevel(root: Path, eligible: str = "") -> GitRepository:
     result = GitResult(
         command=("git", "rev-parse"),
         returncode=0,
         stdout=f"{root}\n",
         stderr="",
     )
-    return GitRepository(SequencedRunner(result), root)
+    paths = GitResult(command=("git", "ls-files"), returncode=0, stdout=eligible, stderr="")
+    return GitRepository(SequencedRunner(result, paths), root)
 
 
 # --- удаление неотслеживаемых путей ---
@@ -147,29 +150,31 @@ def _repository_with_toplevel(root: Path) -> GitRepository:
 def test_untracked_file_is_deleted(tmp_path: Path) -> None:
     file = tmp_path / "новый файл.txt"
     file.write_text("new\n", encoding="utf-8")
-    repository = _repository_with_toplevel(tmp_path)
+    repository = _repository_with_toplevel(tmp_path, file.name + "\0")
 
-    repository.delete_untracked_path("новый файл.txt")
+    repository.delete_untracked_path(file.name, expected=_discard_stamp(file))
 
     assert not file.exists()
 
 
-def test_untracked_directory_is_deleted_with_contents(tmp_path: Path) -> None:
+def test_untracked_directory_cannot_be_deleted_as_a_leaf(tmp_path: Path) -> None:
     directory = tmp_path / "new dir"
     directory.mkdir()
     (directory / "file.txt").write_text("new\n", encoding="utf-8")
     repository = _repository_with_toplevel(tmp_path)
 
     # git status сворачивает неотслеживаемый каталог в запись с завершающим "/".
-    repository.delete_untracked_path("new dir/")
+    with pytest.raises(DiscardStateChangedError):
+        repository.delete_untracked_path("new dir/", expected=())
 
-    assert not directory.exists()
+    assert (directory / "file.txt").is_file()
 
 
-def test_missing_untracked_path_is_not_an_error(tmp_path: Path) -> None:
+def test_missing_confirmed_untracked_path_is_stale(tmp_path: Path) -> None:
     repository = _repository_with_toplevel(tmp_path)
 
-    repository.delete_untracked_path("уже удалён.txt")
+    with pytest.raises(DiscardStateChangedError):
+        repository.delete_untracked_path("уже удалён.txt", expected=())
 
 
 @pytest.mark.parametrize(
@@ -192,7 +197,7 @@ def test_untracked_path_outside_work_tree_is_rejected(
     outside.write_text("keep me\n", encoding="utf-8")
 
     with pytest.raises(ValueError):
-        repository.delete_untracked_path(path)
+        repository.delete_untracked_path(path, expected=())
 
     assert outside.exists()
 
@@ -217,13 +222,25 @@ class FakeGit:
         if self.restore_error is not None:
             raise self.restore_error
 
-    def delete_untracked_path(self, path):
+    def get_status(self):
+        return self.changes
+
+    def get_discard_state(self, changes):
+        leaves = tuple(c.path + "item" if c.path.endswith("/") else c.path for c in changes if c.is_untracked)
+        return DiscardState(head=H, branch="main", index="",
+                            stamps=tuple((p, (1,)) for p in leaves), untracked=leaves)
+
+    def prune_discarded_dirs(self, roots, leaves):
+        pass
+
+    def delete_untracked_path(self, path, *, expected):
         self.delete_calls.append(path)
         if self.delete_error is not None:
             raise self.delete_error
 
 
-def build_service(git: FakeGit) -> ChangesService:
+def build_service(git: FakeGit, *changes: ChangedFile) -> ChangesService:
+    git.changes = changes
     return ChangesService(lambda path: git)
 
 
@@ -235,7 +252,7 @@ def test_discard_tracked_file_restores_both_paths_of_rename() -> None:
         staged_change=FileChangeType.RENAMED,
     )
 
-    build_service(git).discard_file(REPOSITORY, changed)
+    build_service(git, changed).discard_file(REPOSITORY, changed)
 
     assert git.restore_calls == [("старый файл.txt", "новый файл.txt")]
     assert git.delete_calls == []
@@ -248,10 +265,10 @@ def test_discard_files_restores_tracked_and_deletes_untracked() -> None:
     )
     untracked = ChangedFile(path="new dir/", is_untracked=True)
 
-    build_service(git).discard_files(REPOSITORY, (tracked, untracked))
+    build_service(git, tracked, untracked).discard_files(REPOSITORY, (tracked, untracked))
 
     assert git.restore_calls == [("tracked.txt",)]
-    assert git.delete_calls == ["new dir/"]
+    assert git.delete_calls == ["new dir/item"]
 
 
 def test_discard_file_with_both_changes_restores_it_once() -> None:
@@ -262,7 +279,7 @@ def test_discard_file_with_both_changes_restores_it_once() -> None:
         unstaged_change=FileChangeType.MODIFIED,
     )
 
-    build_service(git).discard_file(REPOSITORY, changed)
+    build_service(git, changed).discard_file(REPOSITORY, changed)
 
     assert git.restore_calls == [("both.txt",)]
 
@@ -271,9 +288,9 @@ def test_discard_untracked_file_deletes_it_without_git_restore() -> None:
     git = FakeGit()
     changed = ChangedFile(path="new dir/", is_untracked=True)
 
-    build_service(git).discard_file(REPOSITORY, changed)
+    build_service(git, changed).discard_file(REPOSITORY, changed)
 
-    assert git.delete_calls == ["new dir/"]
+    assert git.delete_calls == ["new dir/item"]
     assert git.restore_calls == []
 
 
@@ -288,7 +305,7 @@ def test_discard_is_rejected_before_git(changed: ChangedFile) -> None:
     git = FakeGit()
 
     with pytest.raises(ValueError):
-        build_service(git).discard_file(REPOSITORY, changed)
+        build_service(git, changed).discard_file(REPOSITORY, changed)
 
     assert git.restore_calls == []
     assert git.delete_calls == []
@@ -302,7 +319,7 @@ def test_git_error_is_propagated() -> None:
     git = FakeGit(restore_error=error)
 
     with pytest.raises(GitCommandError) as raised:
-        build_service(git).discard_file(REPOSITORY, changed)
+        build_service(git, changed).discard_file(REPOSITORY, changed)
 
     assert raised.value is error
 
@@ -313,7 +330,7 @@ def test_delete_error_is_wrapped_for_presentation() -> None:
     git = FakeGit(delete_error=error)
 
     with pytest.raises(UntrackedFileDeleteError) as raised:
-        build_service(git).discard_file(REPOSITORY, changed)
+        build_service(git, changed).discard_file(REPOSITORY, changed)
 
     assert raised.value.path == "new.txt"
     assert raised.value.__cause__ is error

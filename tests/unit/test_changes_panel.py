@@ -636,6 +636,18 @@ def test_discard_confirmation_without_commits_keeps_file_in_worktree() -> None:
 
     assert "нет коммитов" in confirmation.warning
     assert "неотслеживаемый" in confirmation.warning
+    assert "rm --cached" in confirmation.details
+    assert "restore" not in confirmation.details
+
+
+def test_discard_group_without_head_separates_index_and_disk():
+    staged = ChangedFile(path="first", staged_change=FileChangeType.ADDED)
+    untracked = ChangedFile(path="second", is_untracked=True)
+    view = discard_confirmation((staged, untracked), has_head=False)
+    assert "останутся в рабочей директории" in view.warning
+    assert "последнего коммита (HEAD)" not in view.warning
+    assert "rm --cached" in view.details and "restore" not in view.details
+    assert "second" in view.details and "будет удалён с диска" in view.details
 
 
 def test_discard_confirmation_for_untracked_file_and_directory() -> None:

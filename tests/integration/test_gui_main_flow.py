@@ -29,6 +29,7 @@ from git_visualizer.application.services.tag_service import TagService
 from git_visualizer.application.services.remote_service import RemoteService
 from git_visualizer.domain.enums import RefKind
 from git_visualizer.domain.models import ChangedFile
+from git_visualizer.domain.models.discard import DiscardStateChangedError
 from git_visualizer.infrastructure.git.git_errors import GitCommandError, GitErrorKind
 from git_visualizer.infrastructure.git.git_repository import GitRepository
 from git_visualizer.infrastructure.git.git_runner import GitRunner
@@ -1010,3 +1011,37 @@ def test_gui_invalid_folder_keeps_start_screen_and_shows_error(
     finally:
         window.close()
 
+def test_gui_discard_shows_exact_files_and_stops_if_another_client_stages_one(
+    qt_app, make_repo, git, monkeypatch, app_settings
+):
+    path = make_repo("gui-discard-stale", commits=1)
+    (path / ".git" / "info" / "exclude").write_text("*.private\n", encoding="utf-8")
+    folder = path / "group"
+    folder.mkdir()
+    for name in ("first", "second", "keep.private"):
+        (folder / name).write_text(name, encoding="utf-8")
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: str(path))
+    window = MainWindow(build_controller(), app_settings)
+    errors, displayed = [], []
+
+    def confirm(files, *, has_head):
+        displayed.append(tuple(c.path for c in files))
+        git(path, "add", "--", "group/first")
+        return True
+
+    monkeypatch.setattr(window, "_confirm_discard", confirm)
+    monkeypatch.setattr(window, "_show_error", lambda title, error, **kwargs: errors.append(error))
+    try:
+        window.start_screen.open_button.click()
+        panel = window.workspace_page.changes_panel
+        wait_until(qt_app, lambda: any(c.path == "group/" for c in panel.changes))
+        panel.unstaged_tree.setCurrentItem(panel.unstaged_tree.topLevelItem(0))
+        panel.discard_button.click()
+        wait_until(qt_app, lambda: bool(errors))
+        wait_until(qt_app, lambda: any(c.path == "group/first" and c.is_staged for c in panel.changes))
+        assert displayed == [("group/first", "group/second")]
+        assert isinstance(errors[0], DiscardStateChangedError)
+        assert "подтвердите заново" in user_message(errors[0])
+        assert all((folder / f).is_file() for f in ("first", "second", "keep.private"))
+    finally:
+        window.close()

@@ -63,6 +63,7 @@ from git_visualizer.application.services.remote_service import (
 )
 from git_visualizer.application.services.tag_service import TagService
 from git_visualizer.domain.enums import IdentityScope
+from git_visualizer.domain.models.discard import DiscardPlan
 from git_visualizer.domain.models import (
     Branch,
     BranchTrackingStatus,
@@ -230,6 +231,8 @@ class RepositoryController(QObject):
     stash_content_loaded = Signal(object, object)  # StashEntry, Diff
     stash_content_failed = Signal(object, object)  # StashEntry, TaskFailure
 
+    discard_prepared = Signal(object)  # DiscardPlan
+    discard_prepare_failed = Signal(object)  # TaskFailure
     amend_prepared = Signal(object)  # AmendPreview
     amend_prepare_failed = Signal(object)  # TaskFailure
 
@@ -1207,6 +1210,36 @@ class RepositoryController(QObject):
         return self._submit_changes_operation(
             "unstage-all", self._changes_service.unstage_all
         )
+
+    def prepare_discard(self, changed_files: Sequence[ChangedFile]) -> bool:
+        repository = self._repository
+        if repository is None or self.is_loading:
+            return False
+        session = self._session
+        task = self._runner.submit(
+            partial(self._changes_service.prepare_discard, repository, tuple(changed_files)),
+            # The read-only preview can finish inside the confirmation callback;
+            # the write must be able to acquire its own lock immediately.
+            name="prepare-discard", key=f"prepare-discard:{session}",
+        )
+        if task is None:
+            return False
+        task.succeeded.connect(partial(self._handle_discard_prepared, session))
+        task.failed.connect(partial(self._handle_discard_prepare_failed, session))
+        return True
+
+    def _handle_discard_prepared(self, session: int, plan: DiscardPlan) -> None:
+        if session == self._session:
+            self.discard_prepared.emit(plan)
+
+    def _handle_discard_prepare_failed(self, session: int, failure: TaskFailure) -> None:
+        if session == self._session:
+            self.load_changes()
+            self.discard_prepare_failed.emit(failure)
+
+    def discard_confirmed(self, plan: DiscardPlan) -> bool:
+        name = "discard-file" if len(plan.changes) == 1 else "discard-files"
+        return self._submit_changes_operation(name, self._changes_service.discard_confirmed, plan)
 
     def discard_file(self, changed_file: ChangedFile) -> bool:
         """Отменяет незакоммиченные изменения выбранного файла в фоновой задаче.

@@ -217,6 +217,10 @@ Actions:
 - **Discard Changes** — revert all uncommitted changes of the selected files. The
   operation is irreversible and always asks for confirmation; for untracked files the
   files themselves are deleted from disk. Conflicting files cannot be discarded this way.
+  In source builds after the v0.4.0 tag, selecting a folder expands it into its exact
+  non-ignored files for confirmation. If the selection, index or contents change,
+  review the refreshed list and confirm again. Before the first commit, discarding a
+  staged file removes it from the index but leaves it on disk.
 - **"Refresh"** — request the working directory state again.
 
 The status is updated automatically after stage/unstage, a commit, a branch switch and

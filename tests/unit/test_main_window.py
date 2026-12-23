@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from git_visualizer import __version__
+from git_visualizer.domain.models.discard import DiscardPlan, DiscardState
 from git_visualizer.application.errors import (
     INIT_CONFIRMATION_DIRECTORY_NOT_EMPTY,
     SEARCH_QUERY_EMPTY,
@@ -581,6 +582,14 @@ class FakeChangesService:
         self._raise_operation_error()
         if self.after_unstage_all is not None:
             self.changes = self.after_unstage_all
+
+    def prepare_discard(self, repository, changed_files):
+        state = DiscardState(head=repository.head_commit, branch=repository.current_branch,
+                             index="", stamps=(), untracked=())
+        return DiscardPlan(repository_path=repository.path, changes=tuple(changed_files), state=state)
+
+    def discard_confirmed(self, repository, plan):
+        self.discard_files(repository, plan.changes)
 
     def discard_file(
         self, repository: Repository, changed_file: ChangedFile

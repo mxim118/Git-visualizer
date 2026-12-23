@@ -17,7 +17,9 @@ pull только с ``--ff-only``, push в upstream и первый push с ``-
 
 import os
 import re
-import shutil
+import errno
+import hashlib
+import stat
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -48,6 +50,7 @@ from git_visualizer.domain.models import (
     Tag,
 )
 from git_visualizer.domain.models.commit import is_full_commit_hash
+from git_visualizer.domain.models.discard import DiscardState, DiscardStateChangedError
 from git_visualizer.domain.models.operation import (
     REASON_AMBIGUOUS_MARKERS,
     REASON_BISECT,
@@ -435,7 +438,7 @@ def build_worktree_diff_arguments(*, paths: list[str], staged: bool) -> list[str
     """
     if not paths:
         raise ValueError("At least one path is required for a worktree diff")
-    arguments = ["-c", "core.quotePath=false", "diff"]
+    arguments = ["-c", "core.quotePath=false", "--literal-pathspecs", "diff"]
     if staged:
         arguments.append("--cached")
     arguments += ["--no-ext-diff", "--no-color", "--no-textconv", "--", *paths]
@@ -2766,30 +2769,88 @@ class GitRepository:
             build_restore_arguments(paths=paths, has_head=self.has_head())
         )
 
-    def delete_untracked_path(self, path: str) -> None:
-        """Удаляет неотслеживаемый файл или каталог из рабочей директории.
+    def _eligible_untracked(self, paths: Sequence[str]) -> tuple[str, ...]:
+        if not paths:
+            return ()
+        data = self._run([
+            "--literal-pathspecs", "ls-files", "--others", "--exclude-standard",
+            "-z", "--", *paths,
+        ]).stdout
+        files = tuple(sorted(set(p for p in data.split("\0") if p)))
+        for p in files:
+            if p.endswith("/") or not any(
+                p == root or (root.endswith("/") and p.startswith(root)) for root in paths
+            ):
+                # A nested repository is opaque, not a removable leaf.
+                raise DiscardStateChangedError(p)
+        return files
 
-        У неотслеживаемого пути нет Git-команды отмены: ``git restore`` о нём
-        ничего не знает, а ``git clean`` удаляет файлы по пути, но запрещён
-        правилами проекта как разрушительная команда. Поэтому удаление выполняет
-        файловая система — строго внутри рабочей директории. Путь, выходящий за
-        её пределы (абсолютный, ``..`` или через символическую ссылку), отклоняется
-        ``ValueError``. Каталог (запись ``git status`` с завершающим ``/``)
-        удаляется вместе с содержимым. Уже отсутствующий путь — не ошибка:
-        конечное состояние достигнуто.
+    def get_discard_state(self, changes: Sequence[ChangedFile]) -> DiscardState:
+        if not changes:
+            raise ValueError("An explicit discard selection is required")
+        root = self.get_toplevel().resolve()
+        paths = tuple(dict.fromkeys(
+            p for change in changes for p in (change.old_path, change.path) if p
+        ))
+        others = tuple(c.path for c in changes if c.is_untracked)
+        leaves = self._eligible_untracked(others)
+        for p in others:
+            if not any(f == p or (p.endswith("/") and f.startswith(p)) for f in leaves):
+                raise DiscardStateChangedError(p)
+        stamps = {}
+        leaf_set = set(leaves)
+        for p in sorted(set(paths).union(leaf_set)):
+            target = self._untracked_target(p, root=root)
+            stamp = _discard_stamp(target)
+            if p in leaf_set and (stamp is None or not _discardable_leaf(stamp[0])):
+                raise DiscardStateChangedError(p)
+            stamps[p] = stamp
+        index = self._run([
+            "--literal-pathspecs", "ls-files", "--stage", "-z", "--", *paths,
+        ]).stdout
+        return DiscardState(
+            head=self.get_head_commit(), branch=self.get_current_branch(), index=index,
+            stamps=tuple(stamps.items()), untracked=leaves,
+        )
 
-        :raises ValueError: путь пуст, абсолютный или выходит за рабочую директорию.
-        :raises OSError: файл или каталог удалить не удалось.
-        """
+    def delete_untracked_path(self, path: str, *, expected: tuple[int, ...]) -> None:
+        """Remove one confirmed non-ignored leaf; never recursively delete a folder."""
         target = self._untracked_target(path)
-        if not target.exists() and not target.is_symlink():
-            return
-        if target.is_symlink() or not target.is_dir():
-            target.unlink()
-            return
-        shutil.rmtree(target)
+        if path.endswith("/") or self._eligible_untracked((path,)) != (path,):
+            raise DiscardStateChangedError(path)
+        stamp = _discard_stamp(target)
+        if stamp is None or stamp != expected or not _discardable_leaf(stamp[0]):
+            raise DiscardStateChangedError(path)
+        target.unlink()
 
-    def _untracked_target(self, path: str) -> Path:
+    def prune_discarded_dirs(self, roots: Sequence[str], leaves: Sequence[str]) -> None:
+        """Only remove empty parent directories inside the confirmed folder rows."""
+        if not roots:
+            return
+        worktree = self.get_toplevel().resolve()
+        parents: set[Path] = set()
+        for folder in roots:
+            base = self._untracked_target(folder, root=worktree)
+            for leaf in leaves:
+                if leaf.startswith(folder):
+                    parent = self._untracked_target(leaf, root=worktree).parent
+                    while parent == base or base in parent.parents:
+                        parents.add(parent)
+                        parent = parent.parent
+        for parent in sorted(parents, key=lambda x: len(x.parts), reverse=True):
+            # Recheck parents in case another program replaced a directory with a link.
+            try:
+                target = self._untracked_target(parent.relative_to(worktree).as_posix(), root=worktree)
+                if target.is_symlink() or target.is_junction():
+                    continue
+                target.rmdir()
+            except FileNotFoundError:
+                continue
+            except OSError as error:
+                if error.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+                    raise
+
+    def _untracked_target(self, path: str, *, root: Path | None = None) -> Path:
         """Путь неотслеживаемой записи внутри рабочей директории (без выхода наружу).
 
         ``resolve()`` применяется только к родительскому каталогу: последний
@@ -2803,9 +2864,12 @@ class GitRepository:
         if not parts or any(part in ("", ".", "..") for part in parts):
             raise ValueError(f"Untracked path escapes the work tree: {path!r}")
 
-        root = self.get_toplevel().resolve()
-        parent = root.joinpath(*parts).parent.resolve()
-        if parent != root and not parent.is_relative_to(root):
+        if any(part.casefold() == ".git" for part in parts):
+            raise ValueError(f"Git metadata cannot be discarded: {path!r}")
+        root = self.get_toplevel().resolve() if root is None else root
+        lexical_parent = root.joinpath(*parts).parent
+        parent = lexical_parent.resolve()
+        if parent != lexical_parent or (parent != root and not parent.is_relative_to(root)):
             raise ValueError(f"Untracked path escapes the work tree: {path!r}")
         return parent / parts[-1]
 
@@ -2956,6 +3020,38 @@ class GitRepository:
         if timeout is not None:
             kwargs["timeout"] = timeout
         return self._runner.run(args, **kwargs)
+
+
+def _discard_stamp(path: Path) -> tuple[int, ...] | None:
+    """Identity plus streamed contents, including edits that preserve size/mtime."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+
+    def identity(st: os.stat_result) -> tuple[int, ...]:
+        return (st.st_mode, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns,
+                st.st_ctime_ns, getattr(st, "st_reparse_tag", 0))
+
+    before = identity(info)
+    if stat.S_ISREG(info.st_mode):
+        with path.open("rb") as stream:
+            # Do not read through a substituted link or a newly replaced file.
+            # On Windows lstat and fstat may report different st_ctime semantics.
+            if identity(os.fstat(stream.fileno()))[:5] != before[:5]:
+                raise DiscardStateChangedError(str(path))
+            digest = hashlib.file_digest(stream, "sha256").digest()
+    elif stat.S_ISLNK(info.st_mode):
+        digest = hashlib.sha256(os.fsencode(os.readlink(path))).digest()
+    else:
+        return before
+    if identity(path.lstat()) != before:
+        raise DiscardStateChangedError(str(path))
+    return (*before, int.from_bytes(digest))
+
+
+def _discardable_leaf(mode: int) -> bool:
+    return stat.S_ISREG(mode) or stat.S_ISLNK(mode)
 
 
 def _can_create_worktree_entries(path: Path) -> bool:

@@ -998,7 +998,8 @@ def discard_confirmation(
     if change.old_path:
         details_lines.append(f"Прежний путь: {change.old_path}")
     details_lines.append(
-        "Git: git restore --source=HEAD --staged --worktree -- <путь>"
+        "Git: git restore --source=HEAD --staged --worktree -- <путь>" if has_head
+        else "Git: git rm --cached --force -q -- <путь> (файл остаётся на диске)"
     )
     return DiscardConfirmation(
         title="Discard Changes",
@@ -1023,12 +1024,12 @@ def _many_discard_confirmation(
         "Операция необратима: приложение не сможет восстановить отменённые "
         "изменения."
     ]
-    if not has_head:
+    if tracked and not has_head:
         warning_lines.append(
             "В репозитории ещё нет коммитов: отслеживаемые файлы будут убраны из "
             "индекса и останутся в рабочей директории как неотслеживаемые."
         )
-    if tracked:
+    if tracked and has_head:
         warning_lines.append(
             f"Отслеживаемые файлы ({len(tracked)}): все незакоммиченные изменения "
             "(в индексе и рабочей директории) будут отменены, файлы вернутся к "
@@ -1047,8 +1048,9 @@ def _many_discard_confirmation(
             action = "неотслеживаемый: файл будет удалён с диска"
         else:
             action = (
-                "изменения будут отменены "
-                "(git restore --source=HEAD --staged --worktree -- путь)"
+                "изменения будут отменены (git restore --source=HEAD --staged --worktree -- путь)"
+                if has_head else "будет убран только из индекса; файл останется на диске "
+                "(git rm --cached --force -q -- путь)"
             )
         details_lines.append(f"• {_display_path(change)} — {action}")
 

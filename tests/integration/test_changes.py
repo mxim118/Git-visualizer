@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from git_visualizer.application.services.changes_service import ChangesService
 from git_visualizer.application.services.repository_service import RepositoryService
 from git_visualizer.domain.enums import FileChangeType
 from git_visualizer.domain.models import ChangedFile, Repository
+from git_visualizer.domain.models.discard import DiscardStateChangedError
 from git_visualizer.infrastructure.git.git_errors import GitCommandError
 from git_visualizer.infrastructure.git.git_repository import GitRepository
 from git_visualizer.infrastructure.git.git_runner import GitRunner
@@ -721,3 +723,111 @@ def test_discard_conflicted_file_is_rejected(make_repo: MakeRepo, git: Git) -> N
     # Разрешение конфликтов в MVP не входит: файл и его стадии не тронуты.
     assert "<<<<<<<" in file.read_text(encoding="utf-8")
     assert status_by_path(path)["conflict.txt"].is_conflicted
+
+def test_rename_diff_with_brackets_excludes_similar_paths(make_repo, git):
+    path = make_repo("literal-rename", commits=1)
+    for name in ("item[1].txt", "item1.txt", "copy1.txt"):
+        (path / name).write_text(name + "\n", encoding="utf-8")
+    commit(git, path, "baseline literal names")
+    git(path, "mv", "--", "item[1].txt", "copy[1].txt")
+    for name in ("item1.txt", "copy1.txt"):
+        (path / name).write_text("NOT_SELECTED\n", encoding="utf-8")
+    git(path, "add", "--", "item1.txt", "copy1.txt")
+    repository, service = load(path)
+    change = next(c for c in service.get_status(repository) if c.path == "copy[1].txt")
+    diff = service.get_file_diff(repository, change, staged=True)
+    assert "rename from item[1].txt" in diff.text
+    assert "rename to copy[1].txt" in diff.text
+    assert "NOT_SELECTED" not in diff.text
+
+
+def test_discard_directory_preserves_ignored_and_shows_only_eligible_leaves(make_repo, git):
+    path = make_repo("discard-mixed-dir", commits=1)
+    (path / ".gitignore").write_text("*.private\n", encoding="utf-8")
+    commit(git, path, "ignore private files")
+    folder = path / "group"
+    (folder / "sub").mkdir(parents=True)
+    (folder / "sub" / "note[1]").write_text("discard", encoding="utf-8")
+    (folder / "keep.private").write_text("keep", encoding="utf-8")
+    repository, service = load(path)
+    change = next(c for c in service.get_status(repository) if c.path == "group/")
+    plan = service.prepare_discard(repository, (change,))
+    assert [c.path for c in plan.confirmation_files] == ["group/sub/note[1]"]
+    service.discard_confirmed(repository, plan)
+    assert not (folder / "sub").exists()
+    assert (folder / "keep.private").read_text(encoding="utf-8") == "keep"
+
+
+@pytest.mark.parametrize("alter", ["stage", "add", "edit", "ignore"])
+def test_stale_folder_discard_keeps_entire_selection(make_repo, git, alter):
+    path = make_repo("stale-group-" + alter, commits=1)
+    folder = path / "group"
+    folder.mkdir()
+    target = folder / "first"
+    target.write_text("before", encoding="utf-8")
+    other = path / "file0.txt"
+    other.write_text("tracked change", encoding="utf-8")
+    repository, service = load(path)
+    changes = {c.path: c for c in service.get_status(repository)}
+    plan = service.prepare_discard(repository, (changes["file0.txt"], changes["group/"]))
+    if alter == "stage":
+        git(path, "add", "--", "group/first")
+    elif alter == "add":
+        (folder / "second").write_text("new", encoding="utf-8")
+    elif alter == "edit":
+        target.write_text("edited after confirmation", encoding="utf-8")
+    else:
+        (path / ".gitignore").write_text("group/first\n", encoding="utf-8")
+    with pytest.raises(DiscardStateChangedError):
+        service.discard_confirmed(repository, plan)
+    assert target.exists() and other.read_text(encoding="utf-8") == "tracked change"
+    if alter == "add":
+        assert (folder / "second").read_text(encoding="utf-8") == "new"
+
+
+def test_replaced_single_untracked_file_is_not_discarded(make_repo, git):
+    path = make_repo("discard-external-stage", commits=1)
+    file = path / "note"
+    file.write_text("untracked", encoding="utf-8")
+    repository, service = load(path)
+    (selected,) = service.get_status(repository)
+    plan = service.prepare_discard(repository, (selected,))
+    git(path, "add", "--", "note")
+    file.write_text("latest working copy", encoding="utf-8")
+    with pytest.raises(DiscardStateChangedError):
+        service.discard_confirmed(repository, plan)
+    assert file.read_text(encoding="utf-8") == "latest working copy"
+    assert git(path, "show", ":note") == "untracked"
+
+
+def test_changed_index_with_same_status_is_not_overwritten(make_repo, git):
+    path = make_repo("discard-stale-index", commits=1)
+    tracked = path / "file0.txt"
+    tracked.write_text("staged one", encoding="utf-8")
+    git(path, "add", "--", "file0.txt")
+    tracked.write_text("worktree one", encoding="utf-8")
+    repository, service = load(path)
+    (selected,) = service.get_status(repository)
+    plan = service.prepare_discard(repository, (selected,))
+    tracked.write_text("staged two", encoding="utf-8")
+    git(path, "add", "--", "file0.txt")
+    tracked.write_text("worktree two", encoding="utf-8")
+    assert service.get_status(repository) == (selected,)
+    with pytest.raises(DiscardStateChangedError):
+        service.discard_confirmed(repository, plan)
+    assert git(path, "show", ":file0.txt") == "staged two"
+    assert tracked.read_text(encoding="utf-8") == "worktree two"
+
+def test_same_size_edit_with_restored_mtime_is_not_deleted(make_repo):
+    path = make_repo("discard-same-stat", commits=1)
+    target = path / "notes"
+    target.write_bytes(b"first")
+    repository, service = load(path)
+    (item,) = service.get_status(repository)
+    plan = service.prepare_discard(repository, (item,))
+    stamp = target.stat()
+    target.write_bytes(b"other")
+    os.utime(target, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    with pytest.raises(DiscardStateChangedError):
+        service.discard_confirmed(repository, plan)
+    assert target.read_bytes() == b"other"
