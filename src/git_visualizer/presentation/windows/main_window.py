@@ -90,6 +90,7 @@ from git_visualizer.presentation.controllers.repository_controller import (
     WorkspaceData,
 )
 from git_visualizer.presentation.dialogs.clone_repository_dialog import CloneRepositoryDialog
+from git_visualizer.presentation.dialogs.reflog_dialog import ReflogDialog
 from git_visualizer.presentation.dialogs.git_operation_dialog import GitOperationDialog
 from git_visualizer.presentation.dialogs.identity_dialog import IdentityDialog
 from git_visualizer.presentation.dialogs.remote_settings_dialog import (
@@ -349,6 +350,7 @@ class MainWindow(QMainWindow):
     ) -> None:
         super().__init__(parent)
         self._controller = controller
+        self._reflog_dialog = None
         self._settings = settings
         # Положение графа текущего репозитория; None — вписывать автоматически.
         self._current_repository_path: str | None = None
@@ -511,6 +513,10 @@ class MainWindow(QMainWindow):
         идёт с живым событийным циклом и индикатором — окно не замирает до
         сетевого таймаута (120 с у Fetch/Pull/Push).
         """
+        if self._controller.recovery_busy:
+            self.statusBar().showMessage("Дождитесь восстановления и обновления состояния.")
+            event.ignore()
+            return
         if self._controller.rebase_write_busy:
             self.statusBar().showMessage("Дождитесь окончания операции Rebase и обновления состояния.")
             event.ignore()
@@ -726,6 +732,7 @@ class MainWindow(QMainWindow):
         self.workspace_page.changes_commit_requested.connect(
             self._write_action(self._open_commit_overlay)
         )
+        self.workspace_page.reflog_requested.connect(self._open_reflog)
         self.workspace_page.operation_dialog_requested.connect(self._open_operation_dialog)
         self.workspace_page.operation_write_blocked.connect(
             self._announce_operation_blocks_writes
@@ -1440,6 +1447,21 @@ class MainWindow(QMainWindow):
         self._remember_graph_view()
         self._settings.sync()
 
+    def _open_reflog(self) -> None:
+        if self._controller.repository is None:
+            return
+        if self._reflog_dialog is not None:
+            self._reflog_dialog.raise_()
+            self._reflog_dialog.activateWindow()
+            return
+        dialog = ReflogDialog(self._controller, self)
+        self._reflog_dialog = dialog
+        def closed():
+            self._reflog_dialog = None
+            self.workspace_page.graph_view.setFocus()
+        dialog.finished.connect(closed)
+        dialog.start()
+
     def _refresh_history(self) -> None:
         if self._controller.repository is None:
             return
@@ -1488,6 +1510,8 @@ class MainWindow(QMainWindow):
     # --- открытие и закрытие репозитория ---
 
     def _on_repository_opening(self, path: str) -> None:
+        if self._reflog_dialog:
+            self._reflog_dialog.close()
         self._pending_rebase_status = None
         self._amend_reload_head = None
         self._hide_diff_overlay()
@@ -1613,6 +1637,8 @@ class MainWindow(QMainWindow):
         self._show_error("Не удалось открыть репозиторий", error)
 
     def _on_repository_closed(self) -> None:
+        if self._reflog_dialog:
+            self._reflog_dialog.close()
         self._pending_rebase_status = None
         self._amend_reload_head = None
         self._hide_diff_overlay()

@@ -242,6 +242,12 @@ class RepositoryController(QObject):
     commit_succeeded = Signal()
     commit_failed = Signal(object)  # TaskFailure
 
+    reflog_page = Signal(int, object)
+    reflog_failed = Signal(int, object)
+    reflog_loading = Signal(int)
+    recovery_started = Signal(int)
+    recovery_finished = Signal(int, str, object, object)
+
     branch_operation_started = Signal(str, str)  # операция, имя ветки
     branch_operation_succeeded = Signal(str, str)  # операция, имя ветки
     branch_operation_failed = Signal(str, str, object)  # операция, имя, TaskFailure
@@ -309,6 +315,11 @@ class RepositoryController(QObject):
         self._history_limit = history_limit
         self._runner = task_runner or TaskRunner(self)
 
+        self._reflog_view = self._reflog_request = 0
+        self._reflog_open = self._reflog_more = False
+        self._reflog_rows = ()
+        self._reflog_target = self._recovery_ticket = None
+        self.recovery_busy = self.recovery_read_failed = False
         self._session = 0
         # Идентификатор поиска: новый запрос отменяет прежний, а его результат
         # (даже пришедший позже) не перезаписывает актуальную выдачу.
@@ -406,6 +417,8 @@ class RepositoryController(QObject):
         task.failed.connect(self.git_environment_failed)
 
     def _begin_repository_session(self) -> int:
+        self.close_reflog(self._reflog_view)
+        self.recovery_read_failed = False
         self._session += 1
         self._repository = None
         self._workspace = None
@@ -422,7 +435,7 @@ class RepositoryController(QObject):
 
     def open_repository(self, path: str) -> None:
         """Открывает репозиторий по выбранному пути и загружает его данные."""
-        if self._rebase_busy:
+        if self._rebase_busy or self.recovery_busy:
             return
         session = self._begin_repository_session()
         self.repository_opening.emit(path)
@@ -447,7 +460,7 @@ class RepositoryController(QObject):
         репозиторий существующим сценарием, а контроллер ведёт себя как при
         обычном открытии: сохраняет модель и загружает историю, ветки и remote.
         """
-        if self._rebase_busy:
+        if self._rebase_busy or self.recovery_busy:
             return
         session = self._begin_repository_session()
         self.repository_init_started.emit(path)
@@ -470,7 +483,7 @@ class RepositoryController(QObject):
 
     def clone_repository(self, *, source: str, destination: str) -> bool:
         """Клонирует в фоне и передаёт открытую модель обычному обработчику."""
-        if self._rebase_busy:
+        if self._rebase_busy or self.recovery_busy:
             return False
         task = self._runner.submit(
             partial(self._repository_service.clone_repository, source=source, destination=destination),
@@ -495,10 +508,149 @@ class RepositoryController(QObject):
         :return: ``True``, если задача поставлена; ``False``, если репозиторий
             не открыт или загрузка уже идёт.
         """
+        if self.recovery_busy:
+            return False
+        if self.recovery_read_failed:
+            return self._reconcile_recovery(None)
+        if self._reflog_open:
+            self.request_reflog(self._reflog_view)
         if self._operation_kind is GitOperationKind.REBASE or self._rebase_read_failed:
             self._changes_request += 1
             self._changes_view = None
         return self._load_workspace()
+
+
+    def open_reflog(self) -> int:
+        self._reflog_view += 1
+        self._reflog_rows = ()
+        self._reflog_more = False
+        self._reflog_open = True
+        return self._reflog_view
+
+    def close_reflog(self, view: int) -> None:
+        if self._reflog_open and view == self._reflog_view and not self.recovery_busy:
+            self._reflog_open = self._reflog_more = False
+            self._reflog_rows = ()
+            self._reflog_request += 1
+            self._reflog_target = self._recovery_ticket = None
+
+    def request_reflog(self, view: int, *, more: bool = False) -> bool:
+        repository = self.repository
+        if not repository or not self._reflog_open or view != self._reflog_view or self.recovery_busy:
+            return False
+        if self.recovery_read_failed:
+            return self._reconcile_recovery(None)
+        if more and (not self._reflog_more or not self._reflog_rows):
+            return False
+        skip = len(self._reflog_rows) if more else 0
+        target = (self._session, view, skip)
+        if more and self._reflog_target == target:
+            return False
+        self._reflog_target = target
+        self._reflog_request += 1
+        number = self._reflog_request
+        anchor = self._reflog_rows[0] if more else None
+        key = f"reflog:{self._session}:{view}"
+
+        def current() -> bool:
+            return (self._session == target[0] and self._reflog_open and self._reflog_view == view
+                    and self._reflog_request == number and self._reflog_target == target)
+
+        def start() -> None:
+            if not current():
+                return
+            task = self._runner.submit(partial(self._history_service.get_reflog_page, repository,
+                skip=skip, first=anchor), name="reflog", key=key)
+            if task is None:
+                active = self._runner.active_task(key)
+                if active:
+                    active.finished.connect(lambda: QTimer.singleShot(0, start))
+                return
+            def ready(page) -> None:
+                if current():
+                    self._reflog_target = None
+                    self._publish_reflog_page(view, page)
+            def failed(failure) -> None:
+                if current():
+                    self._reflog_target = None
+                    self.reflog_failed.emit(view, failure.exception)
+            task.succeeded.connect(ready)
+            task.failed.connect(failed)
+
+        self.reflog_loading.emit(view)
+        start()
+        return True
+
+    def _publish_reflog_page(self, view, page) -> None:
+        self._reflog_rows = (self._reflog_rows if page.offset else ()) + page.entries
+        self._reflog_more = page.has_more
+        self.reflog_page.emit(view, page)
+
+    def prepare_recovery(self, view: int, oid: str) -> bool:
+        if (not self.repository or self.recovery_busy or self._rebase_busy or self._rebase_read_failed
+                or self.recovery_read_failed or self._displayed_snapshot is None or self._operation_state
+                or not self._reflog_open or self._reflog_view != view
+                or not any(row.oid == oid for row in self._reflog_rows)):
+            return False
+        self._recovery_ticket = (self._session, view, oid)
+        return True
+
+    def recover_reflog(self, view: int, name: str, oid: str) -> bool:
+        if (self._recovery_ticket != (self._session, view, oid) or not self._reflog_open
+                or self._reflog_view != view or self._operation_state or self._rebase_busy
+                or self._rebase_read_failed or self.recovery_read_failed or self.recovery_busy
+                or self.is_loading):
+            return False
+        self._recovery_ticket = None
+        return self._reconcile_recovery((name, oid))
+
+    def _reconcile_recovery(self, target: tuple[str, str] | None) -> bool:
+        repository = self.repository
+        if not repository or self.recovery_busy:
+            return False
+        session, view = self._session, self._reflog_view
+        limit = max(self.history_limit, len(self.workspace.commits) if self.workspace else 0)
+        def work():
+            error = None
+            if target:
+                try:
+                    self._branch_service.create_recovery_branch(repository, name=target[0], oid=target[1])
+                except Exception as exc:
+                    error = exc
+            # Keep the writer lock through reconciliation, including refusals and timeouts.
+            try:
+                snapshot, revert_error = self._load_changes_with_revert_availability(repository)
+                workspace = self._open_and_load(repository.path, history_limit=limit)
+                page = self._history_service.get_reflog_page(workspace.repository)
+            except Exception as exc:
+                return error, exc, None
+            return error, None, (snapshot, revert_error, workspace, page)
+
+        task = self._runner.submit(work, key=self._write_key(repository), name="reflog-recovery")
+        if task is None:
+            return False
+        self.recovery_busy = True
+        self._changes_request += 1
+        self._reflog_request += 1
+        self._reflog_target = None
+        self.recovery_started.emit(view)
+        def done(result):
+            if session != self._session:
+                return
+            error, read_error, data = result
+            self.recovery_read_failed = read_error is not None
+            if data:
+                snapshot, revert_error, workspace, page = data
+                self._handle_reloaded_workspace(session, workspace)
+                self._apply_snapshot(snapshot)
+                self.revert_availability_changed.emit(revert_error)
+                if self._reflog_open and view == self._reflog_view:
+                    self._publish_reflog_page(view, page)
+            self.recovery_busy = False
+            self.recovery_finished.emit(view, target[0] if target else "", error, read_error)
+        task.succeeded.connect(done)
+        task.failed.connect(lambda f: done((f.exception, f.exception, None)))
+        return True
 
     def load_more_history(self) -> bool:
         """Догружает страницу более старой истории (ТЗ FR-HIST-07).
@@ -519,6 +671,7 @@ class RepositoryController(QObject):
         if (
             repository is None
             or workspace is None
+            or self.recovery_busy
             or not workspace.has_more_history
         ):
             return False
@@ -585,8 +738,10 @@ class RepositoryController(QObject):
 
     def close_repository(self) -> None:
         """Закрывает текущий репозиторий; результаты старых задач игнорируются."""
-        if self._rebase_busy:
+        if self._rebase_busy or self.recovery_busy:
             return
+        self.close_reflog(self._reflog_view)
+        self.recovery_read_failed = False
         self._session += 1
         self._repository = None
         self._workspace = None
@@ -910,7 +1065,7 @@ class RepositoryController(QObject):
         session = self._session
         if self._rebase_workspace_unreadable:
             return self.refresh()
-        if self._rebase_busy and not self._awaiting_rebase_read:
+        if self.recovery_busy or (self._rebase_busy and not self._awaiting_rebase_read):
             return False
         key = f"rebase_state:{session}:{view}" if view is not None else f"changes:{session}"
         task = self._runner.submit(
@@ -952,7 +1107,7 @@ class RepositoryController(QObject):
         if repository is None:
             return False
         session = self._session
-        if self._rebase_busy or self._rebase_read_failed:
+        if self._rebase_busy or self._rebase_read_failed or self.recovery_read_failed:
             return False
         operation_id = self._operation_id
         is_rebase = self._operation_kind is GitOperationKind.REBASE
@@ -1105,7 +1260,7 @@ class RepositoryController(QObject):
         if repository is None:
             return False
         session = self._session
-        if self._rebase_busy or self._rebase_read_failed:
+        if self._rebase_busy or self._rebase_read_failed or self.recovery_read_failed:
             return False
         operation_id = self._operation_id
         task = self._runner.submit(
@@ -1423,6 +1578,8 @@ class RepositoryController(QObject):
         if repository is None:
             return False
 
+        if self.recovery_read_failed:
+            return False
         session = self._session
         if amend_head is None:
             work = partial(
@@ -2211,7 +2368,7 @@ class RepositoryController(QObject):
         Rebase/Bisect/``sequencer``) отклоняет действие
         ``OperationWriteBlockedError``.
         """
-        if self._rebase_read_failed or self._rebase_busy:
+        if self._rebase_read_failed or self._rebase_busy or self.recovery_read_failed:
             raise OperationWriteBlockedError(GitOperationState(kind=GitOperationKind.UNKNOWN, reason=REASON_AMBIGUOUS_MARKERS))
         self._operation_service.ensure_writes_allowed(repository)
         return work()
@@ -2267,6 +2424,9 @@ class RepositoryController(QObject):
             return False
 
         session = self._session
+
+        if self.recovery_read_failed:
+            return False
 
         def apply_hunk() -> tuple[object, GitOperationSnapshot]:
             self._operation_service.ensure_writes_allowed(repository)
@@ -3092,6 +3252,9 @@ class RepositoryController(QObject):
         # к устаревшему HEAD (например, открытый diff старого коммита).
         self._session += 1
         session = self._session
+        self._recovery_ticket = None
+        if self._reflog_open:
+            self.request_reflog(self._reflog_view)
         history_limit = self._history_limit
         if preserve_history and self._workspace is not None:
             history_limit = max(history_limit, len(self._workspace.commits))

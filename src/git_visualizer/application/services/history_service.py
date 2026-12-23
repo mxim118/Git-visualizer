@@ -21,6 +21,7 @@ from git_visualizer.application.errors import (
     SEARCH_QUERY_TOO_LONG,
     InvalidSearchQueryError,
 )
+from git_visualizer.domain.models.reflog import ReflogEntry
 from git_visualizer.application.ports import GitRepositoryFactory
 from git_visualizer.domain.models import Commit, FileHistoryEntry, Repository, SearchQuery
 
@@ -130,9 +131,26 @@ class FileHistoryPage:
     has_more: bool
 
 
+@dataclass(frozen=True, kw_only=True)
+class ReflogPage:
+    entries: tuple[ReflogEntry, ...]
+    has_more: bool
+    offset: int
+
+
 class HistoryService:
     def __init__(self, git_repository_factory: GitRepositoryFactory) -> None:
         self._git_repository_factory = git_repository_factory
+
+    def get_reflog_page(self, repository: Repository, *, skip: int = 0,
+                        first: ReflogEntry | None = None) -> ReflogPage:
+        if type(skip) is not int or skip < 0 or (skip and first is None):
+            raise ValueError("Invalid reflog cursor")
+        git = self._git_repository_factory(repository.path)
+        if skip and git.read_reflog(skip=0, limit=1, timeout=30) != (first,):
+            skip = 0  # Best-effort drift detection; identity for recovery is the OID.
+        rows = git.read_reflog(skip=skip, limit=101, timeout=30)
+        return ReflogPage(entries=rows[:100], has_more=len(rows) > 100, offset=skip)
 
     def get_history(
         self,

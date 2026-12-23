@@ -10,6 +10,7 @@ from typing import Protocol
 
 from git_visualizer.domain.enums import IdentityField, IdentityScope
 from git_visualizer.domain.models.discard import DiscardState
+from git_visualizer.domain.models.reflog import ReflogEntry
 from git_visualizer.domain.models import (
     Branch,
     ChangedFile,
@@ -183,6 +184,10 @@ class GitRepositoryPort(Protocol):
     def drop_stash(self, selector: str) -> None: ...
 
     def validate_branch_name(self, name: str) -> None: ...
+
+    def read_reflog(self, *, skip: int, limit: int, timeout: float) -> tuple[ReflogEntry, ...]: ...
+
+    def create_recovery_branch(self, *, name: str, oid: str, timeout: float) -> None: ...
 
     def create_branch(self, name: str, *, start_point: str | None = None) -> None: ...
 

@@ -112,6 +112,16 @@ panel back appears in the freed space.
 - If there are no commits, the center shows the "History is empty" state and the details
   panel reports that there are no commits yet.
 
+### HEAD reflog
+
+**Available in the 0.5.0 development source, not in the published 0.4.0 build.** If moving a branch makes a commit disappear from the graph, you can look it up among the previous positions of HEAD.
+
+1. Right-click a **blank area of the graph** and choose **Журнал HEAD** (HEAD reflog). Entries appear newest first. Choose **Ещё 100** for older entries. Each timestamp records the movement of HEAD, not when the commit was created.
+2. Select an entry. **Копировать полный OID** copies the full commit ID. To keep a reference to the commit, choose **Восстановить в новой ветке…** (recover in a new branch) and enter an unused name.
+3. Check the branch name and full commit ID before confirming. The new branch appears in the branches panel. HEAD, the index and your working files stay unchanged; detached HEAD stays detached.
+
+Reflog entries can expire. If Git reports **Коммит больше недоступен** (commit no longer available), that entry cannot be used to recover the commit. The reflog does not restore uncommitted changes.
+
 ## 5. Commit details and diff
 
 For the selected commit the right panel shows:

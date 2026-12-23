@@ -67,6 +67,7 @@ class WorkspacePage(QWidget):
     ``changes_restore_button``), возвращающая прежние размеры сплиттера.
     """
 
+    reflog_requested = Signal()
     refresh_requested = Signal()
     close_repository_requested = Signal()
     fetch_requested = Signal()
@@ -207,6 +208,7 @@ class WorkspacePage(QWidget):
         self.top_bar.identity_settings_requested.connect(
             self.identity_settings_requested
         )
+        self.graph_view.reflog_requested.connect(self.reflog_requested)
         self.graph_view.commit_selected.connect(self._on_commit_selected)
         # Сравнение A/B: состояние A живёт в MainWindow, панель и граф только
         # показывают метку и доступность действий (FR-DIFF-09).

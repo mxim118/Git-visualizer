@@ -29,6 +29,7 @@ from git_visualizer.application.errors import (
     BranchNotFoundError,
     MergeUnavailableError,
     OperationIncompleteError,
+    OperationWriteBlockedError,
     RemoteTrackingBranchNotFoundError,
     UpstreamBranchNotFoundError,
     UpstreamNotConfiguredError,
@@ -48,6 +49,7 @@ from git_visualizer.domain.models import (
     Repository,
     Tag,
 )
+from git_visualizer.domain.models.reflog import validate_recovery_target
 from git_visualizer.domain.models.commit import is_full_commit_hash
 from git_visualizer.infrastructure.git.git_errors import GitCommandError, GitError
 
@@ -188,6 +190,14 @@ class BranchService:
         if "@{" in name:
             raise ValueError("Branch name must not contain '@{'")
         return name
+
+    def create_recovery_branch(self, repository: Repository, *, name: str, oid: str) -> None:
+        validate_recovery_target(name, oid)
+        snapshot = self._operation_service.get_snapshot(repository)
+        if snapshot.state is not None:
+            raise OperationWriteBlockedError(snapshot.state)
+        self._git_repository_factory(repository.path).create_recovery_branch(
+            name=name, oid=oid, timeout=120)
 
     def create_branch(
         self,

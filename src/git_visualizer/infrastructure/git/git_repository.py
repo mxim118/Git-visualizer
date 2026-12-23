@@ -49,6 +49,9 @@ from git_visualizer.domain.models import (
     StashEntry,
     Tag,
 )
+from git_visualizer.domain.models.reflog import ReflogEntry, validate_recovery_target
+from git_visualizer.infrastructure.git.reflog import parse_reflog, read_arguments
+from git_visualizer.infrastructure.git.git_errors import ReflogCommitUnavailableError
 from git_visualizer.domain.models.commit import is_full_commit_hash
 from git_visualizer.domain.models.discard import DiscardState, DiscardStateChangedError
 from git_visualizer.domain.models.operation import (
@@ -1377,6 +1380,49 @@ class GitRepository:
         """
         result = self._run(["rev-parse", "--show-toplevel"])
         return Path(result.stdout.removesuffix("\n"))
+
+    def read_reflog(self, *, skip: int, limit: int, timeout: float) -> tuple[ReflogEntry, ...]:
+        args = read_arguments(skip, limit)
+        head = self._run(["rev-parse", "--verify", "-q", "HEAD"], check=False, timeout=timeout)
+        if head.returncode == 1:  # unborn HEAD
+            return ()
+        if head.returncode:
+            raise GitCommandError(head.returncode, command=head.command, stdout=head.stdout, stderr=head.stderr)
+        result = self._run(args, timeout=timeout)
+        return parse_reflog(result.stdout, result.command)
+
+    def create_recovery_branch(self, *, name: str, oid: str, timeout: float) -> None:
+        validate_recovery_target(name, oid)
+        self._run(build_validate_branch_name_arguments(name), timeout=30)
+        occupied = self._run(["show-ref", "--verify", "--quiet", f"refs/heads/{name}"],
+                             check=False, timeout=30)
+        if occupied.returncode == 0:
+            raise ValueError("Ветка с таким именем уже существует.")
+        if occupied.returncode != 1:
+            raise GitCommandError(occupied.returncode, command=occupied.command,
+                                  stdout=occupied.stdout, stderr=occupied.stderr)
+        # An unborn HEAD has no existing ref yet. Creating it would silently
+        # attach the user's current worktree to the recovered commit.
+        head = self._run(["symbolic-ref", "-q", "HEAD"], check=False, timeout=30)
+        if head.returncode == 0 and os.path.normcase(head.stdout.rstrip("\n")) == os.path.normcase(f"refs/heads/{name}"):
+            raise ValueError("Это имя текущей ветки. Выберите другое имя.")
+        if head.returncode not in (0, 1):
+            raise GitCommandError(head.returncode, command=head.command, stdout=head.stdout, stderr=head.stderr)
+        self._require_reflog_commit(oid)
+        try:
+            self._run(["branch", "--no-track", name, oid], timeout=timeout)
+        except GitCommandError:
+            # GC may remove an unreachable object after the successful type check.
+            self._require_reflog_commit(oid)
+            raise
+
+    def _require_reflog_commit(self, oid: str) -> None:
+        obj = self._run(["cat-file", "-t", oid], check=False, timeout=30)
+        if (obj.returncode == 0 and obj.stdout.strip() != "commit") or (
+                obj.returncode == 128 and "could not get object info" in obj.stderr.lower()):
+            raise ReflogCommitUnavailableError("Коммит больше недоступен", command=obj.command)
+        if obj.returncode:
+            raise GitCommandError(obj.returncode, command=obj.command, stdout=obj.stdout, stderr=obj.stderr)
 
     def get_current_branch(self) -> str | None:
         """Имя текущей ветки; ``None`` при detached HEAD.

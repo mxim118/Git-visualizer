@@ -143,6 +143,7 @@ class GraphViewState:
 class GraphView(QGraphicsView):
     """Отображает готовую раскладку истории; выбранный hash сообщается сигналом."""
 
+    reflog_requested = Signal()
     commit_selected = Signal(str)
     # Полный ref тега (``refs/tags/<name>``), по метке которого кликнули.
     tag_selected = Signal(str)
@@ -898,13 +899,15 @@ class GraphView(QGraphicsView):
             return
         super().mouseReleaseEvent(event)
 
+    def build_background_menu(self) -> QMenu:
+        menu = QMenu(self)
+        menu.addAction("Журнал HEAD", self.reflog_requested.emit)
+        return menu
+
     def contextMenuEvent(self, event) -> None:  # noqa: N802 (Qt API)
         """Контекстное меню узла коммита."""
         item = self._node_at(event.pos())
-        if item is None:
-            event.ignore()
-            return
-        menu = self.build_commit_menu(item.commit_hash)
+        menu = self.build_background_menu() if item is None else self.build_commit_menu(item.commit_hash)
         menu.exec(event.globalPos())
         menu.deleteLater()
         event.accept()

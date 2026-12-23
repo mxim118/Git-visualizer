@@ -13,6 +13,8 @@ you perform the main everyday operations without a terminal.
 > and controls for in-progress Git operations. See below for the portable Windows
 > `.zip` build and source installation instructions.
 
+**In development for 0.5.0 (not in the 0.4.0 build):** the [HEAD reflog](USER_GUIDE.en.md#head-reflog) lets you find a commit no longer visible in the graph and create a branch at it without switching branches.
+
 ## Features
 
 - open a repository by folder (a nested folder opens the repository root), list of recent repositories;

@@ -359,6 +359,10 @@ class GitCommandError(GitError):
         return _append_streams(super().technical_details(), self.stdout, self.stderr)
 
 
+class ReflogCommitUnavailableError(GitError):
+    """Selected object is missing or is no longer a commit."""
+
+
 class GitOutputParseError(GitError):
     """Git завершился успешно, но его вывод не удалось разобрать.
 
