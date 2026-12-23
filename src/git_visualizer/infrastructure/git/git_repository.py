@@ -2974,6 +2974,33 @@ class GitRepository:
             raise ValueError("Merge requires a full commit hash")
         self._run(["merge", "--no-edit", source_commit_hash], timeout=timeout)
 
+    def rebase_merge_base(self, *, current_oid: str, onto_oid: str, timeout: float) -> str | None:
+        if not all(is_full_commit_hash(o) for o in (current_oid, onto_oid)):
+            raise ValueError("Rebase requires full object IDs")
+        result = self._run(["merge-base", current_oid, onto_oid], timeout=timeout, check=False)
+        if result.returncode == 1:
+            return None
+        if result.returncode:
+            raise GitCommandError(result.returncode, command=result.command,
+                                  stdout=result.stdout, stderr=result.stderr)
+        base = result.stdout.removesuffix("\n")
+        if not is_full_commit_hash(base):
+            raise GitOutputParseError("Expected one merge base", command=result.command)
+        return base
+
+    def is_rebase_tree_clean(self, *, timeout: float) -> bool:
+        # A user override must not hide untracked files or dirty submodules.
+        args = ["--no-optional-locks", "status", "--porcelain=v2", "-z",
+                "--untracked-files=normal", "--ignore-submodules=none"]
+        return not self._run(args, timeout=timeout).stdout
+
+    def rebase_onto(self, *, onto_oid: str, timeout: float) -> None:
+        if not is_full_commit_hash(onto_oid):
+            raise ValueError("Rebase requires the full confirmed target OID")
+        self._run(["-c", "rebase.autoStash=false", "-c", "rebase.updateRefs=false",
+                   "-c", "rebase.rebaseMerges=false", "-c", "core.editor=true",
+                   "rebase", "--no-autostash", onto_oid], timeout=timeout)
+
     def get_branch_tip(self, *, branch_name: str, timeout: float) -> str:
         """Разрешает точный локальный ref в коммит, без DWIM поиска по тегам."""
         result = self._run(

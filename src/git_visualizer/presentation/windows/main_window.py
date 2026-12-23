@@ -92,6 +92,7 @@ from git_visualizer.presentation.controllers.repository_controller import (
 from git_visualizer.presentation.dialogs.clone_repository_dialog import CloneRepositoryDialog
 from git_visualizer.presentation.dialogs.reflog_dialog import ReflogDialog
 from git_visualizer.presentation.dialogs.reset_dialog import ResetDialog
+from git_visualizer.presentation.dialogs.rebase_dialog import RebaseDialog
 from git_visualizer.presentation.dialogs.git_operation_dialog import GitOperationDialog
 from git_visualizer.presentation.dialogs.identity_dialog import IdentityDialog
 from git_visualizer.presentation.dialogs.remote_settings_dialog import (
@@ -351,6 +352,7 @@ class MainWindow(QMainWindow):
     ) -> None:
         super().__init__(parent)
         self._controller = controller
+        self._branch_review_dialog = None
         self._reset_dialog = None
         self._reflog_dialog = None
         self._settings = settings
@@ -515,8 +517,8 @@ class MainWindow(QMainWindow):
         идёт с живым событийным циклом и индикатором — окно не замирает до
         сетевого таймаута (120 с у Fetch/Pull/Push).
         """
-        if self._controller.reset_busy:
-            self.statusBar().showMessage("Дождитесь сброса и обновления состояния.")
+        if self._controller.confirmed_write_busy:
+            self.statusBar().showMessage("Дождитесь операции и обновления состояния.")
             event.ignore()
             return
         if self._controller.recovery_busy:
@@ -779,6 +781,8 @@ class MainWindow(QMainWindow):
         self.workspace_page.branch_switch_requested.connect(
             self._write_action(self._on_branch_switch_requested)
         )
+        self.workspace_page.branches_panel.rebase_reason = self._controller.rebase_reason
+        self.workspace_page.branch_rebase_requested.connect(self._open_branch_rebase)
         self.workspace_page.branch_merge_requested.connect(
             self._write_action(self._on_branch_merge_requested)
         )
@@ -1534,6 +1538,8 @@ class MainWindow(QMainWindow):
     # --- открытие и закрытие репозитория ---
 
     def _on_repository_opening(self, path: str) -> None:
+        if self._branch_review_dialog:
+            self._branch_review_dialog.close()
         if self._reset_dialog:
             self._reset_dialog.close()
         if self._reflog_dialog:
@@ -1663,6 +1669,8 @@ class MainWindow(QMainWindow):
         self._show_error("Не удалось открыть репозиторий", error)
 
     def _on_repository_closed(self) -> None:
+        if self._branch_review_dialog:
+            self._branch_review_dialog.close()
         if self._reset_dialog:
             self._reset_dialog.close()
         if self._reflog_dialog:
@@ -3424,6 +3432,24 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(
                 "Другая операция с индексом или смена HEAD уже выполняется…"
             )
+
+    def _open_branch_rebase(self, ref):
+        if self._branch_review_dialog:
+            self._branch_review_dialog.raise_()
+            self._branch_review_dialog.activateWindow()
+            return
+        view = self._controller.open_branch_review(ref)
+        if view is None:
+            return
+        dialog = self._branch_review_dialog = RebaseDialog(self._controller, view, self)
+        def closed():
+            self._branch_review_dialog = None
+            self.workspace_page.branches_panel.tree.setFocus()
+        dialog.finished.connect(closed)
+        dialog.stopped.connect(self._open_operation_dialog)
+        dialog.show()
+        dialog.cancel.setFocus()
+        dialog.load()
 
     def _on_branch_merge_requested(self, source_ref: str) -> None:
         repository = self._controller.repository

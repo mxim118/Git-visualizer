@@ -9,7 +9,7 @@ from git_visualizer.domain.models.reset import ResetMode
 
 class ResetFlow:
     def reset_block_reason(self):
-        if (self.is_loading or self.reset_busy or self.recovery_busy or self._rebase_busy
+        if (self.is_loading or self.confirmed_write_busy or self.recovery_busy or self._rebase_busy
                 or self.recovery_read_failed or self._rebase_read_failed or not self.displayed_operation):
             return "Дождитесь загрузки или обновите состояние репозитория."
         if not self.repository or not self.repository.current_branch or not self.repository.head_commit:
@@ -33,7 +33,7 @@ class ResetFlow:
 
     def request_reset(self, view, mode):
         repo, session, oid = self.repository, self._session, self._reset_oid
-        if not repo or not oid or self.reset_busy or view != self._reset_view:
+        if not repo or not oid or self.confirmed_write_busy or view != self._reset_view:
             return False
         self._reset_request += 1
         number = self._reset_request
@@ -67,12 +67,26 @@ class ResetFlow:
         if (self.reset_block_reason() or view != self._reset_view or preview is None
                 or preview is not self._reset_preview or self._reset_oid != preview.oid):
             return False
+        return self._submit_reviewed_write(
+            "reset", lambda repo: self._commit_service.reset(repo, preview, hard_word=hard_word),
+            lambda err, read_err: self.reset_finished.emit(view, err, read_err))
+
+    @property
+    def reset_busy(self):
+        return self._confirmed_write_name == "reset"
+
+    @property
+    def confirmed_write_busy(self):
+        return self._confirmed_write_name is not None
+
+    def _submit_reviewed_write(self, name, operation, finished):
+        """Share the lock through HEAD, refs, reflog, status and operation reconciliation."""
         repository, session = self.repository, self._session
         limit = max(self.history_limit, len(self.workspace.commits) if self.workspace else 0)
         def work():
             err = None
             try:
-                self._commit_service.reset(repository, preview, hard_word=hard_word)
+                operation(repository)
             except Exception as exc:
                 err = exc
             try:
@@ -82,10 +96,12 @@ class ResetFlow:
                 return err, None, (workspace, pair, page)
             except Exception as exc:
                 return err, exc, None
-        task = self._runner.submit(work, key=self._write_key(repository), name="reset")
+        task = self._runner.submit(work, key=self._write_key(repository), name=name)
         if task is None:
             return False
-        self.reset_busy = True
+        self._confirmed_write_name = name
+        self._branch_review_ticket = None
+        self._branch_review_request += 1
         self._reset_preview = None
         self._reset_request += 1
         self._changes_request += 1
@@ -98,13 +114,13 @@ class ResetFlow:
             self.recovery_read_failed = read_err is not None
             if data:
                 workspace, (snapshot, revert_error), page = data
-                self._reload_after_head_change("reload-after-reset", preloaded=workspace)
+                self._reload_after_head_change("reload-after-" + name, preloaded=workspace)
                 self._apply_snapshot(snapshot)
                 self.revert_availability_changed.emit(revert_error)
                 if self._reflog_open:
                     self._publish_reflog_page(self._reflog_view, page)
-            self.reset_busy = False
-            self.reset_finished.emit(view, err, read_err)
+            self._confirmed_write_name = None
+            finished(err, read_err)
         task.succeeded.connect(done)
         task.failed.connect(lambda f: done((f.exception, f.exception, None)))
         return True

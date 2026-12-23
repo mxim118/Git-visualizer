@@ -1,0 +1,117 @@
+"""Confirmation for an ordinary, local rebase; no automatic retries."""
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+
+from git_visualizer.domain.models.operation import GitOperationKind
+from .reset_dialog import message
+
+
+class RebaseDialog(QDialog):
+    stopped = Signal()
+
+    def __init__(self, controller, view, parent):
+        super().__init__(parent)
+        self.controller, self.view = controller, view
+        self.preview = None
+        self.writing = False
+        self.notice = ""
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.setWindowTitle("Перебазировать текущую ветку")
+        self.resize(620, 250)
+        layout = QVBoxLayout(self)
+        self.details, self.status = QLabel(), QLabel()
+        for label in (self.details, self.status):
+            label.setWordWrap(True)
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            layout.addWidget(label)
+        actions = QHBoxLayout()
+        self.apply, self.retry, self.cancel = QPushButton("Перебазировать"), QPushButton("Обновить"), QPushButton("Отмена")
+        for button in (self.apply, self.retry, self.cancel):
+            actions.addWidget(button)
+            button.setAutoDefault(False)
+        layout.addLayout(actions)
+        self.cancel.setDefault(True)
+        self.apply.setEnabled(False)
+        self.retry.clicked.connect(self.load)
+        self.apply.clicked.connect(self.submit)
+        self.cancel.clicked.connect(self.reject)
+        controller.branch_review_ready.connect(self.ready)
+        controller.branch_review_finished.connect(self.done_write)
+        controller.reset_refresh.connect(self.load)
+        self.finished.connect(lambda: controller.close_branch_review(view))
+
+    def load(self, *_):
+        if self.writing:
+            return
+        self.preview = None
+        self.details.clear()
+        self.apply.setEnabled(False)
+        if self.controller.recovery_read_failed:
+            self.status.setText("Запись заблокирована. Обновите репозиторий.")
+        elif self.controller.read_branch_review(self.view):
+            self.status.setText("Загрузка…")
+
+    def ready(self, view, value, error):
+        if view != self.view:
+            return
+        self.preview = value
+        if error:
+            self.status.setText(message(error))
+            return
+        self.details.setText(
+            f"Переносимая текущая ветка: {value.current}\n{value.current_oid}\n"
+            f"На выбранную базу: {value.onto}\n{value.onto_oid}\n\n"
+            "У перенесённых коммитов будут новые OID. Эквивалентные изменения могут быть пропущены, "
+            "а merge-коммиты — линеаризованы. Публикация не выполняется.")
+        hint = "Перенос не требуется" if value.unnecessary else "Проверьте направление и обе вершины."
+        self.status.setText((self.notice + " " + hint).strip())
+        self.notice = ""
+        self.apply.setEnabled(not value.unnecessary)
+
+    def submit(self):
+        if not self.apply.isEnabled() or not self.preview:
+            return
+        if not self.controller.perform_branch_rebase(self.view, self.preview):
+            self.load()
+            return
+        self.writing = True
+        self.status.setText("Выполняется…")
+        for button in (self.apply, self.retry, self.cancel):
+            button.setEnabled(False)
+
+    def done_write(self, view, err, read_err):
+        if view != self.view:
+            return
+        self.writing = False
+        self.preview = None
+        self.cancel.setEnabled(True)
+        self.apply.setEnabled(False)
+        self.retry.setEnabled(True)
+        if read_err:
+            self.status.setText((message(err) + " " if err else "") +
+                "Не удалось перечитать результат. Запись заблокирована до обновления. " + message(read_err))
+        elif self.controller.operation_state and self.controller.operation_state.kind is GitOperationKind.REBASE:
+            # Switch to FR-GITOPS-04 even if the command timed out after starting.
+            owner = self.parent()
+            self.accept()
+            self.stopped.emit()
+            if err:
+                owner.operation_dialog.set_status(message(err))
+                owner.statusBar().showMessage(message(err))
+        elif err:
+            self.notice = message(err)
+            self.load()
+            self.status.setText(self.notice)
+        else:
+            self.status.setText("Перенос завершён. Граф и журнал обновлены.")
+
+    def reject(self):
+        if not self.writing:
+            super().reject()
+
+    def closeEvent(self, event):
+        if self.writing:
+            event.ignore()
+        else:
+            super().closeEvent(event)

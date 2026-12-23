@@ -99,6 +99,7 @@ class WorkspacePage(QWidget):
     stash_tab_activated = Signal()
     branch_create_requested = Signal(str, object)  # имя, hash коммита или None
     branch_switch_requested = Signal(str)  # имя локальной ветки
+    branch_rebase_requested = Signal(str)
     branch_merge_requested = Signal(str)  # полный refs/heads/<name>
     branch_track_requested = Signal(str, str)  # remote-tracking ветка, локальное имя
     branch_set_upstream_requested = Signal(str, str)  # локальная ветка, upstream
@@ -278,6 +279,7 @@ class WorkspacePage(QWidget):
         self.branches_panel.switch_branch_requested.connect(
             self.branch_switch_requested
         )
+        self.branches_panel.rebase_requested.connect(self.branch_rebase_requested)
         self.branches_panel.merge_branch_requested.connect(
             self.branch_merge_requested
         )

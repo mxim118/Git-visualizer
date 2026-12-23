@@ -60,6 +60,19 @@ class MergeResult:
     already_up_to_date: bool = False
 
 
+@dataclass(frozen=True, kw_only=True)
+class RebasePreview:
+    current: str
+    current_oid: str
+    onto: str
+    onto_oid: str
+    base_oid: str
+
+    @property
+    def unnecessary(self) -> bool:
+        return self.onto_oid == self.base_oid
+
+
 class BranchService:
     def __init__(self, git_repository_factory: GitRepositoryFactory) -> None:
         self._git_repository_factory = git_repository_factory
@@ -89,6 +102,55 @@ class BranchService:
             )
             branches = (unborn, *branches)
         return branches
+
+    def prepare_rebase(self, repository: Repository, onto_ref: str) -> RebasePreview:
+        prefix = "refs/heads/"
+        if not isinstance(onto_ref, str) or not onto_ref.startswith(prefix):
+            raise ValueError("Выберите локальную ветку.")
+        name = onto_ref[len(prefix):]
+        if (not name or name.startswith("-") or name.endswith(".") or ".." in name or "@{" in name
+                or "\ufffd" in name or any(ord(c)<33 or ord(c)==127 or c in "~^:?*[\\\\" for c in name)
+                or any(not part or part.startswith(".") or part.endswith(".lock") for part in name.split("/"))):
+            raise ValueError("Недопустимое имя локальной ветки.")
+        git = self._git_repository_factory(repository.path)
+        timeout = DEFAULT_GIT_OPERATION_TIMEOUT_SECONDS
+        status = self._operation_service.get_snapshot(repository)
+        if status.state:
+            raise OperationWriteBlockedError(status.state)
+        if status.changes or not git.is_rebase_tree_clean(timeout=timeout):
+            raise ValueError("Для Rebase нужны чистые индекс и рабочее дерево, включая untracked.")
+        current, head = git.get_current_branch(), git.get_head_commit()
+        if not current or "\ufffd" in current or not head or not is_full_commit_hash(head):
+            raise ValueError("Для Rebase нужна текущая локальная ветка с коммитом.")
+        if current == name:
+            raise ValueError("Нельзя перебазировать ветку на саму себя.")
+        current_oid = git.get_branch_tip(branch_name=current, timeout=timeout)
+        onto_oid = git.get_branch_tip(branch_name=name, timeout=timeout)
+        if head != current_oid:
+            raise ValueError("HEAD изменился. Обновите предпросмотр.")
+        base = git.rebase_merge_base(current_oid=current_oid, onto_oid=onto_oid, timeout=timeout)
+        if base is None:
+            raise ValueError("Общий предок недоступен. Проверьте полноту истории.")
+        return RebasePreview(current=current, current_oid=head, onto=name, onto_oid=onto_oid, base_oid=base)
+
+    def start_rebase(self, repository: Repository, expected: RebasePreview) -> None:
+        if self.prepare_rebase(repository, "refs/heads/" + expected.onto) != expected:
+            raise ValueError("Вершины веток изменились. Нужно новое подтверждение.")
+        if expected.unnecessary:
+            return
+        git = self._git_repository_factory(repository.path)
+        try:
+            git.rebase_onto(onto_oid=expected.onto_oid, timeout=DEFAULT_GIT_OPERATION_TIMEOUT_SECONDS)
+        except GitCommandError as err:
+            if err.returncode != 1:
+                raise
+            snap = self._operation_service.get_snapshot(repository)
+            step = snap.state.rebase if snap.state and snap.state.kind is GitOperationKind.REBASE else None
+            if (not step or not snap.state.conflicted_paths or step.branch != expected.current or step.onto != expected.onto_oid
+                    or step.original_head != expected.current_oid):
+                raise
+            # A stopped ordinary rebase is handled by the existing operation window.
+            # Do not retry the original command, including after a timeout.
 
     def check_merge(self, repository: Repository, source_ref: str) -> None:
         """Проверяет Merge до подтверждения; tip для запуска не сохраняется."""

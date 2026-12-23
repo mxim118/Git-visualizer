@@ -96,6 +96,7 @@ class BranchesPanel(QWidget):
 
     create_branch_requested = Signal(str, object)  # имя, hash коммита или None
     switch_branch_requested = Signal(str)  # имя локальной ветки
+    rebase_requested = Signal(str)
     merge_branch_requested = Signal(str)  # полный refs/heads/<name>
     track_branch_requested = Signal(str, str)  # remote-tracking ветка, локальное имя
     set_upstream_requested = Signal(str, str)  # локальная ветка, upstream
@@ -147,6 +148,11 @@ class BranchesPanel(QWidget):
         self.switch_branch_action = QAction("Переключиться", self)
         self.switch_branch_action.setObjectName("branches_switch_action")
         self.switch_branch_action.triggered.connect(self._request_switch)
+        self.rebase_reason = lambda: ""
+        self.rebase_action = QAction("Перебазировать текущую на эту…", self)
+        self.rebase_action.setObjectName("branches_rebase_action")
+        self.rebase_action.triggered.connect(self._request_rebase)
+
         self.merge_branch_action = QAction("Слить в текущую ветку", self)
         self.merge_branch_action.setObjectName("branches_merge_action")
         self.merge_branch_action.triggered.connect(self._request_merge)
@@ -741,6 +747,12 @@ class BranchesPanel(QWidget):
         branch = self.selected_branch
         if branch is not None and not branch.is_remote and not branch.is_current:
             menu.addAction(self.merge_branch_action)
+            reason = self.rebase_reason()
+            allowed = self.merge_branch_action.isEnabled() and not reason
+            self.rebase_action.setEnabled(allowed)
+            self.rebase_action.setToolTip("" if allowed else reason or "Нужны две локальные ветки с коммитами.")
+            menu.setToolTipsVisible(True)
+            menu.addAction(self.rebase_action)
         menu.addAction(self.upstream_action)
         menu.addSeparator()
         menu.addAction(self.rename_branch_action)
@@ -824,6 +836,12 @@ class BranchesPanel(QWidget):
         if branch is None or not self.switch_branch_action.isEnabled():
             return
         self.switch_branch_requested.emit(branch.name)
+
+    def _request_rebase(self, _checked=False):
+        branch = self.selected_branch
+        if (branch is not None and not branch.is_remote and not branch.is_current
+                and self.merge_branch_action.isEnabled() and not self.rebase_reason()):
+            self.rebase_requested.emit(branch.ref_name)
 
     def _request_merge(self, _checked: bool = False) -> None:
         branch = self.selected_branch

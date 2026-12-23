@@ -132,6 +132,12 @@ In the 0.5.0 source, right-click the **target commit** and choose **Сброси
 
 Mixed and Hard can discard changes even at the current HEAD. Reflog can recover commit references, **not** uncommitted changes. A change to confirmed data requires a new preview and confirmation, including typing HARD again. Refresh the repository after a failed state reload before retrying.
 
+### Rebase the current branch
+
+In the 0.5.0 source, right-click a **different local branch** in the branches panel and select **Перебазировать текущую на эту…**. The **current** branch is replayed; the selected branch is the base and is not moved. Save changes and remove untracked files from the worktree first. No automatic stash is used.
+
+Review the direction and both full OIDs, then select **Перебазировать**. A fast-forward moves only the current branch; otherwise commits get new IDs, equivalent changes may be skipped and merges may be linearized. **Перенос не требуется** means the base is already contained in the current history. Changed tips require fresh confirmation. On a conflict, use the Git operation window to resolve and Continue, deliberately Skip, or Abort. Do not start the rebase again. Nothing is pushed.
+
 ## 5. Commit details and diff
 
 For the selected commit the right panel shows:

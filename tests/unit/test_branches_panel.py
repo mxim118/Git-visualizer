@@ -876,6 +876,7 @@ def test_local_branch_context_menu_offers_branch_actions(qt_app) -> None:
             assert actions == [
                 panel.switch_branch_action,
                 panel.merge_branch_action,
+                panel.rebase_action,
                 panel.upstream_action,
                 panel.rename_branch_action,
                 panel.delete_branch_action,

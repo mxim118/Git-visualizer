@@ -87,6 +87,7 @@ from git_visualizer.domain.models import (
 from git_visualizer.infrastructure.git.git_errors import GitError
 from git_visualizer.presentation.workers.task_runner import TaskFailure, TaskRunner
 from .reset_flow import ResetFlow
+from .rebase_flow import RebaseFlow
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -144,7 +145,7 @@ class StashOperationContext:
     message: str | None = None
 
 
-class RepositoryController(ResetFlow, QObject):
+class RepositoryController(ResetFlow, RebaseFlow, QObject):
     """Фоновые операции открытия и обновления репозитория.
 
     Один экземпляр на главное окно. Ожидаемые отказы приходят сигналами
@@ -248,6 +249,8 @@ class RepositoryController(ResetFlow, QObject):
     reset_prepared = Signal(int, object, object)
     reset_finished = Signal(int, object, object)
     reset_refresh = Signal()
+    branch_review_ready = Signal(int, object, object)
+    branch_review_finished = Signal(int, object, object)
     reflog_loading = Signal(int)
     recovery_started = Signal(int)
     recovery_finished = Signal(int, str, object, object)
@@ -319,7 +322,9 @@ class RepositoryController(ResetFlow, QObject):
         self._history_limit = history_limit
         self._runner = task_runner or TaskRunner(self)
 
-        self.reset_busy = False
+        self._confirmed_write_name = None
+        self._branch_review_view = self._branch_review_request = 0
+        self._branch_review_target = self._branch_review_ticket = None
         self._reset_view = self._reset_request = 0
         self._reset_preview = self._reset_oid = None
         self._reflog_view = self._reflog_request = 0
@@ -424,6 +429,7 @@ class RepositoryController(ResetFlow, QObject):
         task.failed.connect(self.git_environment_failed)
 
     def _begin_repository_session(self) -> int:
+        self.close_branch_review(self._branch_review_view)
         self.close_reset(self._reset_view)
         self.close_reflog(self._reflog_view)
         self.recovery_read_failed = False
@@ -443,7 +449,7 @@ class RepositoryController(ResetFlow, QObject):
 
     def open_repository(self, path: str) -> None:
         """Открывает репозиторий по выбранному пути и загружает его данные."""
-        if self._rebase_busy or self.recovery_busy or self.reset_busy:
+        if self._rebase_busy or self.recovery_busy or self.confirmed_write_busy:
             return
         session = self._begin_repository_session()
         self.repository_opening.emit(path)
@@ -468,7 +474,7 @@ class RepositoryController(ResetFlow, QObject):
         репозиторий существующим сценарием, а контроллер ведёт себя как при
         обычном открытии: сохраняет модель и загружает историю, ветки и remote.
         """
-        if self._rebase_busy or self.recovery_busy or self.reset_busy:
+        if self._rebase_busy or self.recovery_busy or self.confirmed_write_busy:
             return
         session = self._begin_repository_session()
         self.repository_init_started.emit(path)
@@ -491,7 +497,7 @@ class RepositoryController(ResetFlow, QObject):
 
     def clone_repository(self, *, source: str, destination: str) -> bool:
         """Клонирует в фоне и передаёт открытую модель обычному обработчику."""
-        if self._rebase_busy or self.recovery_busy or self.reset_busy:
+        if self._rebase_busy or self.recovery_busy or self.confirmed_write_busy:
             return False
         task = self._runner.submit(
             partial(self._repository_service.clone_repository, source=source, destination=destination),
@@ -516,7 +522,7 @@ class RepositoryController(ResetFlow, QObject):
         :return: ``True``, если задача поставлена; ``False``, если репозиторий
             не открыт или загрузка уже идёт.
         """
-        if self.recovery_busy or self.reset_busy:
+        if self.recovery_busy or self.confirmed_write_busy:
             return False
         self.reset_refresh.emit()
         if self.recovery_read_failed:
@@ -545,7 +551,7 @@ class RepositoryController(ResetFlow, QObject):
 
     def request_reflog(self, view: int, *, more: bool = False) -> bool:
         repository = self.repository
-        if not repository or not self._reflog_open or view != self._reflog_view or self.recovery_busy or self.reset_busy:
+        if not repository or not self._reflog_open or view != self._reflog_view or self.recovery_busy or self.confirmed_write_busy:
             return False
         if self.recovery_read_failed:
             return self._reconcile_recovery(None)
@@ -615,7 +621,7 @@ class RepositoryController(ResetFlow, QObject):
 
     def _reconcile_recovery(self, target: tuple[str, str] | None) -> bool:
         repository = self.repository
-        if not repository or self.recovery_busy or self.reset_busy:
+        if not repository or self.recovery_busy or self.confirmed_write_busy:
             return False
         session, view = self._session, self._reflog_view
         limit = max(self.history_limit, len(self.workspace.commits) if self.workspace else 0)
@@ -680,7 +686,7 @@ class RepositoryController(ResetFlow, QObject):
         if (
             repository is None
             or workspace is None
-            or self.recovery_busy or self.reset_busy
+            or self.recovery_busy or self.confirmed_write_busy
             or not workspace.has_more_history
         ):
             return False
@@ -747,8 +753,9 @@ class RepositoryController(ResetFlow, QObject):
 
     def close_repository(self) -> None:
         """Закрывает текущий репозиторий; результаты старых задач игнорируются."""
-        if self._rebase_busy or self.recovery_busy or self.reset_busy:
+        if self._rebase_busy or self.recovery_busy or self.confirmed_write_busy:
             return
+        self.close_branch_review(self._branch_review_view)
         self.close_reset(self._reset_view)
         self.close_reflog(self._reflog_view)
         self.recovery_read_failed = False
@@ -1075,7 +1082,7 @@ class RepositoryController(ResetFlow, QObject):
         session = self._session
         if self._rebase_workspace_unreadable:
             return self.refresh()
-        if self.reset_busy or self.recovery_busy or (self._rebase_busy and not self._awaiting_rebase_read):
+        if self.confirmed_write_busy or self.recovery_busy or (self._rebase_busy and not self._awaiting_rebase_read):
             return False
         key = f"rebase_state:{session}:{view}" if view is not None else f"changes:{session}"
         task = self._runner.submit(
@@ -3262,7 +3269,8 @@ class RepositoryController(ResetFlow, QObject):
         # к устаревшему HEAD (например, открытый diff старого коммита).
         self._session += 1
         session = self._session
-        self._recovery_ticket = self._reset_preview = None
+        self._branch_review_ticket = self._recovery_ticket = self._reset_preview = None
+        self._branch_review_request += 1
         self._reset_request += 1
         if preloaded is not None:
             self._handle_reloaded_workspace(session, preloaded)
