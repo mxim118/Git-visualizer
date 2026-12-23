@@ -96,6 +96,7 @@ class BranchesPanel(QWidget):
 
     create_branch_requested = Signal(str, object)  # имя, hash коммита или None
     switch_branch_requested = Signal(str)  # имя локальной ветки
+    lease_requested = Signal(str)
     rebase_requested = Signal(str)
     merge_branch_requested = Signal(str)  # полный refs/heads/<name>
     track_branch_requested = Signal(str, str)  # remote-tracking ветка, локальное имя
@@ -148,6 +149,10 @@ class BranchesPanel(QWidget):
         self.switch_branch_action = QAction("Переключиться", self)
         self.switch_branch_action.setObjectName("branches_switch_action")
         self.switch_branch_action.triggered.connect(self._request_switch)
+        self.lease_reason = lambda: ""
+        self.lease_action = QAction("Принудительно отправить с проверкой…", self)
+        self.lease_action.setObjectName("branches_lease_push_action")
+        self.lease_action.triggered.connect(self._request_lease)
         self.rebase_reason = lambda: ""
         self.rebase_action = QAction("Перебазировать текущую на эту…", self)
         self.rebase_action.setObjectName("branches_rebase_action")
@@ -753,6 +758,13 @@ class BranchesPanel(QWidget):
             self.rebase_action.setToolTip("" if allowed else reason or "Нужны две локальные ветки с коммитами.")
             menu.setToolTipsVisible(True)
             menu.addAction(self.rebase_action)
+        if branch is not None and branch.is_current and not branch.is_remote:
+            reason = self.lease_reason()
+            allowed = self._loaded and not self._busy and bool(branch.commit_hash and branch.upstream) and not reason
+            self.lease_action.setEnabled(allowed)
+            self.lease_action.setToolTip("" if allowed else reason or "Нужны локальный HEAD и настроенный upstream. Проверьте настройку; при необходимости выполните Fetch вручную.")
+            menu.setToolTipsVisible(True)
+            menu.addAction(self.lease_action)
         menu.addAction(self.upstream_action)
         menu.addSeparator()
         menu.addAction(self.rename_branch_action)
@@ -836,6 +848,12 @@ class BranchesPanel(QWidget):
         if branch is None or not self.switch_branch_action.isEnabled():
             return
         self.switch_branch_requested.emit(branch.name)
+
+    def _request_lease(self, _checked=False):
+        branch = self.selected_branch
+        if (branch and branch.is_current and not branch.is_remote and branch.upstream and branch.commit_hash
+                and self._loaded and not self._busy and not self.lease_reason()):
+            self.lease_requested.emit(branch.ref_name)
 
     def _request_rebase(self, _checked=False):
         branch = self.selected_branch

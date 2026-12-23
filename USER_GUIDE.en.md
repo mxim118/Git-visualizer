@@ -138,6 +138,14 @@ In the 0.5.0 source, right-click a **different local branch** in the branches pa
 
 Review the direction and both full OIDs, then select **Перебазировать**. A fast-forward moves only the current branch; otherwise commits get new IDs, equivalent changes may be skipped and merges may be linearized. **Перенос не требуется** means the base is already contained in the current history. Changed tips require fresh confirmation. On a conflict, use the Git operation window to resolve and Continue, deliberately Skip, or Abort. Do not start the rebase again. Nothing is pushed.
 
+### Push with an explicit lease
+
+In the 0.5.0 source, right-click the **current local branch** and choose **Принудительно отправить с проверкой…**. This is separate from ordinary Push. It needs one unambiguous upstream, an existing tracking ref and a single push destination. For a fresh view, manually Fetch, review history, then open a **new preview**. This action never fetches for you.
+
+Check the remote, destination branch, full source OID and expected remote OID (from the local tracking ref, not a live server query). Rewriting the branch can remove other people's commits from its history. Type the **exact destination branch name**, including case and slashes, then choose **Отправить с проверкой**. Changed HEAD, tracking ref or configuration invalidates the confirmation. On rejection review history; after a disconnect the outcome is unknown, so check the remote before considering a retry.
+
+“Remote branch already at this commit; nothing sent” **does not prove** the old expectation was correct: someone else may have pushed the same OID. Other refs and local tags are not sent.
+
 ## 5. Commit details and diff
 
 For the selected commit the right panel shows:

@@ -249,6 +249,7 @@ class RepositoryController(ResetFlow, RebaseFlow, QObject):
     reset_prepared = Signal(int, object, object)
     reset_finished = Signal(int, object, object)
     reset_refresh = Signal()
+    lease_finished = Signal(int, object, object, object)
     branch_review_ready = Signal(int, object, object)
     branch_review_finished = Signal(int, object, object)
     reflog_loading = Signal(int)
@@ -323,6 +324,7 @@ class RepositoryController(ResetFlow, RebaseFlow, QObject):
         self._runner = task_runner or TaskRunner(self)
 
         self._confirmed_write_name = None
+        self._branch_review_kind = None
         self._branch_review_view = self._branch_review_request = 0
         self._branch_review_target = self._branch_review_ticket = None
         self._reset_view = self._reset_request = 0

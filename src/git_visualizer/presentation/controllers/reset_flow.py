@@ -69,7 +69,7 @@ class ResetFlow:
             return False
         return self._submit_reviewed_write(
             "reset", lambda repo: self._commit_service.reset(repo, preview, hard_word=hard_word),
-            lambda err, read_err: self.reset_finished.emit(view, err, read_err))
+            lambda _outcome, err, read_err: self.reset_finished.emit(view, err, read_err))
 
     @property
     def reset_busy(self):
@@ -84,18 +84,18 @@ class ResetFlow:
         repository, session = self.repository, self._session
         limit = max(self.history_limit, len(self.workspace.commits) if self.workspace else 0)
         def work():
-            err = None
+            err = outcome = None
             try:
-                operation(repository)
+                outcome = operation(repository)
             except Exception as exc:
                 err = exc
             try:
                 workspace = self._open_and_load(repository.path, history_limit=limit)
                 pair = self._load_changes_with_revert_availability(workspace.repository)
                 page = self._history_service.get_reflog_page(workspace.repository)
-                return err, None, (workspace, pair, page)
+                return outcome, err, None, (workspace, pair, page)
             except Exception as exc:
-                return err, exc, None
+                return outcome, err, exc, None
         task = self._runner.submit(work, key=self._write_key(repository), name=name)
         if task is None:
             return False
@@ -110,7 +110,7 @@ class ResetFlow:
         def done(result):
             if session != self._session:
                 return
-            err, read_err, data = result
+            outcome, err, read_err, data = result
             self.recovery_read_failed = read_err is not None
             if data:
                 workspace, (snapshot, revert_error), page = data
@@ -120,7 +120,7 @@ class ResetFlow:
                 if self._reflog_open:
                     self._publish_reflog_page(self._reflog_view, page)
             self._confirmed_write_name = None
-            finished(err, read_err)
+            finished(outcome, err, read_err)
         task.succeeded.connect(done)
-        task.failed.connect(lambda f: done((f.exception, f.exception, None)))
+        task.failed.connect(lambda f: done((None, f.exception, f.exception, None)))
         return True

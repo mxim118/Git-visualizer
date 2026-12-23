@@ -13,7 +13,7 @@ you perform the main everyday operations without a terminal.
 > and controls for in-progress Git operations. See below for the portable Windows
 > `.zip` build and source installation instructions.
 
-**In development for 0.5.0 (not in the 0.4.0 build):** the [HEAD reflog](USER_GUIDE.en.md#head-reflog) lets you find a commit no longer visible in the graph and create a branch at it without switching branches. [Reset the current branch](USER_GUIDE.en.md#reset-the-current-branch) offers Soft, Mixed and a separately confirmed Hard mode. [Rebase the current branch](USER_GUIDE.en.md#rebase-the-current-branch) onto another local branch without publishing it.
+**In development for 0.5.0 (not in the 0.4.0 build):** the [HEAD reflog](USER_GUIDE.en.md#head-reflog) lets you find a commit no longer visible in the graph and create a branch at it without switching branches. [Reset the current branch](USER_GUIDE.en.md#reset-the-current-branch) offers Soft, Mixed and a separately confirmed Hard mode. [Rebase the current branch](USER_GUIDE.en.md#rebase-the-current-branch) onto another local branch without publishing it. [Force Push with Lease](USER_GUIDE.en.md#push-with-an-explicit-lease) uses the upstream OID you explicitly confirm.
 
 ## Features
 

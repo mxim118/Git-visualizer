@@ -14,18 +14,22 @@ class RebaseFlow:
             return "Для Rebase нужны чистые индекс и рабочее дерево."
         return ""
 
-    def open_branch_review(self, ref):
-        if self.rebase_reason() or not self.workspace or not any(
-                not branch.is_remote and not branch.is_current and branch.ref_name == ref and branch.commit_hash
+    def open_branch_review(self, ref, *, kind="rebase"):
+        lease = kind == "lease_push"
+        if kind not in ("rebase", "lease_push") or (self.reset_block_reason() if lease else self.rebase_reason()):
+            return None
+        if not self.workspace or not any(
+                not branch.is_remote and branch.is_current == lease and (not lease or branch.upstream)
+                and branch.ref_name == ref and branch.commit_hash
                 for branch in self.workspace.branches):
             return None
         self._branch_review_view += 1
-        self._branch_review_target = ref
+        self._branch_review_target, self._branch_review_kind = ref, kind
         self._branch_review_ticket = None
         return self._branch_review_view
 
     def close_branch_review(self, view):
-        if view == self._branch_review_view and self._confirmed_write_name != "rebase":
+        if view == self._branch_review_view and self._confirmed_write_name not in ("rebase", "lease_push"):
             self._branch_review_view += 1
             self._branch_review_target = self._branch_review_ticket = None
 
@@ -36,15 +40,17 @@ class RebaseFlow:
         self._branch_review_ticket = None
         self._branch_review_request += 1
         generation = self._branch_review_request
-        key = f"rebase:{session}:{view}"
+        kind = self._branch_review_kind
+        prepare = self._remote_service.prepare_lease if kind == "lease_push" else self._branch_service.prepare_rebase
+        key = f"{kind}:{session}:{view}"
         def live():
             return (session == self._session and view == self._branch_review_view
                     and ref == self._branch_review_target and generation == self._branch_review_request)
         def start():
             if not live():
                 return
-            task = self._runner.submit(partial(self._branch_service.prepare_rebase, repo, ref),
-                                       name="rebase-preview", key=key)
+            task = self._runner.submit(partial(prepare, repo, ref),
+                                       name=kind + "-preview", key=key)
             if task is None:
                 active = self._runner.active_task(key)
                 if active:
@@ -60,9 +66,18 @@ class RebaseFlow:
         return True
 
     def perform_branch_rebase(self, view, expected):
-        if (self.rebase_reason() or view != self._branch_review_view or expected is None
+        if (self._branch_review_kind != "rebase" or self.rebase_reason() or view != self._branch_review_view or expected is None
                 or expected is not self._branch_review_ticket or expected.unnecessary):
             return False
         return self._submit_reviewed_write(
             "rebase", lambda repo: self._branch_service.start_rebase(repo, expected),
-            lambda err, read_err: self.branch_review_finished.emit(view, err, read_err))
+            lambda _outcome, err, read_err: self.branch_review_finished.emit(view, err, read_err))
+
+    def perform_lease_push(self, view, expected, typed_branch):
+        if (self._branch_review_kind != "lease_push" or self.reset_block_reason()
+                or view != self._branch_review_view or expected is None or expected is not self._branch_review_ticket
+                or typed_branch != expected.branch):
+            return False
+        return self._submit_reviewed_write(
+            "lease_push", lambda repo: self._remote_service.send_lease(repo, expected, typed_branch=typed_branch),
+            lambda outcome, err, read_err: self.lease_finished.emit(view, outcome, err, read_err))

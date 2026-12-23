@@ -12,6 +12,7 @@ from git_visualizer.domain.enums import IdentityField, IdentityScope
 from git_visualizer.domain.models.discard import DiscardState
 from git_visualizer.domain.models.reflog import ReflogEntry
 from git_visualizer.domain.models.reset import ResetMode
+from git_visualizer.domain.models.lease import LeasePreview, LeasePushOutcome
 from git_visualizer.domain.models import (
     Branch,
     ChangedFile,
@@ -241,6 +242,11 @@ class GitRepositoryPort(Protocol):
     def fetch(self, remote_name: str, *, timeout: float, tags: bool = False) -> str: ...
 
     def pull_ff_only(self, *, timeout: float) -> str: ...
+
+    def read_lease_preview(self, *, current: str, source_oid: str, timeout: float) -> LeasePreview: ...
+
+    def push_with_lease(self, *, remote: str, branch: str, source_oid: str,
+                        expected_oid: str, timeout: float) -> LeasePushOutcome: ...
 
     def push(self, *, timeout: float) -> str: ...
 

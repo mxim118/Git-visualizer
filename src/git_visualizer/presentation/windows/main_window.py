@@ -93,6 +93,7 @@ from git_visualizer.presentation.dialogs.clone_repository_dialog import CloneRep
 from git_visualizer.presentation.dialogs.reflog_dialog import ReflogDialog
 from git_visualizer.presentation.dialogs.reset_dialog import ResetDialog
 from git_visualizer.presentation.dialogs.rebase_dialog import RebaseDialog
+from git_visualizer.presentation.dialogs.lease_dialog import LeaseDialog
 from git_visualizer.presentation.dialogs.git_operation_dialog import GitOperationDialog
 from git_visualizer.presentation.dialogs.identity_dialog import IdentityDialog
 from git_visualizer.presentation.dialogs.remote_settings_dialog import (
@@ -781,6 +782,8 @@ class MainWindow(QMainWindow):
         self.workspace_page.branch_switch_requested.connect(
             self._write_action(self._on_branch_switch_requested)
         )
+        self.workspace_page.branches_panel.lease_reason = self._controller.reset_block_reason
+        self.workspace_page.branch_lease_requested.connect(lambda ref: self._open_branch_review(ref, "lease_push"))
         self.workspace_page.branches_panel.rebase_reason = self._controller.rebase_reason
         self.workspace_page.branch_rebase_requested.connect(self._open_branch_rebase)
         self.workspace_page.branch_merge_requested.connect(
@@ -3434,19 +3437,24 @@ class MainWindow(QMainWindow):
             )
 
     def _open_branch_rebase(self, ref):
+        self._open_branch_review(ref, "rebase")
+
+    def _open_branch_review(self, ref, kind):
         if self._branch_review_dialog:
             self._branch_review_dialog.raise_()
             self._branch_review_dialog.activateWindow()
             return
-        view = self._controller.open_branch_review(ref)
+        view = self._controller.open_branch_review(ref, kind=kind)
         if view is None:
             return
-        dialog = self._branch_review_dialog = RebaseDialog(self._controller, view, self)
+        dialog_type = LeaseDialog if kind == "lease_push" else RebaseDialog
+        dialog = self._branch_review_dialog = dialog_type(self._controller, view, self)
         def closed():
             self._branch_review_dialog = None
             self.workspace_page.branches_panel.tree.setFocus()
         dialog.finished.connect(closed)
-        dialog.stopped.connect(self._open_operation_dialog)
+        if isinstance(dialog, RebaseDialog):
+            dialog.stopped.connect(self._open_operation_dialog)
         dialog.show()
         dialog.cancel.setFocus()
         dialog.load()

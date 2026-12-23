@@ -51,6 +51,8 @@ from git_visualizer.domain.models import (
 )
 from git_visualizer.domain.models.reset import ResetMode
 from .reset import reset_arguments, reset_evidence
+from .lease_push import parse_outcome, push_arguments, read_lease
+from git_visualizer.domain.models.lease import LeasePreview, LeasePushOutcome
 from git_visualizer.domain.models.reflog import ReflogEntry, validate_recovery_target
 from git_visualizer.infrastructure.git.reflog import parse_reflog, read_arguments
 from git_visualizer.infrastructure.git.git_errors import ReflogCommitUnavailableError
@@ -1996,6 +1998,22 @@ class GitRepository:
         """
         result = self._run(build_pull_ff_only_arguments(), timeout=timeout)
         return _combined_output(result)
+
+    def read_lease_preview(self, *, current: str, source_oid: str, timeout: float) -> LeasePreview:
+        return read_lease(self._run,current,source_oid,timeout)
+
+    def push_with_lease(self, *, remote: str, branch: str, source_oid: str,
+                        expected_oid: str, timeout: float) -> LeasePushOutcome:
+        args = push_arguments(remote,branch,source_oid,expected_oid)
+        try:
+            result = self._run(args, timeout=timeout)
+        except GitCommandError as err:
+            pair = f"{source_oid}:refs/heads/{branch}"
+            if err.returncode == 1 and any(line.split("\t") == ["!",pair,"[rejected] (stale info)"]
+                                            for line in err.stdout.splitlines()):
+                raise ValueError("Удалённая ветка изменилась или удалена; отправка отклонена по lease.") from err
+            raise
+        return parse_outcome(result.stdout, source_oid, branch, result.command)
 
     def push(self, *, timeout: float) -> str:
         """Отправляет текущую ветку в настроенный upstream (``git push``).
