@@ -124,7 +124,8 @@ def read_lease(run,current,source_oid,timeout):
         one(pushurls)
     effective = []
     for mode in ([],["--push"]):
-        result = run(["remote","get-url",*mode,"--all",remote],timeout=timeout)
+        # Multiplicity is checked above using config --get-all; resolve this one URL only.
+        result = run(["remote","get-url",*mode,remote],timeout=timeout)
         url = one(result.stdout.removesuffix("\n").split("\n"))
         if any(ord(c)<32 or ord(c)==127 or c=="\ufffd" for c in url):
             raise unavailable()

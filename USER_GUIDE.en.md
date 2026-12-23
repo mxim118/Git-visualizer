@@ -2,8 +2,7 @@
 
 > Russian version: [USER_GUIDE.md](USER_GUIDE.md)
 
-This guide covers Git Visualizer **0.4.0**. See the [README](README.en.md) for
-portable build and source installation instructions.
+This guide covers Git Visualizer **0.5.0 from source**. The published **0.4.0** portable build does not include 0.5.0 features. See the [README](README.en.md) for both installation options.
 
 > Note: the application interface is currently in Russian. Interface element names in this
 > guide are English translations of the Russian labels.
@@ -114,7 +113,7 @@ panel back appears in the freed space.
 
 ### HEAD reflog
 
-**Available in the 0.5.0 development source, not in the published 0.4.0 build.** If moving a branch makes a commit disappear from the graph, you can look it up among the previous positions of HEAD.
+**Available in the 0.5.0 source, not in the published 0.4.0 build.** If moving a branch makes a commit disappear from the graph, you can look it up among the previous positions of HEAD.
 
 1. Right-click a **blank area of the graph** and choose **Журнал HEAD** (HEAD reflog). Entries appear newest first. Choose **Ещё 100** for older entries. Each timestamp records the movement of HEAD, not when the commit was created.
 2. Select an entry. **Копировать полный OID** copies the full commit ID. To keep a reference to the commit, choose **Восстановить в новой ветке…** (recover in a new branch) and enter an unused name.
@@ -460,7 +459,7 @@ there is no automatic rollback.
   `--set-upstream`.
 - The progress and result of the operation are shown in the top panel; after success or
   failure the repository data is reloaded.
-- Force push is unavailable. Network, permission, authentication and non-fast-forward
+- Unconditional force push is unavailable. For rewritten history use the separate [explicit lease action](#push-with-an-explicit-lease). Network, permission, authentication and non-fast-forward
   errors are shown with a clear message, and the full Git output is available in the
   tooltip or under "Details".
 
@@ -503,8 +502,8 @@ there is no automatic rollback.
 
 ## 18. Limitations
 
-See [Known 0.4.0 limitations](README.en.md#known-040-limitations) for the full list.
+See [Known 0.5.0 limitations](README.en.md#known-050-limitations) for the full list.
 Pull uses fast-forward only. Partial Stage and Unstage operate on whole hunks. Resolve
-conflicts in an external editor and use Git for Rebase, Bisect and multi-step sequences.
+conflicts in an external editor. Manage an ordinary stopped rebase in the Git operation window; use Git for interactive rebases with editing, Bisect and other multi-step sequences.
 Windows display and DPI checks and external Git authentication are outside the automated
 checks.

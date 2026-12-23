@@ -91,7 +91,7 @@ def test_competitor_and_neutral_outcome(tmp_path,git,make_repo,case):
     assert refs(git,bare)==before
 
 
-@pytest.mark.parametrize("change",["tracking","source","config","mirror","local","missing","pushurls","ambiguous","same_remote_overlap","push_override","missing_tracking","symbolic_tracking","noncommit_tracking","typed"])
+@pytest.mark.parametrize("change",["tracking","source","config","mirror","local","missing","pushurls","fetchurls","ambiguous","same_remote_overlap","push_override","missing_tracking","symbolic_tracking","noncommit_tracking","typed"])
 def test_preflight_guards_before_transport(tmp_path,git,make_repo,monkeypatch,change):
     local,_,bare,a,b=pair(tmp_path,git,make_repo)
     r,s,p=start(local,git)
@@ -119,6 +119,8 @@ def test_preflight_guards_before_transport(tmp_path,git,make_repo,monkeypatch,ch
     elif change=="pushurls":
         for _ in range(2):
             git(local,"config","--add","remote.origin.pushurl",str(bare))
+    elif change=="fetchurls":
+        git(local,"config","--add","remote.origin.url",str(bare))
     elif change=="ambiguous":
         git(local,"config","--add","remote.second.fetch","+refs/heads/*:refs/remotes/origin/*")
     elif change=="same_remote_overlap":

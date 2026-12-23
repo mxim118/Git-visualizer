@@ -9,11 +9,10 @@ The application opens a local Git repository and shows the history of all local 
 remote-tracking branches, commit details, diffs and the working directory state, and lets
 you perform the main everyday operations without a terminal.
 
-> Version **0.4.0** adds Clone, Amend, Revert, Cherry-pick, local branch Merge,
-> and controls for in-progress Git operations. See below for the portable Windows
-> `.zip` build and source installation instructions.
+> **Source version: 0.5.0. Published portable build: 0.4.0.**
+> Run from source for the 0.5.0 features. The ZIP instructions below are for the previous release.
 
-**In development for 0.5.0 (not in the 0.4.0 build):** the [HEAD reflog](USER_GUIDE.en.md#head-reflog) lets you find a commit no longer visible in the graph and create a branch at it without switching branches. [Reset the current branch](USER_GUIDE.en.md#reset-the-current-branch) offers Soft, Mixed and a separately confirmed Hard mode. [Rebase the current branch](USER_GUIDE.en.md#rebase-the-current-branch) onto another local branch without publishing it. [Force Push with Lease](USER_GUIDE.en.md#push-with-an-explicit-lease) uses the upstream OID you explicitly confirm.
+**New in the 0.5.0 source:** the [HEAD reflog](USER_GUIDE.en.md#head-reflog) lets you find a commit no longer visible in the graph and create a branch at it without switching branches. [Reset the current branch](USER_GUIDE.en.md#reset-the-current-branch) offers Soft, Mixed and a separately confirmed Hard mode. [Rebase the current branch](USER_GUIDE.en.md#rebase-the-current-branch) onto another local branch without publishing it. The Git operation window lets you continue, skip a step, or abort a stopped ordinary rebase. [Force Push with Lease](USER_GUIDE.en.md#push-with-an-explicit-lease) uses the upstream OID you explicitly confirm.
 
 ## Features
 
@@ -125,17 +124,17 @@ temporary directory". The onedir build does not unpack anything at startup. Star
 a normal Explorer window or terminal. To rebuild after changes, just repeat the same
 command; the `build\` and `dist\` directories are in `.gitignore`.
 
-## Known 0.4.0 limitations
+## Known 0.5.0 limitations
 
 - **Resolve conflicts in an external editor.** The app stages explicitly selected
-  conflict paths and manages in-progress Merge, Revert and Cherry-pick. Rebase,
-  Bisect and multi-commit sequencer operations must be handled in Git.
+  conflict paths and manages Merge, Revert, Cherry-pick and ordinary Rebase. Interactive rebases with editing, `--onto`, Bisect, `git am` and other multi-step sequences are outside the UI.
 - **Clone requires a new destination folder.** The timeout is 10 minutes. Any partial
   destination left by Git is kept for inspection.
 - **Pull runs with `--ff-only` only.** If the branches have diverged, nothing changes;
   alternative actions (merge, rebase, force) are not offered.
-- **Push is never forced**: force push and its variants are unavailable. A local branch is
-  deleted only safely (`git branch --delete`); `-D` and force deletion are out of scope.
+- **Ordinary Push is never forced.** The separate explicit-lease action requires an unambiguous upstream. There is no unconditional force or hidden Fetch. If the connection breaks, inspect the remote before retrying. Local branch deletion uses safe `git branch --delete` only.
+- **Reflog restores a reference to an available commit, not uncommitted files.** Pagination detects changes heuristically; recovery uses the full OID saved at selection. Hard Reset requires `HARD` and can remove obstructing untracked/ignored paths, but not submodule working trees.
+- Pre-write checks cannot lock out independent Git processes. Avoid modifying the same repository while a confirmed operation is running.
 - **Partial Stage/Unstage is whole-hunk only** (decision 50). Selecting individual lines,
   binary/untracked/conflicting/rename/delete/type-change/submodule files and partial
   Unstage without HEAD are unavailable; the UI shows the reason.
@@ -185,7 +184,7 @@ command; the `build\` and `dist\` directories are in `.gitignore`.
 - The README and user guide in the repository root are versioned.
 - Development working documents (`docs/specs/v0.1.0/TECH_SPEC.md`,
   `docs/specs/v0.2.0/TECH_SPEC.md`, `docs/specs/v0.3.0/TECH_SPEC.md`,
-  `docs/specs/v0.4.0/TECH_SPEC.md`,
+  `docs/specs/v0.4.0/TECH_SPEC.md`, `docs/specs/v0.5.0/TECH_SPEC.md`,
   `docs/PROJECT_STATUS.md`, `docs/DECISIONS.md`, `docs/VERIFICATION.md`,
   `docs/REFERENCE.md`) live in a separate `docs/` repository (decision 64): the `docs/`
   directory is excluded from the main repository and is not shipped.
