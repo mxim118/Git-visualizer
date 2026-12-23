@@ -53,6 +53,8 @@ class GitOperationDialog(QDialog):
 
         self.operation_title_label = QLabel(self)
         self.operation_details_label = QLabel(self)
+        self.operation_title_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.operation_details_label.setTextFormat(Qt.TextFormat.PlainText)
         self.operation_details_label.setWordWrap(True)
         self.operation_status_label = QLabel(self)
         self.operation_status_label.setWordWrap(True)
@@ -110,6 +112,19 @@ class GitOperationDialog(QDialog):
         layout.addWidget(self.operation_status_label)
         layout.addLayout(operation_actions)
         self._update_actions()
+
+    def reject(self) -> None:
+        if not self._locked_rebase():
+            super().reject()
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        if self._locked_rebase():
+            event.ignore()
+        else:
+            super().closeEvent(event)
+
+    def _locked_rebase(self) -> bool:
+        return bool(self._busy and self._state is not None and self._state.rebase)
 
     def set_snapshot(
         self, state: GitOperationState | None, files: Sequence[ChangedFile]
@@ -192,6 +207,7 @@ class GitOperationDialog(QDialog):
         state = self._state
         supported = state is not None and state.is_supported
         available = supported and self._status_available and not self._busy
+        self.close_button.setEnabled(not self._locked_rebase())
         self.refresh_button.setEnabled(
             state is not None and not self._loading and not self._busy
         )

@@ -15,12 +15,13 @@ from functools import partial
 from os.path import normcase
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 
 from git_visualizer.application.errors import (
     AmendUnavailableError,
     CherryPickUnavailableError,
     MergeUnavailableError,
+    OperationWriteBlockedError,
     RevertUnavailableError,
 )
 from git_visualizer.application.services.branch_service import (
@@ -64,6 +65,7 @@ from git_visualizer.application.services.remote_service import (
 from git_visualizer.application.services.tag_service import TagService
 from git_visualizer.domain.enums import IdentityScope
 from git_visualizer.domain.models.discard import DiscardPlan
+from git_visualizer.domain.models.operation import REASON_AMBIGUOUS_MARKERS
 from git_visualizer.domain.models import (
     Branch,
     BranchTrackingStatus,
@@ -326,6 +328,14 @@ class RepositoryController(QObject):
         self._operation_state: GitOperationState | None = None
         self._operation_id = 0
         self._operation_kind: GitOperationKind | None = None
+        self._displayed_snapshot: GitOperationSnapshot | None = None
+        self._changes_request = 0
+        self._changes_submission: tuple[int, int | None, int] | None = None
+        self._rebase_workspace_unreadable = False
+        self._changes_view: int | None = None
+        self._rebase_busy = False
+        self._awaiting_rebase_read = False
+        self._rebase_read_failed = False
 
     @property
     def repository(self) -> Repository | None:
@@ -367,6 +377,22 @@ class RepositoryController(QObject):
             raise ValueError(f"History limit must be positive, got {limit}")
         self._history_limit = limit
 
+    @property
+    def rebase_write_busy(self) -> bool:
+        return self._rebase_busy
+
+    @property
+    def displayed_operation(self) -> GitOperationSnapshot | None:
+        return self._displayed_snapshot
+
+    def close_operation_view(self, view: int) -> None:
+        if self._changes_view == view:
+            self._changes_view = None
+            self._changes_request += 1
+            # Do not publish a result or modal error belonging to the closed view.
+            if self._awaiting_rebase_read:
+                self.load_changes()
+
     def check_git_environment(self) -> None:
         """Проверяет наличие и версию Git в фоне."""
         task = self._runner.submit(
@@ -387,10 +413,17 @@ class RepositoryController(QObject):
         self._operation_state = None
         self._operation_id += 1
         self._operation_kind = None
+        self._displayed_snapshot = None
+        self._changes_submission = None
+        self._rebase_workspace_unreadable = False
+        self._rebase_read_failed = False
+        self._changes_view = None
         return self._session
 
     def open_repository(self, path: str) -> None:
         """Открывает репозиторий по выбранному пути и загружает его данные."""
+        if self._rebase_busy:
+            return
         session = self._begin_repository_session()
         self.repository_opening.emit(path)
 
@@ -414,6 +447,8 @@ class RepositoryController(QObject):
         репозиторий существующим сценарием, а контроллер ведёт себя как при
         обычном открытии: сохраняет модель и загружает историю, ветки и remote.
         """
+        if self._rebase_busy:
+            return
         session = self._begin_repository_session()
         self.repository_init_started.emit(path)
 
@@ -435,6 +470,8 @@ class RepositoryController(QObject):
 
     def clone_repository(self, *, source: str, destination: str) -> bool:
         """Клонирует в фоне и передаёт открытую модель обычному обработчику."""
+        if self._rebase_busy:
+            return False
         task = self._runner.submit(
             partial(self._repository_service.clone_repository, source=source, destination=destination),
             name="clone-repository",
@@ -458,6 +495,9 @@ class RepositoryController(QObject):
         :return: ``True``, если задача поставлена; ``False``, если репозиторий
             не открыт или загрузка уже идёт.
         """
+        if self._operation_kind is GitOperationKind.REBASE or self._rebase_read_failed:
+            self._changes_request += 1
+            self._changes_view = None
         return self._load_workspace()
 
     def load_more_history(self) -> bool:
@@ -545,6 +585,8 @@ class RepositoryController(QObject):
 
     def close_repository(self) -> None:
         """Закрывает текущий репозиторий; результаты старых задач игнорируются."""
+        if self._rebase_busy:
+            return
         self._session += 1
         self._repository = None
         self._workspace = None
@@ -552,6 +594,11 @@ class RepositoryController(QObject):
         self._operation_state = None
         self._operation_id += 1
         self._operation_kind = None
+        self._displayed_snapshot = None
+        self._changes_submission = None
+        self._rebase_workspace_unreadable = False
+        self._rebase_read_failed = False
+        self._changes_view = None
         self.repository_closed.emit()
 
     def load_commit_files(self, commit_hash: str) -> bool:
@@ -844,7 +891,7 @@ class RepositoryController(QObject):
             names.setdefault(task.name)
         return tuple(names)
 
-    def load_changes(self) -> bool:
+    def load_changes(self, *, view: int | None = None, replace: bool = False) -> bool:
         """Запускает фоновое обновление изменений и состояния операции.
 
         Один worker читает status и markers и публикует согласованный снимок:
@@ -861,18 +908,32 @@ class RepositoryController(QObject):
             return False
 
         session = self._session
-        task = self._runner.submit(
-            partial(self._load_changes_with_revert_availability, repository),
-            name="changes",
-            key=f"changes:{session}",
-        )
-        if task is None:
+        if self._rebase_workspace_unreadable:
+            return self.refresh()
+        if self._rebase_busy and not self._awaiting_rebase_read:
             return False
-        self.changes_loading.emit()
-        task.succeeded.connect(
-            lambda result: self._handle_changes_snapshot_loaded(session, *result)
-        )
-        task.failed.connect(partial(self._handle_changes_failed, session))
+        key = f"rebase_state:{session}:{view}" if view is not None else f"changes:{session}"
+        task = self._runner.submit(
+            partial(self._load_changes_with_revert_availability, repository), name="changes", key=key)
+        if task is None and not replace and self._changes_submission == (session, view, self._changes_request):
+            return False  # the same live read already owns the result
+        self._changes_request += 1
+        number = self._changes_request
+        self._changes_view = view
+
+        def current() -> bool:
+            return session == self._session and number == self._changes_request and view == self._changes_view
+
+        if task is None:
+            active = self._runner.active_task(key)
+            if active is not None:
+                active.finished.connect(lambda: QTimer.singleShot(0, lambda: current() and self.load_changes(view=view)))
+            return False
+        self._changes_submission = (session, view, number)
+        if view is None:
+            self.changes_loading.emit()
+        task.succeeded.connect(lambda result: current() and self._handle_changes_snapshot_loaded(session, *result))
+        task.failed.connect(lambda failure: current() and self._handle_changes_failed(session, failure))
         return True
 
     def mark_conflict_resolved(self, path: str) -> bool:
@@ -891,14 +952,21 @@ class RepositoryController(QObject):
         if repository is None:
             return False
         session = self._session
+        if self._rebase_busy or self._rebase_read_failed:
+            return False
         operation_id = self._operation_id
+        is_rebase = self._operation_kind is GitOperationKind.REBASE
+        kwargs = {"expected_snapshot": self._displayed_snapshot} if is_rebase else {}
         task = self._runner.submit(
-            partial(self._operation_service.mark_resolved, repository, path),
+            partial(self._operation_service.mark_resolved, repository, path, **kwargs),
             name="mark-conflict-resolved",
             key=self._write_key(repository),
         )
         if task is None:
             return False
+        if is_rebase:
+            self._rebase_busy = True
+            self._changes_request += 1
         self.conflict_mark_started.emit(path)
         task.succeeded.connect(
             partial(
@@ -914,30 +982,36 @@ class RepositoryController(QObject):
         return True
 
     def continue_operation(
-        self, *, expected_kind: GitOperationKind | None = None
+        self, *, expected_kind: GitOperationKind | None = None,
+        expected_snapshot: GitOperationSnapshot | None = None,
     ) -> bool:
-        """Продолжает обнаруженную Merge/Revert/Cherry-pick операцию."""
+        """Продолжает текущую поддерживаемую операцию."""
         return self._submit_operation_action(
             "continue",
-            partial(self._operation_service.continue_operation, expected_kind=expected_kind),
+            partial(self._operation_service.continue_operation, expected_kind=expected_kind,
+                    **({"expected_snapshot": expected_snapshot} if expected_snapshot is not None else {})),
         )
 
     def skip_operation(
-        self, *, expected_kind: GitOperationKind | None = None
+        self, *, expected_kind: GitOperationKind | None = None,
+        expected_snapshot: GitOperationSnapshot | None = None,
     ) -> bool:
-        """Пропускает текущий шаг Cherry-pick/Revert."""
+        """Пропускает текущий шаг Cherry-pick/Revert/Rebase."""
         return self._submit_operation_action(
             "skip",
-            partial(self._operation_service.skip_operation, expected_kind=expected_kind),
+            partial(self._operation_service.skip_operation, expected_kind=expected_kind,
+                    **({"expected_snapshot": expected_snapshot} if expected_snapshot is not None else {})),
         )
 
     def abort_operation(
-        self, *, expected_kind: GitOperationKind | None = None
+        self, *, expected_kind: GitOperationKind | None = None,
+        expected_snapshot: GitOperationSnapshot | None = None,
     ) -> bool:
-        """Отменяет текущую Merge/Revert/Cherry-pick операцию."""
+        """Отменяет текущую поддерживаемую операцию."""
         return self._submit_operation_action(
             "abort",
-            partial(self._operation_service.abort_operation, expected_kind=expected_kind),
+            partial(self._operation_service.abort_operation, expected_kind=expected_kind,
+                    **({"expected_snapshot": expected_snapshot} if expected_snapshot is not None else {})),
         )
 
     def revert(self, commit_hash: str) -> bool:
@@ -1031,6 +1105,8 @@ class RepositoryController(QObject):
         if repository is None:
             return False
         session = self._session
+        if self._rebase_busy or self._rebase_read_failed:
+            return False
         operation_id = self._operation_id
         task = self._runner.submit(
             partial(operation, repository),
@@ -1039,6 +1115,9 @@ class RepositoryController(QObject):
         )
         if task is None:
             return False
+        if self._operation_kind is GitOperationKind.REBASE and action in ("continue", "skip", "abort"):
+            self._rebase_busy = True
+            self._changes_request += 1
         self.operation_action_started.emit(action)
         task.succeeded.connect(
             partial(
@@ -2132,6 +2211,8 @@ class RepositoryController(QObject):
         Rebase/Bisect/``sequencer``) отклоняет действие
         ``OperationWriteBlockedError``.
         """
+        if self._rebase_read_failed or self._rebase_busy:
+            raise OperationWriteBlockedError(GitOperationState(kind=GitOperationKind.UNKNOWN, reason=REASON_AMBIGUOUS_MARKERS))
         self._operation_service.ensure_writes_allowed(repository)
         return work()
 
@@ -2423,11 +2504,15 @@ class RepositoryController(QObject):
         if session != self._session:
             return
         self._workspace = data
+        self._rebase_workspace_unreadable = False
         self.repository_loaded.emit(data)
 
     def _handle_load_failed(self, session: int, failure: TaskFailure) -> None:
         if session != self._session:
             return
+        if self._awaiting_rebase_read or self._operation_kind is GitOperationKind.REBASE:
+            self._rebase_workspace_unreadable = True
+        self._fail_closed_rebase_read()
         self.load_failed.emit(failure)
 
     def _handle_older_history_loaded(
@@ -2647,17 +2732,23 @@ class RepositoryController(QObject):
             return
         if not isinstance(snapshot, GitOperationSnapshot):
             return
+        self._rebase_read_failed = False
+        if self._awaiting_rebase_read:
+            self._rebase_busy = self._awaiting_rebase_read = False
         self._apply_snapshot(snapshot)
         self.revert_availability_changed.emit(revert_error)
 
     def _apply_snapshot(self, snapshot: GitOperationSnapshot) -> None:
         """Публикует status и состояние операции одной согласованной парой."""
         kind = snapshot.state.kind if snapshot.state is not None else None
-        if kind is not self._operation_kind:
+        previous_step = self._operation_state.rebase if self._operation_state else None
+        step = snapshot.state.rebase if snapshot.state else None
+        if kind is not self._operation_kind or step != previous_step:
             # Новое поколение операции: результаты задач прежнего состояния
             # (например, поздний mark-resolved) не должны применяться.
             self._operation_id += 1
             self._operation_kind = kind
+        self._displayed_snapshot = snapshot
         self._changes = snapshot.changes
         self._operation_state = snapshot.state
         self.changes_loaded.emit(snapshot.changes)
@@ -2674,6 +2765,7 @@ class RepositoryController(QObject):
             return
         if not isinstance(result, ConflictResolutionResult):
             return
+        self._rebase_busy = False
         self._apply_snapshot(result.snapshot)
         self.conflict_resolution_finished.emit(path, result.resolved)
 
@@ -2682,6 +2774,8 @@ class RepositoryController(QObject):
     ) -> None:
         if session != self._session:
             return
+        if self._rebase_busy:
+            self._awaiting_rebase_read = True
         self.conflict_resolution_finished.emit(path, False)
         self.changes_operation_failed.emit(failure)
         # Отказ мог оставить index изменённым: показываем фактическое состояние
@@ -2698,6 +2792,13 @@ class RepositoryController(QObject):
         if session != self._session:
             return
         outcome = action
+        if self._rebase_busy:
+            self._awaiting_rebase_read = True
+            if (action in ("continue", "skip") and isinstance(result, GitOperationSnapshot)
+                    and result.state is not None and result.state.kind is GitOperationKind.REBASE):
+                outcome = "rebase-next-conflict"
+            elif isinstance(result, GitOperationSnapshot) and result.state is None:
+                outcome = f"rebase-{action}-finished"
         if isinstance(result, MergeResult):
             if result.already_up_to_date:
                 outcome = "merge-up-to-date"
@@ -2725,6 +2826,8 @@ class RepositoryController(QObject):
     ) -> None:
         if session != self._session:
             return
+        if self._rebase_busy:
+            self._awaiting_rebase_read = True
         # Сначала запускаем обновление: модальный диалог ошибки не задерживает
         # перечитывание HEAD, markers и status после отказа или таймаута.
         self._reload_after_head_change(
@@ -2735,7 +2838,16 @@ class RepositoryController(QObject):
     def _handle_changes_failed(self, session: int, failure: TaskFailure) -> None:
         if session != self._session:
             return
+        self._fail_closed_rebase_read()
         self.changes_failed.emit(failure)
+
+    def _fail_closed_rebase_read(self) -> None:
+        if self._awaiting_rebase_read or self._operation_kind is GitOperationKind.REBASE:
+            self._rebase_busy = self._awaiting_rebase_read = False
+            self._rebase_read_failed = True
+            self._apply_snapshot(GitOperationSnapshot(
+                changes=self._changes, state=GitOperationState(
+                    kind=GitOperationKind.UNKNOWN, reason=REASON_AMBIGUOUS_MARKERS)))
 
     def _handle_changes_operation_succeeded(
         self, session: int, _result: object = None
@@ -2998,7 +3110,7 @@ class RepositoryController(QObject):
         return True
 
     def _load_changes_after_reload(self, session: int) -> None:
-        if session == self._session:
+        if session == self._session and not self._rebase_workspace_unreadable:
             self.load_changes()
 
     def _open_and_load(self, path: Path, *, history_limit: int) -> WorkspaceData:

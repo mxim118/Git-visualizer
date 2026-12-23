@@ -528,7 +528,7 @@ def test_stage_conflict_arguments_are_literal_and_limited_to_one_path() -> None:
 def test_marker_and_rename_arguments_are_exact() -> None:
     arguments = build_operation_markers_arguments()
     assert arguments[:1] == ["rev-parse"]
-    assert arguments.count("--git-path") == 7
+    assert arguments.count("--git-path") == 8 and "REBASE_HEAD" in arguments
     assert "MERGE_HEAD" in arguments and "sequencer" in arguments
     assert build_rename_status_arguments(base="base", source="HEAD") == [
         "diff", "--name-status", "-z", "-M", "base", "HEAD"
@@ -566,8 +566,8 @@ def test_marker_classification_combinations(tmp_path: Path) -> None:
     markers["sequencer"].rmdir()
     markers["rebase-merge"].mkdir()
     state = _classify_operation_markers(markers)
-    assert state is not None and state.kind is GitOperationKind.UNSUPPORTED
-    assert state.reason == "rebase-in-progress"
+    assert state is not None and state.kind is GitOperationKind.UNKNOWN
+    assert state.reason == "ambiguous-markers"
 
 
 def test_conflicted_old_path_restoration_keeps_rename_rename_entries_separate(

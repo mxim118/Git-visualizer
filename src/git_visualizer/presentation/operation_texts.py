@@ -8,7 +8,10 @@ from dataclasses import dataclass
 
 from git_visualizer.domain.enums import ConflictType
 from git_visualizer.domain.models.operation import (
+    REASON_AM,
     REASON_AMBIGUOUS_MARKERS,
+    REASON_STEP_CHANGED,
+    REASON_UNSTAGED_TRACKED,
     REASON_BISECT,
     REASON_NO_STAGED_CHANGES,
     REASON_NOT_ACTIVE,
@@ -21,6 +24,7 @@ from git_visualizer.domain.models.operation import (
 )
 
 _KIND_TEXTS: dict[GitOperationKind, str] = {
+    GitOperationKind.REBASE: "Перебазирование (Rebase)",
     GitOperationKind.MERGE: "Слияние (Merge)",
     GitOperationKind.REVERT: "Revert (отмена коммита)",
     GitOperationKind.CHERRY_PICK: "Cherry-pick (перенос коммита)",
@@ -51,10 +55,10 @@ _REASON_TEXTS: dict[str, str] = {
         "Обнаружена внешняя последовательность Git (sequencer). Приложение не "
         "управляет ею, действия записи заблокированы."
     ),
-    REASON_REBASE: (
-        "Идёт Rebase. Приложение не управляет Rebase; действия записи "
-        "заблокированы."
-    ),
+    REASON_REBASE: "Этот сценарий Rebase не поддерживается. Завершите его вне приложения.",
+    REASON_AM: "Идёт git am. Завершите его вне приложения; действия записи заблокированы.",
+    REASON_UNSTAGED_TRACKED: "Есть неиндексированные изменения отслеживаемых файлов. Проверьте их перед продолжением.",
+    REASON_STEP_CHANGED: "Шаг, HEAD, индекс или файлы изменились. Обновите состояние и подтвердите действие заново.",
     REASON_BISECT: (
         "Идёт Bisect. Приложение не управляет Bisect; действия записи "
         "заблокированы."
@@ -82,6 +86,10 @@ _ACTION_SUCCESS_TEXTS: dict[str, str] = {
     "merge": "Ветки слиты.",
     "merge-up-to-date": "Текущая ветка уже содержит все коммиты выбранной ветки.",
     "continue": "Git-операция продолжена.",
+    "rebase-continue-finished": "Перебазирование завершено.",
+    "rebase-skip-finished": "Шаг пропущен. Перебазирование завершено.",
+    "rebase-abort-finished": "Перебазирование отменено; исходная ветка восстановлена.",
+    "rebase-next-conflict": "Шаг завершён. На следующем шаге Rebase возник новый конфликт.",
     "skip": "Текущий шаг Git-операции пропущен.",
     "abort": "Git-операция отменена.",
 }
@@ -108,7 +116,13 @@ def reason_text(reason: str | None) -> str:
 
 def operation_title_text(state: GitOperationState) -> str:
     """Подпись текущей операции в окне."""
-    return f"Операция Git: {operation_kind_text(state.kind)}"
+    result = f"Операция Git: {operation_kind_text(state.kind)}"
+    step = state.rebase
+    if step is not None:
+        result += f" · Ветка: {step.branch}"
+        if step.number is not None:
+            result += f" · Шаг {step.number} из {step.total}"
+    return result
 
 
 def operation_details_text(state: GitOperationState) -> str:
@@ -202,6 +216,15 @@ class OperationConfirmation:
     details: str
 
 
+def continue_confirmation(state: GitOperationState) -> OperationConfirmation:
+    """Only stopped rebase requires confirmation for Continue."""
+    return OperationConfirmation(
+        title="Продолжение Rebase", question="Продолжить перебазирование?",
+        warning="Git запишет подготовленное разрешение и перейдёт к следующему коммиту. Возможен новый конфликт.",
+        details=f"{operation_title_text(state)}\nGit: git -c core.editor=true rebase --continue",
+    )
+
+
 def abort_confirmation(state: GitOperationState) -> OperationConfirmation:
     """Подтверждение отмены: по умолчанию безопасная кнопка «Нет»."""
     kind_text = operation_kind_text(state.kind)
@@ -209,12 +232,14 @@ def abort_confirmation(state: GitOperationState) -> OperationConfirmation:
         title=f"Отмена операции — {kind_text}",
         question=f"Отменить текущую операцию «{kind_text}»?",
         warning=(
-            "Git отменит текущую операцию. Незакоммиченные результаты "
+            ("Git отменит весь перенос и вернёт исходную ветку. Сохраните отдельно ценные изменения: "
+             "могут быть потеряны и другие незакоммиченные правки. " if state.rebase else "Git отменит текущую операцию. ")
+            + "Незакоммиченные результаты "
             "разрешения конфликтов могут быть потеряны; приложение не "
             "восстанавливает изменения, внесённые извне во время операции."
         ),
         details=(
-            f"Конфликтующих файлов: {len(state.conflicted_paths)}\n"
+            f"{operation_title_text(state)}\nКонфликтующих файлов: {len(state.conflicted_paths)}\n"
             f"Git: {_abort_command_text(state.kind)}"
         ),
     )
@@ -229,15 +254,18 @@ def skip_confirmation(state: GitOperationState) -> OperationConfirmation:
         warning=(
             "Текущий применяемый коммит/патч и его разрешения конфликтов будут "
             "отброшены. Пустой коммит не создаётся."
+            + (" Git также может отбросить другие незакоммиченные правки; сохраните их отдельно." if state.rebase else "")
         ),
         details=(
-            f"Конфликтующих файлов: {len(state.conflicted_paths)}\n"
+            f"{operation_title_text(state)}\nКонфликтующих файлов: {len(state.conflicted_paths)}\n"
             f"Git: {_skip_command_text(state.kind)}"
         ),
     )
 
 
 def _abort_command_text(kind: GitOperationKind) -> str:
+    if kind is GitOperationKind.REBASE:
+        return "git rebase --abort"
     if kind is GitOperationKind.MERGE:
         return "git merge --abort"
     if kind is GitOperationKind.REVERT:
@@ -246,6 +274,8 @@ def _abort_command_text(kind: GitOperationKind) -> str:
 
 
 def _skip_command_text(kind: GitOperationKind) -> str:
+    if kind is GitOperationKind.REBASE:
+        return "git rebase --skip"
     if kind is GitOperationKind.REVERT:
         return "git revert --skip"
     return "git cherry-pick --skip"

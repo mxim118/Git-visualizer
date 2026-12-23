@@ -52,10 +52,11 @@ class GitRepositoryPort(Protocol):
     def get_operation_state(
         self, *, timeout: float
     ) -> GitOperationState | None:
-        """Обнаруживает незавершённую Merge/Revert/Cherry-pick операцию.
+        """Обнаруживает незавершённую Merge/Revert/Cherry-pick/Rebase операцию.
 
-        Маркеры читаются только через ``git rev-parse --git-path``; Rebase,
-        Bisect и любое ``sequencer`` дают ``UNSUPPORTED``, противоречивые
+        Маркеры читаются только через ``git rev-parse --git-path``;
+        поддерживается только обычный остановленный Rebase; внешний am, Bisect
+        и sequencer дают ``UNSUPPORTED``, противоречивые
         маркеры — ``UNKNOWN``. ``None`` — операции нет. ``conflicted_paths``
         заполняются текущими unmerged-записями; для rename/delete старый путь
         восстанавливается read-only запросом к Git. Возможности
@@ -69,7 +70,7 @@ class GitRepositoryPort(Protocol):
         """Отмечает разрешёнными ровно переданные конфликтные пути.
 
         Команда не выполняет Stage All и не затрагивает посторонние изменения.
-        Для rename/delete передаются оба пути; для rename/rename каждый путь
+        Для rename/delete передаётся только unmerged-путь; для rename/rename каждый путь
         отмечается отдельно.
         """
         ...
@@ -89,7 +90,7 @@ class GitRepositoryPort(Protocol):
     def skip_operation(
         self, *, kind: GitOperationKind, timeout: float
     ) -> None:
-        """Пропускает текущий шаг Cherry-pick/Revert."""
+        """Пропускает текущий шаг Cherry-pick/Revert/Rebase."""
         ...
 
     def stage_files(self, paths: Sequence[str]) -> None: ...

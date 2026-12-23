@@ -291,7 +291,7 @@ def test_empty_cherry_pick_offers_skip_not_continue(
         window.close()
 
 
-def test_unsupported_rebase_warns_and_blocks_write_actions(
+def test_ordinary_rebase_offers_operations_but_blocks_other_write_actions(
     qt_app, app_settings, make_repo: MakeRepo, git: Git
 ) -> None:
     path = make_repo("gui-op-rebase", commits=1)
@@ -312,15 +312,15 @@ def test_unsupported_rebase_warns_and_blocks_write_actions(
     try:
         panel = window.workspace_page.changes_panel
         assert panel.operation_state is not None
-        assert panel.operation_state.kind is GitOperationKind.UNSUPPORTED
+        assert panel.operation_state.kind is GitOperationKind.REBASE
         panel.operation_button.click()
         dialog = window.operation_dialog
-        assert "Неподдерживаемая" in dialog.operation_title_label.text()
-        assert "Rebase" in dialog.operation_details_label.text()
-        assert dialog.continue_operation_button.isHidden()
-        assert dialog.skip_operation_button.isHidden()
-        assert dialog.abort_operation_button.isHidden()
-        assert dialog.mark_resolved_button.isHidden()
+        wait_until(qt_app, dialog.abort_operation_button.isEnabled)
+        assert "Перебазирование" in dialog.operation_title_label.text()
+        assert "main" in dialog.operation_title_label.text()
+        assert not dialog.continue_operation_button.isEnabled()
+        assert dialog.skip_operation_button.isEnabled()
+        assert dialog.mark_resolved_button.isVisible()
         assert panel.writes_blocked
         # Read-only обновление остаётся доступным.
         assert panel.refresh_button.isEnabled() is True

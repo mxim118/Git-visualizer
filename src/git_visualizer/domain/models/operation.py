@@ -14,12 +14,13 @@ from enum import Enum
 class GitOperationKind(Enum):
     """Тип обнаруженной незавершённой операции.
 
-    ``UNSUPPORTED`` — операция, которой приложение не управляет (Rebase,
+    ``UNSUPPORTED`` — операция, которой приложение не управляет (git am, интерактивный Rebase,
     Bisect, внешняя последовательность ``sequencer``); ``UNKNOWN`` — маркеры
     противоречат друг другу или состояние нельзя определить однозначно.
     Оба вида блокируют действия записи и не предлагают Continue/Skip/Abort.
     """
 
+    REBASE = "rebase"
     MERGE = "merge"
     REVERT = "revert"
     CHERRY_PICK = "cherry-pick"
@@ -34,10 +35,26 @@ REASON_UNMERGED_CONFLICTS = "unmerged-conflicts"
 REASON_NO_STAGED_CHANGES = "no-staged-changes"
 REASON_SEQUENCER = "sequencer-in-progress"
 REASON_REBASE = "rebase-in-progress"
+REASON_AM = "am-in-progress"
+REASON_UNSTAGED_TRACKED = "unstaged-tracked"
+REASON_STEP_CHANGED = "step-changed"
 REASON_BISECT = "bisect-in-progress"
 REASON_AMBIGUOUS_MARKERS = "ambiguous-markers"
 REASON_NOT_ACTIVE = "no-supported-operation"
 REASON_NOT_ALLOWED = "action-not-allowed"
+
+
+@dataclass(frozen=True, kw_only=True)
+class RebaseStep:
+    """Immutable identity of the on-disk step; detached HEAD is normal here."""
+
+    backend: str
+    branch: str
+    onto: str
+    original_head: str
+    commit: str
+    number: int | None = None
+    total: int | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -55,6 +72,7 @@ class GitOperationState:
     """
 
     kind: GitOperationKind
+    rebase: RebaseStep | None = None
     conflicted_paths: tuple[str, ...] = ()
     can_continue: bool = False
     can_abort: bool = False
@@ -64,6 +82,8 @@ class GitOperationState:
     @property
     def is_supported(self) -> bool:
         """``True`` для операций, которыми управляет приложение."""
+        if self.kind is GitOperationKind.REBASE:
+            return self.rebase is not None
         return self.kind in (
             GitOperationKind.MERGE,
             GitOperationKind.REVERT,

@@ -112,6 +112,7 @@ from git_visualizer.presentation.identity_texts import (
 from git_visualizer.presentation.operation_texts import (
     OperationConfirmation,
     abort_confirmation,
+    continue_confirmation,
     conflict_resolution_status_text,
     operation_blocks_writes,
     operation_progress_text,
@@ -464,6 +465,7 @@ class MainWindow(QMainWindow):
         # Сообщение, которое нужно показать после перезагрузки после смены HEAD.
         self._pending_workspace_status: str | None = None
         self._pending_merge_status: str | None = None
+        self._pending_rebase_status: str | None = None
         self._amend_reload_head: str | None = None
         self._amend_replace_selection = False
         # Контекст и результат последней сетевой операции.
@@ -509,6 +511,10 @@ class MainWindow(QMainWindow):
         идёт с живым событийным циклом и индикатором — окно не замирает до
         сетевого таймаута (120 с у Fetch/Pull/Push).
         """
+        if self._controller.rebase_write_busy:
+            self.statusBar().showMessage("Дождитесь окончания операции Rebase и обновления состояния.")
+            event.ignore()
+            return
         if self._clone_dialog is not None and self._clone_dialog.is_running:
             self._clone_dialog.raise_()
             event.ignore()
@@ -728,7 +734,8 @@ class MainWindow(QMainWindow):
         self.operation_dialog.continue_requested.connect(self._on_operation_continue_requested)
         self.operation_dialog.skip_requested.connect(self._on_operation_skip_requested)
         self.operation_dialog.abort_requested.connect(self._on_operation_abort_requested)
-        self.operation_dialog.refresh_requested.connect(self._refresh_changes)
+        self.operation_dialog.refresh_requested.connect(self._refresh_operation_dialog)
+        self.operation_dialog.finished.connect(self._operation_dialog_finished)
         self.workspace_page.stash_tab_activated.connect(
             self._on_stash_tab_activated
         )
@@ -1481,6 +1488,7 @@ class MainWindow(QMainWindow):
     # --- открытие и закрытие репозитория ---
 
     def _on_repository_opening(self, path: str) -> None:
+        self._pending_rebase_status = None
         self._amend_reload_head = None
         self._hide_diff_overlay()
         self.commit_overlay.hide_overlay()
@@ -1605,6 +1613,7 @@ class MainWindow(QMainWindow):
         self._show_error("Не удалось открыть репозиторий", error)
 
     def _on_repository_closed(self) -> None:
+        self._pending_rebase_status = None
         self._amend_reload_head = None
         self._hide_diff_overlay()
         self.commit_overlay.hide_overlay()
@@ -2421,12 +2430,28 @@ class MainWindow(QMainWindow):
 
         return guarded
 
+    def _operation_dialog_finished(self, _result: int) -> None:
+        self._controller.close_operation_view(id(self.operation_dialog))
+        if self._operation_state and self._operation_state.rebase:
+            self.workspace_page.changes_panel.operation_button.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _refresh_operation_dialog(self) -> None:
+        if self._operation_state and self._operation_state.rebase:
+            self.operation_dialog.set_loading()
+            self._controller.load_changes(view=id(self.operation_dialog), replace=True)
+        else:
+            self._refresh_changes()
+
     def _open_operation_dialog(self) -> None:
         if self._operation_state is None:
             return
         self.operation_dialog.show()
         self.operation_dialog.raise_()
         self.operation_dialog.activateWindow()
+        if self._operation_state.rebase:
+            self.operation_dialog.conflicts_tree.setFocus(Qt.FocusReason.OtherFocusReason)
+        if self._operation_state.rebase and not self._controller.rebase_write_busy:
+            self._refresh_operation_dialog()
 
     def _announce_operation_blocks_writes(self) -> None:
         state = self._operation_state
@@ -2445,11 +2470,18 @@ class MainWindow(QMainWindow):
             not amend_blocked and not self.commit_overlay.is_busy
         )
         self.operation_dialog.set_snapshot(state, panel.conflicted_files)
+        if self._controller.rebase_write_busy or (state and state.rebase):
+            self.operation_dialog.set_busy(self._controller.rebase_write_busy)
         if state is not None:
             self.workspace_page.graph_view.set_revert_disabled_reason(
                 operation_write_blocked_text(state)
             )
             self.statusBar().showMessage(operation_status_text(state))
+        if self._pending_rebase_status and not self._controller.rebase_write_busy:
+            message, self._pending_rebase_status = self._pending_rebase_status, None
+            self.statusBar().showMessage(message)
+            if state and state.rebase:
+                self.operation_dialog.set_status(message)
 
     def _on_revert_availability_changed(self, error: BaseException | None) -> None:
         panel = self.workspace_page.changes_panel
@@ -2472,13 +2504,16 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(text)
 
     def _on_operation_action_succeeded(self, action: str) -> None:
-        self.workspace_page.changes_panel.set_busy(False)
-        self.operation_dialog.set_busy(False)
+        self.workspace_page.changes_panel.set_busy(self._controller.rebase_write_busy)
+        self.operation_dialog.set_busy(self._controller.rebase_write_busy)
         if action in ("revert", "cherry-pick", "merge", "merge-up-to-date"):
             if self._operation_state is not None:
                 self._open_operation_dialog()
                 return
         message = operation_success_text(action)
+        if action.startswith("rebase-"):
+            self._pending_rebase_status = message
+            self.operation_dialog.set_status(message)
         if action in ("merge", "merge-up-to-date"):
             self._pending_merge_status = message
         elif action in ("revert", "cherry-pick"):
@@ -2486,8 +2521,8 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(message)
 
     def _on_operation_action_failed(self, action: str, failure: TaskFailure) -> None:
-        self.workspace_page.changes_panel.set_busy(False)
-        self.operation_dialog.set_busy(False)
+        self.workspace_page.changes_panel.set_busy(self._controller.rebase_write_busy)
+        self.operation_dialog.set_busy(self._controller.rebase_write_busy)
         titles = {
             "revert": "Не удалось отменить коммит",
             "cherry-pick": "Не удалось применить коммит к текущей ветке",
@@ -2509,9 +2544,9 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(message)
 
     def _on_conflict_resolution_finished(self, path: str, resolved: bool) -> None:
-        self.workspace_page.changes_panel.set_busy(False)
+        self.workspace_page.changes_panel.set_busy(self._controller.rebase_write_busy)
         message = conflict_resolution_status_text(path, resolved=resolved)
-        self.operation_dialog.set_busy(False)
+        self.operation_dialog.set_busy(self._controller.rebase_write_busy)
         self.operation_dialog.set_status(message, error=not resolved)
         self.statusBar().showMessage(message)
 
@@ -2521,28 +2556,40 @@ class MainWindow(QMainWindow):
 
     def _on_operation_continue_requested(self) -> None:
         state = self._operation_state
-        if state is None:
+        if state is None or not state.can_continue:
             return
-        if not self._controller.continue_operation(expected_kind=state.kind):
+        kwargs = self._rebase_confirmation_context(state)
+        if state.rebase and (not kwargs or not self._confirm_operation(continue_confirmation(state))):
+            return
+        if not self._controller.continue_operation(expected_kind=state.kind, **kwargs):
             self._announce_changes_busy()
 
     def _on_operation_skip_requested(self) -> None:
         state = self._operation_state
         if state is None or not state.can_skip:
             return
-        if not self._confirm_operation(skip_confirmation(state)):
+        kwargs = self._rebase_confirmation_context(state)
+        if (state.rebase and not kwargs) or not self._confirm_operation(skip_confirmation(state)):
             return
-        if not self._controller.skip_operation(expected_kind=state.kind):
+        if not self._controller.skip_operation(expected_kind=state.kind, **kwargs):
             self._announce_changes_busy()
 
     def _on_operation_abort_requested(self) -> None:
         state = self._operation_state
         if state is None or not state.can_abort:
             return
-        if not self._confirm_operation(abort_confirmation(state)):
+        kwargs = self._rebase_confirmation_context(state)
+        if (state.rebase and not kwargs) or not self._confirm_operation(abort_confirmation(state)):
             return
-        if not self._controller.abort_operation(expected_kind=state.kind):
+        if not self._controller.abort_operation(expected_kind=state.kind, **kwargs):
             self._announce_changes_busy()
+
+    def _rebase_confirmation_context(self, state: GitOperationState) -> dict:
+        if state.rebase:
+            snapshot = self._controller.displayed_operation
+            if snapshot is not None and snapshot.state == state:
+                return {"expected_snapshot": snapshot}
+        return {}
 
     def _confirm_operation(self, confirmation: OperationConfirmation) -> bool:
         """Подтверждение операции с безопасной кнопкой по умолчанию."""
@@ -2558,6 +2605,8 @@ class MainWindow(QMainWindow):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
         )
         box.setDefaultButton(QMessageBox.StandardButton.No)
+        box.setEscapeButton(QMessageBox.StandardButton.No)
+        box.button(QMessageBox.StandardButton.No).setFocus(Qt.FocusReason.OtherFocusReason)
         box.button(QMessageBox.StandardButton.Yes).setText("Да, выполнить")
         box.button(QMessageBox.StandardButton.No).setText("Нет, отмена")
         return box.exec() == QMessageBox.StandardButton.Yes

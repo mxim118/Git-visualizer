@@ -86,3 +86,40 @@ def make_repo(tmp_path: Path, git: Callable[..., str]) -> Callable[..., Path]:
         return path
 
     return create
+
+@pytest.fixture
+def stopped_rebase(make_repo, git, tmp_path):
+    """Two independent conflicts; both backends and a companion linked worktree."""
+    from .test_git_operations import commit_all, configure
+    from git_visualizer.infrastructure.git.git_errors import GitCommandError
+
+    def start(backend="merge", *, linked=False):
+        root = make_repo("host")
+        configure(git, root)
+        names = ("first[ab].txt", "второй файл.txt")
+        for name in names:
+            (root / name).write_bytes(b"base\n")
+        commit_all(git, root, "base")
+        git(root, "checkout", "-q", "-b", "topic")
+        for index, name in enumerate(names):
+            (root / name).write_bytes(b"topic\n")
+            commit_all(git, root, f"topic {index + 1}")
+        original = git(root, "rev-parse", "HEAD").strip()
+        git(root, "checkout", "-q", "main")
+        for name in names:
+            (root / name).write_bytes(b"upstream\n")
+        onto = commit_all(git, root, "upstream")
+        if linked:
+            path = tmp_path / "связанный worktree"
+            git(root, "worktree", "add", "-q", str(path), "topic")
+        else:
+            path = root
+            git(root, "checkout", "-q", "topic")
+        old = "2.23.0" in git(path, "--version")
+        args = [] if old and backend == "apply" else ["--" + backend]
+        with pytest.raises(GitCommandError) as failure:
+            git(path, "rebase", *args, onto)
+        assert failure.value.returncode == 1
+        return path, root, names, original, onto
+
+    return start

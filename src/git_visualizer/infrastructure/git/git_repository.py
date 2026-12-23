@@ -20,7 +20,7 @@ import re
 import errno
 import hashlib
 import stat
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -54,7 +54,6 @@ from git_visualizer.domain.models.discard import DiscardState, DiscardStateChang
 from git_visualizer.domain.models.operation import (
     REASON_AMBIGUOUS_MARKERS,
     REASON_BISECT,
-    REASON_REBASE,
     REASON_SEQUENCER,
 )
 from git_visualizer.domain.models.diff import (
@@ -90,6 +89,7 @@ from git_visualizer.infrastructure.git.git_parser import (
     parse_upstream,
 )
 from git_visualizer.infrastructure.git.git_runner import GitResult, GitRunner
+from git_visualizer.infrastructure.git import rebase_state
 
 
 # Общие параметры вывода истории: кодировка и отключение пользовательских
@@ -103,6 +103,7 @@ _OPERATION_MARKERS: tuple[str, ...] = (
     "MERGE_HEAD",
     "CHERRY_PICK_HEAD",
     "REVERT_HEAD",
+    "REBASE_HEAD",
     "rebase-merge",
     "rebase-apply",
     "BISECT_LOG",
@@ -522,6 +523,7 @@ def build_stage_conflict_arguments(paths: Sequence[str]) -> list[str]:
 
 # Команды продолжения, отмены и пропуска поддерживаемых операций (FR-GITOPS-02/03).
 _OPERATION_COMMANDS: dict[GitOperationKind, str] = {
+    GitOperationKind.REBASE: "rebase",
     GitOperationKind.MERGE: "merge",
     GitOperationKind.REVERT: "revert",
     GitOperationKind.CHERRY_PICK: "cherry-pick",
@@ -565,7 +567,7 @@ def build_operation_skip_arguments(kind: GitOperationKind) -> list[str]:
     Skip поддерживают только Cherry-pick и Revert; для Merge Git такой
     подкоманды не имеет, поэтому запрос отклоняется до процесса.
     """
-    if kind not in (GitOperationKind.CHERRY_PICK, GitOperationKind.REVERT):
+    if kind not in (GitOperationKind.CHERRY_PICK, GitOperationKind.REVERT, GitOperationKind.REBASE):
         raise ValueError(f"Git operation does not support skip: {kind!r}")
     return [_operation_command(kind), "--skip"]
 
@@ -2311,27 +2313,13 @@ class GitRepository:
     def get_operation_state(
         self, *, timeout: float
     ) -> GitOperationState | None:
-        """Обнаруживает незавершённую Git-операцию (FR-GITOPS-01).
-
-        Маркеры читаются только через ``git rev-parse --git-path <marker>``:
-        относительный путь разрешается от cwd репозитория, абсолютный (linked
-        worktree) используется как есть. ``MERGE_HEAD``/``CHERRY_PICK_HEAD``/
-        ``REVERT_HEAD`` дают соответствующий тип; Rebase и Bisect — ``UNSUPPORTED``;
-        любое существующее ``sequencer`` (внешняя многошаговая последовательность)
-        — тоже ``UNSUPPORTED``; несколько несовместимых поддерживаемых маркеров —
-        ``UNKNOWN``. ``None`` означает, что операции нет.
-
-        Для найденного состояния читается актуальный status: ``conflicted_paths``
-        заполняются unmerged-записями, а старый путь rename/delete восстанавливается
-        read-only запросом ``git diff --name-status -z -M`` (обе стороны merge либо
-        ``target^``..``target`` для Cherry-pick/Revert). Возможности
-        Continue/Skip/Abort здесь не вычисляются — это делает Application.
-
-        :raises GitError: команда Git завершилась с ошибкой.
-        :raises GitOutputParseError: вывод Git не соответствует формату.
-        """
-        markers = self._read_operation_markers(timeout=timeout)
-        state = _classify_operation_markers(markers)
+        """Read fresh operation markers; only a validated ordinary rebase is actionable."""
+        timeout = min(timeout, 30.0)
+        try:
+            markers = self._read_operation_markers(timeout=timeout)
+        except (GitOutputParseError, GitCommandError, OSError):
+            return rebase_state.unknown()
+        state = self._classify_worktree_markers(markers)
         if state is None:
             return None
         changes = self._read_status(timeout=timeout)
@@ -2387,23 +2375,41 @@ class GitRepository:
     def skip_operation(
         self, *, kind: GitOperationKind, timeout: float
     ) -> None:
-        """Пропускает текущий шаг Cherry-pick/Revert без пустого коммита.
+        """Пропускает текущий шаг Cherry-pick/Revert/Rebase без пустого коммита.
 
         :raises ValueError: для Merge Skip не поддерживается.
         :raises GitError: Git отказал в текущем состоянии.
         """
         self._run(build_operation_skip_arguments(kind), timeout=timeout)
 
+    def _classify_worktree_markers(self, markers: Mapping[str, Path]) -> GitOperationState | None:
+        def inactive_reference(path: Path, companions: set[str]) -> bool:
+            # Even a successful final --skip can retain REBASE_HEAD on both Gits.
+            # It is an informational revision, not an operation directory. Never
+            # delete it. Detached HEAD, invalid data or orphan conflicts stay blocked.
+            oid = rebase_state.read_oid(path)
+            if not self.get_current_branch() or not self.has_head():
+                return False
+            if self._run(["cat-file", "-t", oid], timeout=30.0).stdout.rstrip("\r\n") != "commit":
+                return False
+            return bool(companions) or not any(c.is_conflicted for c in self._read_status(timeout=30.0))
+
+        return _classify_operation_markers(markers, inactive_reference=inactive_reference)
+
     def _read_operation_markers(
         self, *, timeout: float | None
     ) -> Mapping[str, Path]:
-        """Разрешает все маркеры через ``git rev-parse --git-path``.
-
-        Результат сопоставляется с ``_OPERATION_MARKERS`` по порядку вывода.
-        Относительный путь присоединяется к cwd репозитория, абсолютный берётся
-        как есть. Существование проверяет вызывающий.
-        """
-        return self._resolve_git_paths(_OPERATION_MARKERS, timeout=timeout)
+        """Resolve each marker independently: a directory itself can contain LF."""
+        paths: dict[str, Path] = {}
+        for name in _OPERATION_MARKERS:
+            result = self._run(["rev-parse", "--git-path", name],
+                               timeout=min(timeout, 30.0) if timeout is not None else 30.0)
+            raw = result.stdout
+            value = raw.removesuffix("\r\n") if raw.endswith("\r\n") else raw.removesuffix("\n")
+            if not raw.endswith("\n") or not value or "\x00" in value or "\ufffd" in value:
+                raise GitOutputParseError("Unreadable Git metadata path", command=result.command)
+            paths[name] = self._path / Path(value)
+        return paths
 
     def _resolve_git_paths(
         self, names: Sequence[str], *, timeout: float | None = None
@@ -2496,6 +2502,13 @@ class GitRepository:
                 *self._rename_pairs(base, "MERGE_HEAD", timeout=timeout),
             )
             return pairs
+        if kind is GitOperationKind.REBASE:
+            step = _read_marker_hash(markers.get("REBASE_HEAD"))
+            if step is None:
+                return ()
+            parent = self._resolve_revision(f"{step}^", timeout)
+            return ((*self._rename_pairs(parent, "HEAD", timeout=timeout),
+                     *self._rename_pairs(parent, step, timeout=timeout)) if parent else ())
         if kind in (GitOperationKind.CHERRY_PICK, GitOperationKind.REVERT):
             marker = (
                 "CHERRY_PICK_HEAD"
@@ -2577,8 +2590,11 @@ class GitRepository:
             # Rename/delete: в porcelain v2 у unmerged-записи есть только новый
             # путь. Пары переименований читаются дополнительным read-only
             # запросом, только пока есть конфликтующие записи.
-            markers = self._read_operation_markers(timeout=None)
-            state = _classify_operation_markers(markers)
+            try:
+                markers = self._read_operation_markers(timeout=None)
+            except (GitOutputParseError, GitCommandError, OSError):
+                return changes
+            state = self._classify_worktree_markers(markers)
             if state is not None:
                 changes = self._restore_conflicted_old_paths(
                     changes,
@@ -3103,27 +3119,26 @@ def _truncate_diff(text: str, max_chars: int) -> tuple[str, bool]:
 
 
 def _classify_operation_markers(
-    markers: Mapping[str, Path],
+    markers: Mapping[str, Path], *, inactive_reference: Callable[[Path, set[str]], bool] | None = None,
 ) -> GitOperationState | None:
-    """Классифицирует существующие маркеры операции (FR-GITOPS-01).
-
-    Приоритет правил:
-    1. любое существующее ``sequencer`` — ``UNSUPPORTED`` (внешняя
-       многошаговая последовательность; одиночные операции приложения его не
-       создают);
-    2. Rebase (``rebase-merge``/``rebase-apply``) и Bisect — ``UNSUPPORTED``;
-    3. больше одного поддерживаемого маркера — ``UNKNOWN``;
-    4. ровно один поддерживаемый маркер — соответствующий тип;
-    5. маркеров нет — ``None``.
-    """
-    present = {name for name, path in markers.items() if path.exists()}
+    """The existing single-operation rules remain; classify rebase as a unit."""
+    try:
+        present = {name for name, path in markers.items()
+                   if rebase_state.present(path, directory=name in {"sequencer", "rebase-merge", "rebase-apply"})}
+    except (OSError, ValueError):
+        return rebase_state.unknown()
+    if "REBASE_HEAD" in present and not present & {"rebase-merge", "rebase-apply"}:
+        try:
+            if inactive_reference is None or not inactive_reference(markers["REBASE_HEAD"], present - {"REBASE_HEAD"}):
+                return rebase_state.unknown()
+        except (OSError, ValueError, GitCommandError, GitOutputParseError):
+            return rebase_state.unknown()
+        present.remove("REBASE_HEAD")
+    if present & {"rebase-merge", "rebase-apply"}:
+        return rebase_state.classify_rebase(markers, present)
     if "sequencer" in present:
         return GitOperationState(
             kind=GitOperationKind.UNSUPPORTED, reason=REASON_SEQUENCER
-        )
-    if "rebase-merge" in present or "rebase-apply" in present:
-        return GitOperationState(
-            kind=GitOperationKind.UNSUPPORTED, reason=REASON_REBASE
         )
     if "BISECT_LOG" in present:
         return GitOperationState(

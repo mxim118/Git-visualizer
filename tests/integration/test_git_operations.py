@@ -568,7 +568,7 @@ def test_continue_survives_inherited_bad_git_editor(
 # --- неподдерживаемые и неоднозначные состояния ---
 
 
-def test_rebase_merge_and_apply_are_unsupported(
+def test_ordinary_stopped_rebase_blocks_other_writes(
     make_repo: MakeRepo, git: Git
 ) -> None:
     path = make_repo("op-rebase", commits=1)
@@ -588,9 +588,9 @@ def test_rebase_merge_and_apply_are_unsupported(
     repository, service = open_repository(path)
     state = service.get_snapshot(repository).state
     assert state is not None
-    assert state.kind is GitOperationKind.UNSUPPORTED
+    assert state.kind is GitOperationKind.REBASE
     assert state.can_continue is False
-    assert state.can_abort is False
+    assert state.can_skip and state.can_abort
     with pytest.raises(OperationWriteBlockedError):
         service.ensure_writes_allowed(repository)
     subprocess.run(

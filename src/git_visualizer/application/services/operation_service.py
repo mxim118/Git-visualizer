@@ -1,18 +1,18 @@
-"""Сценарии незавершённых Git-операций (FR-GITOPS-01–03, решение 79).
+"""Сценарии незавершённых Git-операций (FR-GITOPS-01–04, решения 79 и 93).
 
 Узкий сервис Application: читает состояние операции и конфликтующие записи,
 отмечает разрешённые пути, продолжает, пропускает и отменяет поддерживаемые
-Merge/Revert/Cherry-pick. Возможности Continue/Skip/Abort рассчитываются здесь
+Merge/Revert/Cherry-pick и обычный остановленный Rebase. Возможности Continue/Skip/Abort рассчитываются здесь
 по свежему ``git status``, а не в Presentation. Все Git-вызовы идут через
 ``GitRepositoryPort``; второй runner, parser или operation framework не
 создаются.
 
 Границы:
-- ``UNSUPPORTED`` (Rebase/Bisect/``sequencer``) и ``UNKNOWN`` блокируют записи,
+- ``UNSUPPORTED`` (интерактивный Rebase, am, Bisect, ``sequencer``) и ``UNKNOWN`` блокируют записи,
   но не предлагают Continue/Skip/Abort;
 - отметка разрешённым допустима только для пути из актуального списка unmerged;
-- после Continue/Skip/Abort состояние и status перечитываются, и успех не
-  показывается, пока marker-файлы не исчезли.
+- после Continue/Skip/Abort перечитываются состояние и status; новый конфликт
+  следующего шага Rebase отличается от отказа и от окончания переноса.
 """
 
 from dataclasses import dataclass, replace
@@ -25,9 +25,13 @@ from git_visualizer.application.errors import (
 )
 from git_visualizer.application.ports import GitRepositoryFactory
 from git_visualizer.domain.models import ChangedFile, Repository
+from git_visualizer.domain.models.discard import DiscardState
+from git_visualizer.infrastructure.git.git_errors import GitCommandError
 from git_visualizer.domain.models.operation import (
     REASON_NO_STAGED_CHANGES,
     REASON_NOT_ACTIVE,
+    REASON_STEP_CHANGED,
+    REASON_UNSTAGED_TRACKED,
     REASON_NOT_ALLOWED,
     REASON_UNMERGED_CONFLICTS,
     GitOperationKind,
@@ -48,6 +52,9 @@ class GitOperationSnapshot:
 
     changes: tuple[ChangedFile, ...]
     state: GitOperationState | None
+    # Only for a stopped rebase: exact displayed tracked inputs to the confirmation.
+    evidence: DiscardState | None = None
+    head: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -98,10 +105,21 @@ class GitOperationService:
         changes = known_changes
         if changes is None or state is not None:
             changes = git.get_status()
-        return GitOperationSnapshot(
-            changes=changes,
-            state=self._with_capabilities(state, changes),
-        )
+        evidence = None
+        head = None
+        if state is not None and state.kind is GitOperationKind.REBASE:
+            tracked = tuple(change for change in changes if not change.is_untracked)
+            if any("\ufffd" in p for change in tracked for p in (change.path, change.old_path or "")):
+                # The runner cannot round-trip this path with certainty.
+                state = GitOperationState(kind=GitOperationKind.UNKNOWN, reason=REASON_NOT_ALLOWED)
+            else:
+                evidence = git.get_discard_state(tracked) if tracked else None
+                head = evidence.head if evidence else git.get_head_commit()
+                branch = evidence.branch if evidence else git.get_current_branch()
+                if not head or branch is not None:
+                    state = GitOperationState(kind=GitOperationKind.UNKNOWN, reason=REASON_NOT_ALLOWED)
+        return GitOperationSnapshot(changes=changes, state=self._with_capabilities(state, changes),
+                                    evidence=evidence, head=head)
 
     def ensure_writes_allowed(self, repository: Repository) -> None:
         """Проверяет отсутствие операции непосредственно перед записью.
@@ -118,7 +136,7 @@ class GitOperationService:
             raise OperationWriteBlockedError(state)
 
     def mark_resolved(
-        self, repository: Repository, path: str
+        self, repository: Repository, path: str, *, expected_snapshot: GitOperationSnapshot | None = None
     ) -> ConflictResolutionResult:
         """Отмечает разрешённым ровно один конфликтный путь.
 
@@ -133,12 +151,18 @@ class GitOperationService:
         :raises GitError: Git отказал.
         """
         git = self._git_repository_factory(repository.path)
-        state = git.get_operation_state(timeout=self._timeout)
+        fresh = self.get_snapshot(repository)
+        state = fresh.state
         if state is None or not state.is_supported:
             raise OperationNotAvailableError(
                 reason=state.reason if state is not None else REASON_NOT_ACTIVE
             )
-        changes = git.get_status()
+        if state.rebase and expected_snapshot is None:
+            raise OperationNotAvailableError(reason=REASON_STEP_CHANGED)
+        if expected_snapshot is not None and (expected_snapshot.state is None
+                or state.rebase != expected_snapshot.state.rebase or fresh.head != expected_snapshot.head):
+            raise OperationNotAvailableError(reason=REASON_STEP_CHANGED)
+        changes = fresh.changes
         entry = next(
             (
                 change
@@ -166,7 +190,8 @@ class GitOperationService:
         )
 
     def continue_operation(
-        self, repository: Repository, *, expected_kind: GitOperationKind | None = None
+        self, repository: Repository, *, expected_kind: GitOperationKind | None = None,
+        expected_snapshot: GitOperationSnapshot | None = None,
     ) -> GitOperationSnapshot:
         """Продолжает поддерживаемую операцию после разрешения конфликтов.
 
@@ -178,33 +203,33 @@ class GitOperationService:
         :raises OperationIncompleteError: Git завершился, но marker остался.
         :raises GitError: Git отказал (конфликты, hook, identity).
         """
-        state = self._require_active_operation(repository, expected_kind)
+        state = self._require_active_operation(repository, expected_kind, expected_snapshot)
         if not state.can_continue:
             raise OperationNotAvailableError(
                 reason=state.reason or REASON_NOT_ALLOWED
             )
         git = self._git_repository_factory(repository.path)
-        git.continue_operation(kind=state.kind, timeout=self._timeout)
-        return self._completed_snapshot(repository)
+        return self._advance(repository, state, git.continue_operation)
 
     def skip_operation(
-        self, repository: Repository, *, expected_kind: GitOperationKind | None = None
+        self, repository: Repository, *, expected_kind: GitOperationKind | None = None,
+        expected_snapshot: GitOperationSnapshot | None = None,
     ) -> GitOperationSnapshot:
-        """Пропускает текущий шаг Cherry-pick/Revert.
+        """Пропускает текущий шаг Cherry-pick/Revert/Rebase.
 
         :raises OperationNotAvailableError: Skip недоступен (в том числе Merge).
         :raises OperationIncompleteError: Git завершился, но marker остался.
         :raises GitError: Git отказал.
         """
-        state = self._require_active_operation(repository, expected_kind)
+        state = self._require_active_operation(repository, expected_kind, expected_snapshot)
         if not state.can_skip:
             raise OperationNotAvailableError(reason=REASON_NOT_ALLOWED)
         git = self._git_repository_factory(repository.path)
-        git.skip_operation(kind=state.kind, timeout=self._timeout)
-        return self._completed_snapshot(repository)
+        return self._advance(repository, state, git.skip_operation)
 
     def abort_operation(
-        self, repository: Repository, *, expected_kind: GitOperationKind | None = None
+        self, repository: Repository, *, expected_kind: GitOperationKind | None = None,
+        expected_snapshot: GitOperationSnapshot | None = None,
     ) -> GitOperationSnapshot:
         """Отменяет операцию её штатной Git-командой.
 
@@ -212,7 +237,7 @@ class GitOperationService:
         :raises OperationIncompleteError: Git завершился, но marker остался.
         :raises GitError: Git отказал.
         """
-        state = self._require_active_operation(repository, expected_kind)
+        state = self._require_active_operation(repository, expected_kind, expected_snapshot)
         if not state.can_abort:
             raise OperationNotAvailableError(reason=REASON_NOT_ALLOWED)
         git = self._git_repository_factory(repository.path)
@@ -220,16 +245,52 @@ class GitOperationService:
         return self._completed_snapshot(repository)
 
     def _require_active_operation(
-        self, repository: Repository, expected_kind: GitOperationKind | None
+        self, repository: Repository, expected_kind: GitOperationKind | None,
+        expected_snapshot: GitOperationSnapshot | None,
     ) -> GitOperationState:
-        state = self.get_snapshot(repository).state
+        live = self.get_snapshot(repository)
+        if expected_snapshot is not None and expected_snapshot != live:
+            raise OperationNotAvailableError(reason=REASON_STEP_CHANGED)
+        state = live.state
         if state is None or not state.is_supported:
             raise OperationNotAvailableError(
                 reason=state.reason if state is not None else REASON_NOT_ACTIVE
             )
+        if state.rebase and expected_snapshot is None:
+            raise OperationNotAvailableError(reason=REASON_STEP_CHANGED)
         if expected_kind is not None and state.kind is not expected_kind:
             raise OperationNotAvailableError(reason=REASON_NOT_ALLOWED)
         return state
+
+    def _advance(self, repository: Repository, state: GitOperationState, command) -> GitOperationSnapshot:
+        """A nonzero rebase can mean the next commit stopped, not that this step failed."""
+        try:
+            command(kind=state.kind, timeout=self._timeout)
+        except GitCommandError as error:
+            if state.rebase is None or error.returncode != 1:
+                raise
+            after = self.get_snapshot(repository)
+            if not self._next_conflict(state, after):
+                raise
+            return after
+        after = self.get_snapshot(repository)
+        if after.state is not None and not self._next_conflict(state, after):
+            raise OperationIncompleteError(after.state)
+        return after
+
+    @staticmethod
+    def _next_conflict(before: GitOperationState, after: GitOperationSnapshot) -> bool:
+        first = before.rebase
+        nxt = after.state.rebase if after.state is not None else None
+        if first is None or nxt is None or not after.state.conflicted_paths:
+            return False
+        if (first.backend, first.branch, first.onto, first.original_head) != (
+                nxt.backend, nxt.branch, nxt.onto, nxt.original_head):
+            return False
+        if first.number is not None or nxt.number is not None:
+            return (first.number is not None and nxt.number is not None
+                    and first.total == nxt.total and nxt.number > first.number)
+        return nxt.commit != first.commit
 
     def _completed_snapshot(self, repository: Repository) -> GitOperationSnapshot:
         """Перечитывает состояние после команды и проверяет завершение."""
@@ -273,11 +334,16 @@ class GitOperationService:
         # Cherry-pick/Revert: пустой результат (нет staged changes) не должен
         # превращаться в пустой коммит; такой шаг завершается через Skip.
         has_staged_changes = any(change.is_staged for change in changes)
-        can_continue = not has_conflicts and has_staged_changes
+        dirty_tracked = state.kind is GitOperationKind.REBASE and any(
+            c.is_unstaged and not c.is_untracked for c in changes
+        )
+        can_continue = not has_conflicts and has_staged_changes and not dirty_tracked
         if can_continue:
             reason = None
         elif has_conflicts:
             reason = REASON_UNMERGED_CONFLICTS
+        elif dirty_tracked:
+            reason = REASON_UNSTAGED_TRACKED
         else:
             reason = REASON_NO_STAGED_CHANGES
         return replace(
