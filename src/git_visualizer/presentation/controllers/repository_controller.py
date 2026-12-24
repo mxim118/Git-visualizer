@@ -247,6 +247,9 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
     commit_succeeded = Signal()
     commit_failed = Signal(object)  # TaskFailure
 
+    blame_loading = Signal(int)
+    blame_ready = Signal(int, object)
+    blame_failed = Signal(int, object)
     snapshot_file_loading = Signal(int, object)
     snapshot_file_ready = Signal(int, object, object)
     snapshot_file_failed = Signal(int, object, object)
@@ -692,7 +695,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         task.failed.connect(lambda f: done((f.exception, f.exception, None)))
         return True
 
-    def load_more_history(self) -> bool:
+    def load_more_history(self, *, local_only: bool = False) -> bool:
         """Догружает страницу более старой истории (ТЗ FR-HIST-07).
 
         Следующая страница запрашивается со смещением, равным числу уже
@@ -717,7 +720,8 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
             return False
         session = self._session
         task = self._runner.submit(
-            partial(self._load_older_history, repository, workspace),
+            partial(self._load_older_history, repository, workspace,
+                    **({"local_only": True} if local_only else {})),
             name="load-older-history",
             key=self._load_key(),
         )
@@ -801,7 +805,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         self._changes_view = None
         self.repository_closed.emit()
 
-    def load_commit_files(self, commit_hash: str) -> bool:
+    def load_commit_files(self, commit_hash: str, *, local_only: bool = False) -> bool:
         """Запускает фоновую загрузку файлов выбранного коммита.
 
         :return: ``True``, если задача поставлена. ``False`` — коммит не найден,
@@ -815,7 +819,8 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
 
         session = self._session
         task = self._runner.submit(
-            partial(self._load_commit_files, repository, commit),
+            partial(self._load_commit_files, repository, commit,
+                    **({"local_only": True} if local_only else {})),
             name="commit-files",
             key=f"commit-files:{session}:{commit_hash}",
         )
@@ -2609,7 +2614,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         )
 
     def _load_older_history(
-        self, repository: Repository, workspace: WorkspaceData
+        self, repository: Repository, workspace: WorkspaceData, *, local_only: bool = False
     ) -> WorkspaceData:
         """Worker-функция: дочитывает более старую историю и продолжает граф.
 
@@ -2621,6 +2626,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
             repository,
             limit=self._history_limit,
             skip=len(workspace.commits),
+            **({"local_only": True} if local_only else {}),
         )
         known = {commit.hash for commit in workspace.commits}
         commits = (
@@ -2760,10 +2766,10 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         return self._diff_service.get_file_diff(repository, commit, file_change)
 
     def _load_commit_files(
-        self, repository: Repository, commit: Commit
+        self, repository: Repository, commit: Commit, *, local_only: bool = False
     ) -> tuple[FileChange, ...]:
         """Worker-функция списка файлов; без обращения к Qt-виджетам."""
-        return self._diff_service.get_commit_files(repository, commit)
+        return self._diff_service.get_commit_files(repository, commit, **({"local_only": True} if local_only else {}))
 
     def _load_file_diff(
         self, repository: Repository, commit: Commit, file_change: FileChange

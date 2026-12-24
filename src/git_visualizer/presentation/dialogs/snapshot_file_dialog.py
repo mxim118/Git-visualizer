@@ -1,12 +1,14 @@
 """Plain text snapshot viewer with virtualized line rows and exact copy."""
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
+import html
+
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
 from PySide6.QtGui import QFontDatabase, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QHBoxLayout, QLabel, QPlainTextEdit,
     QPushButton, QStackedWidget, QTableView, QVBoxLayout,
 )
 
-from git_visualizer.domain.models.snapshot import MAX_BLOB_BYTES, MAX_SNAPSHOT_LINES, display_git_name
+from git_visualizer.domain.models.snapshot import MAX_BLAME_LINES, MAX_BLOB_BYTES, MAX_SNAPSHOT_LINES, display_git_name
 from git_visualizer.infrastructure.git.git_errors import (
     GitCommandError, GitLocalReadUnavailable, GitReadLimitError, GitTimeoutError,
 )
@@ -19,7 +21,7 @@ def _message(error):
     if isinstance(error, GitLocalReadUnavailable):
         return "Нельзя гарантировать локальное чтение объектов (partial clone или неизвестное хранилище)."
     if isinstance(error, GitReadLimitError):
-        unit = "элементов" if error.unit == "entries" else "байт"
+        unit = {"entries":"элементов", "lines":"строк"}.get(error.unit, "байт")
         return f"Вывод превышает ограничение {error.limit} {unit}."
     if (isinstance(error, GitCommandError) and error.returncode == 128
             and "could not get object info" in error.stderr.lower()):
@@ -33,45 +35,64 @@ class SnapshotLineModel(QAbstractTableModel):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.lines = ()
+        self.blame = ()
 
     def set_lines(self, lines):
         self.beginResetModel()
         self.lines = lines
+        self.blame = ()
+        self.endResetModel()
+
+    def set_blame(self, rows):
+        self.beginResetModel()
+        self.blame = rows
         self.endResetModel()
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self.lines)
 
     def columnCount(self, parent=QModelIndex()):
-        return 0 if parent.isValid() else 2
+        return 0 if parent.isValid() else (5 if self.blame else 2)
 
     def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
         if role == Qt.ItemDataRole.DisplayRole and orientation == Qt.Orientation.Horizontal:
-            return ("№", "Текст")[section] if 0 <= section < 2 else None
+            columns = ("OID", "Автор", "Дата автора", "№", "Текст") if self.blame else ("№", "Текст")
+            return columns[section] if 0 <= section < len(columns) else None
         return None
 
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
         if not index.isValid():
             return None
+        row, col = index.row(), index.column()
+        offset = 3 if self.blame else 0
         if role == Qt.ItemDataRole.DisplayRole:
-            if index.column() == 0:
-                return index.row()+1
-            # The protocol is LF-only. Avoid Qt treating isolated CR and
-            # Unicode line/paragraph separators as extra visual lines.
-            return self.lines[index.row()].replace("\r", "␍").replace("\u2028", "␤").replace("\u2029", "¶")
-        if role == Qt.ItemDataRole.TextAlignmentRole and index.column() == 0:
+            if self.blame and col < 3:
+                blame = self.blame[row]
+                return (("граница · " if blame.boundary else "") + blame.oid,
+                        blame.author, blame.authored_at.isoformat(sep=" ",timespec="seconds"))[col]
+            if col == offset:
+                return row+1
+            return self.lines[row].replace("\r", "␍").replace("\u2028", "␤").replace("\u2029", "¶")
+        if role == Qt.ItemDataRole.ToolTipRole and self.blame and col < 3:
+            line = self.blame[row]
+            info = f"{line.oid}\n{line.author}\n{line.authored_at.isoformat(sep=' ',timespec='seconds')}\n{line.summary}"
+            return "<span>"+html.escape(info).replace("\n","<br>")+"</span>"
+        if role == Qt.ItemDataRole.TextAlignmentRole and col == offset:
             return Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-        if role == Qt.ItemDataRole.UserRole and index.column() == 1:
-            return self.lines[index.row()]
+        if role == Qt.ItemDataRole.UserRole and col == offset+1:
+            return self.lines[row]
         return None
 
 
 class SnapshotFileDialog(QDialog):
+    show_on_graph_requested = Signal(int, str)
+    reveal_cancelled = Signal(int)
     def __init__(self, controller, view, target, parent):
         super().__init__(parent)
         self.controller, self.view, self.target = controller, view, target
         self.result = None
-        self.loading = False
+        self.loading = self.blame_loading = False
+        self._reveal_oid = None
         self.setWindowTitle("Файл в коммите")
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.resize(930, 560)
@@ -113,12 +134,17 @@ class SnapshotFileDialog(QDialog):
         layout.addWidget(self.status)
         buttons = QHBoxLayout()
         layout.addLayout(buttons)
+        self.blame_button = QPushButton("Кто изменил строки")
+        self.reveal_button = QPushButton("Показать на графе")
         self.copy_button = QPushButton("Копировать текст")
         self.retry_button = QPushButton("Повторить чтение")
         self.dismiss = QPushButton("Закрыть")
-        for button in (self.copy_button, self.retry_button, self.dismiss):
+        for button in (self.blame_button, self.reveal_button, self.copy_button, self.retry_button, self.dismiss):
             button.setAutoDefault(False)
             buttons.addWidget(button)
+        self.blame_button.clicked.connect(self._toggle_blame)
+        self.reveal_button.clicked.connect(self._request_reveal)
+        self.table.selectionModel().currentChanged.connect(self._selection_changed)
         self.copy_button.clicked.connect(self.copy_all)
         self.retry_button.clicked.connect(lambda: controller.request_snapshot_file(self.view))
         self.dismiss.clicked.connect(self.reject)
@@ -127,6 +153,9 @@ class SnapshotFileDialog(QDialog):
         controller.snapshot_file_loading.connect(self._loading)
         controller.snapshot_file_ready.connect(self._loaded)
         controller.snapshot_file_failed.connect(self._failed)
+        controller.blame_loading.connect(self._blame_loading)
+        controller.blame_ready.connect(self._blame_loaded)
+        controller.blame_failed.connect(self._blame_failed)
         self.finished.connect(lambda: controller.close_snapshot_file(self.view))
         self._buttons()
 
@@ -140,8 +169,19 @@ class SnapshotFileDialog(QDialog):
     def _buttons(self):
         self.copy_button.setEnabled(self.result is not None and self.result.kind in ("text", "link"))
         self.retry_button.setEnabled(not self.loading)
+        text = self.result is not None and self.result.kind == "text" and bool(self.result.lines)
+        allowed = text and len(self.result.lines) <= MAX_BLAME_LINES
+        self.blame_button.setEnabled(bool(allowed))
+        self.blame_button.setText("Вернуть текст" if self.model.blame else (
+            "Отменить Blame" if self.blame_loading else "Кто изменил строки"))
+        self.blame_button.setToolTip("" if allowed else (
+            f"Лимит Blame — {MAX_BLAME_LINES} строк." if text else "Требуется непустой текст обычного файла."))
+        self.reveal_button.setEnabled(self._selected_blame() is not None and self._reveal_oid is None)
+        self.reveal_button.setToolTip("" if self.reveal_button.isEnabled() else "Выберите строку Blame.")
 
     def _clear(self):
+        self._cancel_reveal()
+        self.blame_loading = False
         self.result = None
         self.model.set_lines(())
         self.link_text.clear()
@@ -200,6 +240,109 @@ class SnapshotFileDialog(QDialog):
         self.status.setText("Не удалось прочитать файл выбранного снимка.")
         self._buttons()
         self.retry_button.setFocus()
+
+    def _regular_status(self):
+        if self.result is not None:
+            self.status.setText(f"Размер: {self.result.size} байт. Строк: {len(self.result.lines)}.")
+
+    def _toggle_blame(self):
+        if not self.blame_button.isEnabled():
+            return
+        if self.model.blame or self.blame_loading:
+            self._cancel_reveal()
+            self.controller.cancel_snapshot_blame(self.view)
+            self.blame_loading = False
+            self._show_blame_rows(())
+            self._regular_status()
+        else:
+            self.controller.request_snapshot_blame(self.view)
+        self._buttons()
+
+    def _show_blame_rows(self, rows):
+        row = max(0, self.table.currentIndex().row())
+        self.model.set_blame(rows)
+        width = max(self.table.fontMetrics().horizontalAdvance("М"), 8)
+        text_width = min(1_000_000, max(700, width*self.result.max_columns+40))
+        if rows:
+            screen = self.screen()
+            if screen is not None:
+                available = screen.availableGeometry().width() - 70
+                if available > self.width():
+                    self.resize(min(1350, available), self.height())
+            self.table.setColumnWidth(0, min(330, (max(len(line.oid) for line in rows)+10)*width))
+            self.table.setColumnWidth(1, 120)
+            self.table.setColumnWidth(2, 210)
+            self.table.setColumnWidth(3, 65)
+            self.table.setColumnWidth(4, text_width)
+        else:
+            self.table.setColumnWidth(0, 80)
+            self.table.setColumnWidth(1, text_width)
+        index = self.model.index(min(row, len(self.result.lines)-1),0)
+        self.table.setCurrentIndex(index)
+        self.table.scrollTo(index)
+        self.table.horizontalScrollBar().setValue(0)
+        self.table.setFocus()
+
+    def _blame_loading(self, view):
+        if view == self.view and self.result is not None:
+            self.blame_loading = True
+            self.status.setText("Загрузка Blame…")
+            self._buttons()
+
+    def _blame_loaded(self, view, rows):
+        if view != self.view or self.result is None:
+            return
+        self.blame_loading = False
+        self._show_blame_rows(rows)
+        message = f"Blame: {len(rows)} строк."
+        if any(line.shallow for line in rows):
+            message += " Shallow-репозиторий: доступна не вся история."
+        if any(line.boundary for line in rows):
+            message += " «граница» — предел доступной истории, не гарантия первоначального авторства."
+        self.status.setText(message)
+        self._buttons()
+
+    def _blame_failed(self, view, error):
+        if view == self.view and self.result is not None:
+            self.blame_loading = False
+            self.status.setText("Blame недоступен. " + _message(error))
+            self._buttons()
+
+    def _selected_blame(self):
+        row = self.table.currentIndex().row()
+        return self.model.blame[row] if 0 <= row < len(self.model.blame) else None
+
+    def _selection_changed(self, *_):
+        line = self._selected_blame()
+        if self._reveal_oid is not None and (line is None or line.oid != self._reveal_oid):
+            self._cancel_reveal()
+            self.status.setText("Переход отменён: выбрана другая строка.")
+        self._buttons()
+
+    def _cancel_reveal(self):
+        if self._reveal_oid is not None:
+            self._reveal_oid = None
+            self.reveal_cancelled.emit(self.view)
+
+    def _request_reveal(self):
+        line = self._selected_blame()
+        if line is None or self._reveal_oid is not None:
+            return
+        self._reveal_oid = line.oid
+        self._buttons()
+        self.show_on_graph_requested.emit(self.view, line.oid)
+
+    def is_reveal_current(self, oid):
+        return self._reveal_oid == oid and bool(self.model.blame)
+
+    def show_reveal_status(self, message, *, done=False):
+        if done:
+            self._reveal_oid = None
+        self.status.setText(message)
+        self._buttons()
+
+    def show_reveal_error(self, message, error):
+        self.show_reveal_status(message + " " + _message(error), done=True)
 
     def copy_all(self):
         if self.result is not None and self.result.kind in ("text", "link"):

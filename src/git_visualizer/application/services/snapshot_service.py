@@ -2,10 +2,10 @@
 from git_visualizer.application.ports import GitRepositoryFactory
 from git_visualizer.domain.models import Repository
 from git_visualizer.domain.models.snapshot import (
-    MAX_BLOB_BYTES, MAX_SNAPSHOT_LINES, OBJECT_TIMEOUT, SnapshotFile, SnapshotFileTarget,
+    MAX_BLAME_LINES, MAX_BLOB_BYTES, MAX_SNAPSHOT_LINES, OBJECT_TIMEOUT, BlameLine, SnapshotFile, SnapshotFileTarget,
     TreeEntry, require_oid, validate_snapshot_path,
 )
-from git_visualizer.infrastructure.git.git_errors import GitReadLimitError
+from git_visualizer.infrastructure.git.git_errors import GitReadLimitError, GitOutputParseError
 
 
 class SnapshotService:
@@ -52,6 +52,26 @@ class SnapshotService:
         return decode_file(target, entry, data)
 
 
+    def blame_file(self, repository: Repository, *, snapshot: SnapshotFile,
+                   timeout: float = 120.0) -> tuple[BlameLine, ...]:
+        target, entry = snapshot.target, snapshot.entry
+        require_oid(target.commit_oid)
+        validate_snapshot_path(target.components)
+        if (snapshot.kind != "text" or not snapshot.lines or not entry.is_file
+                or not entry.addressable or entry.raw_name != target.components[-1]
+                or len(snapshot.raw_lines) != len(snapshot.lines)):
+            raise ValueError("Blame доступен только для непустого обычного текста снимка.")
+        if len(snapshot.lines) > MAX_BLAME_LINES:
+            raise GitReadLimitError(MAX_BLAME_LINES, "lines", actual=len(snapshot.lines))
+        lines = self._factory(repository.path).blame_file(
+            commit_hash=target.commit_oid, path=target.path, timeout=timeout)
+        if len(lines) != len(snapshot.raw_lines) or any(
+                n != line.number or raw != line.raw_content
+                for n, (raw, line) in enumerate(zip(snapshot.raw_lines, lines), 1)):
+            raise GitOutputParseError("Blame does not match the previously read blob")
+        return lines
+
+
 def resolve_file_entry(git, target, timeout):
     oid = target.commit_oid
     for i, part in enumerate(target.components):
@@ -72,12 +92,12 @@ def resolve_file_entry(git, target, timeout):
 
 def decode_file(target, entry, data):
     size = len(data)
-    def result(kind, text="", lines=(), count=None):
+    def result(kind, text="", lines=(), count=None, raw_lines=()):
         # Upper estimate for the monospace column, not a content transform.
         width = max((len(line) + 3*line.count("\t") for line in lines), default=0)
         return SnapshotFile(target=target, entry=entry, kind=kind, size=size,
                             text=text, lines=lines, max_columns=width,
-                            line_count=len(lines) if count is None else count)
+                            line_count=len(lines) if count is None else count, raw_lines=raw_lines)
     if size > MAX_BLOB_BYTES:
         return result("too_large")
     if entry.is_link:
@@ -99,4 +119,7 @@ def decode_file(target, entry, data):
     lines = text.split("\n")
     if not lines[-1]:
         lines.pop()
-    return result("text", text, tuple(lines))
+    raw_lines = data.split(b"\n")
+    if raw_lines[-1] == b"":
+        raw_lines.pop()
+    return result("text", text, tuple(lines), raw_lines=tuple(raw_lines))

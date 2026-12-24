@@ -56,7 +56,8 @@ from git_visualizer.domain.models.lease import LeasePreview, LeasePushOutcome
 from git_visualizer.domain.models.reflog import ReflogEntry, validate_recovery_target
 from git_visualizer.infrastructure.git.reflog import parse_reflog, read_arguments
 from git_visualizer.infrastructure.git.snapshot import LocalObjectReader
-from git_visualizer.domain.models.snapshot import TreeEntry, require_oid
+from git_visualizer.infrastructure.git.blame import BLAME_OUTPUT_BYTES, blame_arguments, parse_blame
+from git_visualizer.domain.models.snapshot import BlameLine, TreeEntry, require_oid
 from git_visualizer.infrastructure.git.git_errors import ReflogCommitUnavailableError
 from git_visualizer.domain.models.commit import is_full_commit_hash
 from git_visualizer.domain.models.discard import DiscardState, DiscardStateChangedError
@@ -1403,6 +1404,15 @@ class GitRepository:
             raise ValueError("Invalid byte limit")
         return LocalObjectReader(self._runner, self._path, timeout).read_blob(oid, max_bytes)
 
+    def blame_file(self, *, commit_hash: str, path: str, timeout: float) -> tuple[BlameLine, ...]:
+        args = blame_arguments(commit_hash, path)
+        reader = LocalObjectReader(self._runner, self._path, timeout)
+        shallow = reader.run(["rev-parse", "--is-shallow-repository"], limit=128)
+        if shallow.stdout not in (b"true\n", b"false\n"):
+            raise GitOutputParseError("Cannot determine shallow repository state", command=shallow.command)
+        result = reader.run(args, limit=BLAME_OUTPUT_BYTES)
+        return parse_blame(result.stdout, shallow=shallow.stdout == b"true\n", command=result.command)
+
     def read_reflog(self, *, skip: int, limit: int, timeout: float) -> tuple[ReflogEntry, ...]:
         args = read_arguments(skip, limit)
         head = self._run(["rev-parse", "--verify", "-q", "HEAD"], check=False, timeout=timeout)
@@ -1473,7 +1483,7 @@ class GitRepository:
     def has_head(self) -> bool:
         return self.get_head_commit() is not None
 
-    def get_history(self, *, limit: int, skip: int = 0) -> tuple[Commit, ...]:
+    def get_history(self, *, limit: int, skip: int = 0, local_only: bool = False) -> tuple[Commit, ...]:
         """История коммитов всех локальных и remote-tracking веток, тегов и ``HEAD``.
 
         Коммиты идут в топологическом порядке (потомок раньше родителей), новые — первыми.
@@ -1493,13 +1503,25 @@ class GitRepository:
         """
         if skip < 0:
             raise ValueError(f"History skip must not be negative, got {skip}")
+        reader = LocalObjectReader(self._runner, self._path, 30) if local_only else None
+        if reader is not None:
+            head = reader.run(["rev-parse", "--verify", "-q", "HEAD"], limit=128, check=False)
+            if head.returncode not in (0, 1):
+                raise GitCommandError(head.returncode, command=head.command, stderr=head.stderr)
+            include_head = head.returncode == 0
+        else:
+            include_head = self.has_head()
         separator = new_history_separator()
         arguments = build_history_arguments(
-            include_head=self.has_head(),
+            include_head=include_head,
             limit=limit,
             skip=skip,
             separator=separator,
         )
+        if reader is not None:
+            result = reader.run(arguments, limit=64 * 1024 * 1024)
+            return parse_history(result.stdout.decode("utf-8", errors="replace"),
+                                 separator=separator, command=result.command)
         result = self._run(arguments)
         return parse_history(result.stdout, separator=separator, command=result.command)
 
@@ -2147,7 +2169,7 @@ class GitRepository:
         self._run(build_delete_remote_tracking_ref_arguments(ref))
 
     def get_commit_files(
-        self, *, commit_hash: str, parent_hash: str | None
+        self, *, commit_hash: str, parent_hash: str | None, local_only: bool = False
     ) -> tuple[FileChange, ...]:
         """Файлы, изменённые коммитом относительно первого родителя.
 
@@ -2157,6 +2179,19 @@ class GitRepository:
         :raises GitError: команда Git завершилась с ошибкой.
         :raises GitOutputParseError: неожиданный формат вывода.
         """
+        if local_only:
+            require_oid(commit_hash)
+            reader = LocalObjectReader(self._runner, self._path, 30)
+            if parent_hash is None:
+                # A shallow boundary has no parent in log output; do not
+                # present an unavailable first parent as an empty tree.
+                parent_hash = reader.first_parent(commit_hash)
+            else:
+                require_oid(parent_hash)
+            result = reader.run(build_commit_files_arguments(
+                commit_hash=commit_hash, parent_hash=parent_hash), limit=64 * 1024 * 1024)
+            return parse_name_status(result.stdout.decode("utf-8", errors="replace"),
+                                     command=result.command, raw_output=result.stdout)
         result = self._run(
             build_commit_files_arguments(
                 commit_hash=commit_hash, parent_hash=parent_hash

@@ -65,7 +65,7 @@ class DiffService:
         return self._max_diff_chars
 
     def get_commit_files(
-        self, repository: Repository, commit: Commit
+        self, repository: Repository, commit: Commit, *, local_only: bool = False
     ) -> tuple[FileChange, ...]:
         """Изменённые файлы коммита.
 
@@ -77,7 +77,8 @@ class DiffService:
         """
         git = self._git_repository_factory(repository.path)
         return git.get_commit_files(
-            commit_hash=commit.hash, parent_hash=_first_parent(commit)
+            commit_hash=commit.hash, parent_hash=_first_parent(commit),
+            **({"local_only": True} if local_only else {})
         )
 
     def get_file_diff(

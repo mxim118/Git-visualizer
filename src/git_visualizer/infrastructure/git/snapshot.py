@@ -135,6 +135,22 @@ class LocalObjectReader:
         result = self.run(tree_arguments(oid), limit=TREE_OUTPUT_BYTES)
         return parse_tree(result.stdout, command=result.command)
 
+    def first_parent(self, oid):
+        require_oid(oid)
+        result = self.run(["cat-file", "-p", oid], limit=TREE_OUTPUT_BYTES)
+        header, sep, _body = result.stdout.partition(b"\n\n")
+        if not sep or not header.startswith(b"tree "):
+            raise GitOutputParseError("Invalid commit object headers", command=result.command)
+        for record in header.split(b"\n"):
+            if record.startswith(b"parent "):
+                try:
+                    parent = record[7:].decode("ascii")
+                    require_oid(parent)
+                except (UnicodeError, ValueError):
+                    raise GitOutputParseError("Invalid physical parent", command=result.command) from None
+                return parent
+        return None
+
     def read_blob(self, oid, max_bytes):
         require_oid(oid)
         if type(max_bytes) is not int or max_bytes < 0:

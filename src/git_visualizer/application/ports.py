@@ -11,7 +11,7 @@ from typing import Protocol
 from git_visualizer.domain.enums import IdentityField, IdentityScope
 from git_visualizer.domain.models.discard import DiscardState
 from git_visualizer.domain.models.reflog import ReflogEntry
-from git_visualizer.domain.models.snapshot import TreeEntry
+from git_visualizer.domain.models.snapshot import TreeEntry, BlameLine
 from git_visualizer.domain.models.reset import ResetMode
 from git_visualizer.domain.models.lease import LeasePreview, LeasePushOutcome
 from git_visualizer.domain.models import (
@@ -202,6 +202,8 @@ class GitRepositoryPort(Protocol):
 
     def read_blob(self, *, oid: str, max_bytes: int, timeout: float) -> bytes: ...
 
+    def blame_file(self, *, commit_hash: str, path: str, timeout: float) -> tuple[BlameLine, ...]: ...
+
     def read_reflog(self, *, skip: int, limit: int, timeout: float) -> tuple[ReflogEntry, ...]: ...
 
     def create_recovery_branch(self, *, name: str, oid: str, timeout: float) -> None: ...
@@ -279,7 +281,7 @@ class GitRepositoryPort(Protocol):
         self, remote_name: str, branch_name: str
     ) -> None: ...
 
-    def get_history(self, *, limit: int, skip: int = 0) -> tuple[Commit, ...]: ...
+    def get_history(self, *, limit: int, skip: int = 0, local_only: bool = False) -> tuple[Commit, ...]: ...
 
     def search_commits(
         self, *, query: SearchQuery, limit: int, skip: int, timeout: float
@@ -297,7 +299,7 @@ class GitRepositoryPort(Protocol):
         ...
 
     def get_commit_files(
-        self, *, commit_hash: str, parent_hash: str | None
+        self, *, commit_hash: str, parent_hash: str | None, local_only: bool = False
     ) -> tuple[FileChange, ...]: ...
 
     def get_commit_file_diff(

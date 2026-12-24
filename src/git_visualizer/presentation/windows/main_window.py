@@ -314,7 +314,7 @@ def describe_active_tasks(names: Sequence[str]) -> str:
 class _PendingReveal:
     """Целевой коммит отложенного перехода на графе.
 
-    Один механизм для тега и результата поиска (FR-GRAPH-13): целевой hash
+    Один механизм для тега, результата поиска и Blame: целевой hash
     запоминается, пока коммит не загружен, и применяется после ``graph_ready``.
     ``tag_ref`` заполнен только для перехода к тегу: тогда после выбора коммита
     выделяется метка тега. Для результата поиска метка не нужна.
@@ -322,6 +322,11 @@ class _PendingReveal:
 
     commit_hash: str
     tag_ref: str | None = None
+    blame_view: int | None = None
+
+    @property
+    def is_blame(self) -> bool:
+        return self.blame_view is not None
 
     @property
     def is_tag(self) -> bool:
@@ -465,6 +470,8 @@ class MainWindow(QMainWindow):
         # для тега, его полный ref. Пока коммит не загружен, продолжение
         # выполняется после страницы истории (FR-GRAPH-13).
         self._pending_reveal: _PendingReveal | None = None
+        self._blame_selecting = False
+        self._blame_history_read_view = None
         # Последний запрос поиска и признак наличия следующих страниц: запрос
         # сохраняется до смены репозитория (ТЗ 38.1 п. 8–9).
         self._search_query: str | None = None
@@ -1486,6 +1493,7 @@ class MainWindow(QMainWindow):
 
     def _open_repository_tree(self, oid):
         if self._repository_tree_dialog is not None:
+            self._repository_tree_dialog.show()
             self._repository_tree_dialog.raise_()
             self._repository_tree_dialog.activateWindow()
             return
@@ -1529,8 +1537,11 @@ class MainWindow(QMainWindow):
             return
         view, target = source
         dialog = self._snapshot_file_dialog = SnapshotFileDialog(self._controller, view, target, parent)
+        dialog.show_on_graph_requested.connect(self._on_blame_show_on_graph_requested)
+        dialog.reveal_cancelled.connect(self._cancel_pending_blame)
 
         def closed():
+            self._cancel_pending_blame(view)
             self._snapshot_file_dialog = None
             if parent.isVisible():
                 initiator.setFocus()
@@ -1629,6 +1640,7 @@ class MainWindow(QMainWindow):
         self._pending_workspace_status = None
         self._pending_merge_status = None
         self._pending_reveal = None
+        self._blame_history_read_view = None
         self._reset_search()
         self._reset_comparison_state()
         self._reset_file_history_state()
@@ -1764,6 +1776,7 @@ class MainWindow(QMainWindow):
         self._pending_workspace_status = None
         self._pending_merge_status = None
         self._pending_reveal = None
+        self._blame_history_read_view = None
         self._reset_search()
         self._reset_comparison_state()
         self._reset_file_history_state()
@@ -1856,6 +1869,7 @@ class MainWindow(QMainWindow):
         self._amend_reload_head = None
         self._pending_workspace_status = None
         self._pending_merge_status = None
+        self._cancel_pending_blame(message="Не удалось обновить историю.")
         self._pending_reveal = None
         self._reset_branch_operation()
         self._reset_comparison_state()
@@ -1888,7 +1902,12 @@ class MainWindow(QMainWindow):
             # Прогресс перехода к коммиту из поиска (FR-GRAPH-13 п. 9).
             message = search_reveal_progress_text(self._loaded_commit_count())
             self.statusBar().showMessage(message)
-            self.search_overlay.show_status(message)
+            if pending.is_blame:
+                dialog = self._blame_reveal_dialog(pending)
+                if dialog is not None:
+                    dialog.show_reveal_status(message)
+            else:
+                self.search_overlay.show_status(message)
             return
         self.statusBar().showMessage("Загрузка более старой истории…")
 
@@ -1898,6 +1917,7 @@ class MainWindow(QMainWindow):
         Новые коммиты дописываются вниз, поэтому координаты уже загруженных
         узлов не меняются: восстанавливается только масштаб и положение окна.
         """
+        self._blame_history_read_view = None
         previous_view = self.workspace_page.graph_view.view_state()
         loaded_before = self._loaded_commit_count()
         self._workspace_update_in_progress = True
@@ -1921,8 +1941,15 @@ class MainWindow(QMainWindow):
                     )
                 else:
                     short = pending.commit_hash[:12]
-                    message = search_reveal_stale_text(short)
-                    self.search_overlay.set_error(message)
+                    message = (f"Не удалось показать коммит {short}: история изменилась снаружи. "
+                               "Обновите историю и повторите переход." if pending.is_blame
+                               else search_reveal_stale_text(short))
+                    if pending.is_blame:
+                        dialog = self._blame_reveal_dialog(pending)
+                        if dialog is not None:
+                            dialog.show_reveal_status(message, done=True)
+                    else:
+                        self.search_overlay.set_error(message)
             else:
                 message = (
                     "Новых коммитов не загружено: история изменилась снаружи. "
@@ -1945,7 +1972,19 @@ class MainWindow(QMainWindow):
     def _on_older_history_failed(self, failure: TaskFailure) -> None:
         self.workspace_page.set_history_loading(False)
         pending = self._pending_reveal
+        blame_read = self._blame_history_read_view
+        self._blame_history_read_view = None
         self._pending_reveal = None
+        if pending is not None and pending.is_blame:
+            message = search_reveal_failed_text(pending.commit_hash[:12])
+            dialog = self._blame_reveal_dialog(pending)
+            if dialog is not None:
+                dialog.show_reveal_error(message, failure.exception)
+            self.statusBar().showMessage(message)
+            return
+        if pending is None and blame_read is not None:
+            # A cancelled/closed Blame view no longer owns this page error.
+            return
         if pending is not None:
             if pending.is_tag:
                 message = (
@@ -1981,7 +2020,10 @@ class MainWindow(QMainWindow):
         self._reset_file_history_state()
         self.workspace_page.clear_file_selection()
         self.commit_selected.emit(commit_hash)
-        self._controller.load_commit_files(commit_hash)
+        if self._blame_selecting:
+            self._controller.load_commit_files(commit_hash, local_only=True)
+        else:
+            self._controller.load_commit_files(commit_hash)
 
     def _on_commit_files_loading(self, commit_hash: str) -> None:
         if self._is_current_commit(commit_hash):
@@ -4123,10 +4165,43 @@ class MainWindow(QMainWindow):
                 "на графе нельзя.",
             )
             return
+        self._cancel_pending_blame(message="Переход отменён новым запросом.")
         self._show_graph_screen()
         self._pending_reveal = _PendingReveal(
             commit_hash=tag.target_commit_hash, tag_ref=tag.ref_name
         )
+        self._continue_pending_reveal()
+
+    def _blame_reveal_dialog(self, pending):
+        dialog = self._snapshot_file_dialog
+        if (pending is not None and pending.is_blame and dialog is not None
+                and dialog.view == pending.blame_view and dialog.is_reveal_current(pending.commit_hash)):
+            return dialog
+        return None
+
+    def _cancel_pending_blame(self, view=None, *, message=None):
+        pending = self._pending_reveal
+        if pending is None or not pending.is_blame or (view is not None and view != pending.blame_view):
+            return
+        dialog = self._blame_reveal_dialog(pending)
+        self._pending_reveal = None
+        if dialog is not None and message:
+            dialog.show_reveal_status(message, done=True)
+
+    def _on_blame_show_on_graph_requested(self, view, oid):
+        dialog = self._snapshot_file_dialog
+        if dialog is None or dialog.view != view or not dialog.is_reveal_current(oid):
+            return
+        if (self.workspace_page.workspace_data is None
+                or not self._controller.snapshot_blame_oid_available(view, oid)):
+            dialog.show_reveal_status("Коммит Blame недоступен для перехода.", done=True)
+            return
+        previous = self._pending_reveal
+        if previous is not None and not previous.is_tag and not previous.is_blame:
+            self.search_overlay.set_error("Переход отменён новым запросом.")
+        self._show_graph_screen()
+        self._pending_reveal = _PendingReveal(commit_hash=oid, blame_view=view)
+        dialog.show_reveal_status(search_reveal_progress_text(self._loaded_commit_count()))
         self._continue_pending_reveal()
 
     def _show_graph_screen(self) -> None:
@@ -4138,7 +4213,7 @@ class MainWindow(QMainWindow):
     def _continue_pending_reveal(self) -> None:
         """Продолжает отложенный переход к коммиту после загрузки данных/сцены.
 
-        Механизм общий для тега и результата поиска (FR-GRAPH-13): целевой hash
+        Механизм общий для тега, поиска и Blame (FR-GRAPH-13): целевой hash
         уже запомнен в ``_pending_reveal``, а коммит либо есть в загруженной части
         графа, либо страницы основной истории догружаются существующим
         механизмом. Второго механизма перехода не создаётся.
@@ -4146,9 +4221,15 @@ class MainWindow(QMainWindow):
         pending = self._pending_reveal
         if pending is None or self._workspace_update_in_progress:
             return
+        if pending.is_blame and self._blame_reveal_dialog(pending) is None:
+            self._pending_reveal = None
+            return
         data = self.workspace_page.workspace_data
         if data is None:
-            self._pending_reveal = None
+            if pending.is_blame:
+                self._finish_search_reveal("Репозиторий недоступен для перехода.")
+            else:
+                self._pending_reveal = None
             return
         if pending.is_tag:
             self._continue_tag_reveal(pending)
@@ -4214,7 +4295,7 @@ class MainWindow(QMainWindow):
                 return
 
     def _continue_search_reveal(self, pending: _PendingReveal) -> None:
-        """Продолжает переход к результату поиска, не создавая узлов вручную."""
+        """Продолжает переход к коммиту из поиска или Blame без искусственных узлов."""
         data = self.workspace_page.workspace_data
         if data is None:
             return
@@ -4225,6 +4306,31 @@ class MainWindow(QMainWindow):
             if graph.is_building:
                 # Выбор и центрирование применим после graph_ready.
                 return
+            if pending.is_blame:
+                dialog = self._blame_reveal_dialog(pending)
+                if dialog is None:
+                    self._pending_reveal = None
+                    return
+                self._blame_selecting = True
+                try:
+                    selected = graph.select_commit(commit_hash, emit_signal=True)
+                    centered = graph.center_on_commit(commit_hash, ensure_visible=True)
+                finally:
+                    self._blame_selecting = False
+                if not selected or not centered:
+                    self._finish_search_reveal("Коммит Blame не отображается на графе. Обновите историю.")
+                    return
+                self._pending_reveal = None
+                parent = dialog.parent()
+                dialog.show_reveal_status(search_reveal_success_text(short), done=True)
+                dialog.close()
+                if parent is self._repository_tree_dialog and parent is not None:
+                    # Keep the tree's selected node/scroll without obscuring
+                    # the graph; reopening the tree activates the same window.
+                    parent.hide()
+                self._show_graph_screen()
+                self.statusBar().showMessage(search_reveal_success_text(short))
+                return
             self._pending_reveal = None
             graph.select_commit(commit_hash, emit_signal=True)
             graph.center_on_commit(commit_hash, ensure_visible=True)
@@ -4232,24 +4338,35 @@ class MainWindow(QMainWindow):
             message = search_reveal_success_text(short)
             self.statusBar().showMessage(message)
             return
+        unavailable = (f"Коммит {short} из Blame не найден в доступной истории. "
+                       "Возможно, он недостижим из текущих refs или история изменилась. "
+                       "Обновите историю и повторите переход." if pending.is_blame
+                       else search_reveal_exhausted_text(short))
         if not data.has_more_history:
-            self._finish_search_reveal(
-                search_reveal_exhausted_text(short)
-            )
+            self._finish_search_reveal(unavailable)
             return
         workspace = self._controller.workspace
         if workspace is None or not workspace.has_more_history:
             # Данные окна и контроллера разошлись: догружать нечего.
-            self._finish_search_reveal(search_reveal_exhausted_text(short))
+            self._finish_search_reveal(unavailable)
             return
         # Страница уже загружается: догрузка продолжается по её сигналу.
-        self._controller.load_more_history()
+        if pending.is_blame:
+            if self._controller.load_more_history(local_only=True):
+                self._blame_history_read_view = pending.blame_view
+        else:
+            self._controller.load_more_history()
 
     def _finish_search_reveal(self, message: str) -> None:
         """Сообщает, почему переход не удался, не создавая искусственный узел."""
+        pending = self._pending_reveal
+        dialog = self._blame_reveal_dialog(pending)
         self._pending_reveal = None
         self.statusBar().showMessage(message)
-        self.search_overlay.set_error(message)
+        if dialog is not None:
+            dialog.show_reveal_status(message, done=True)
+        elif pending is None or not pending.is_blame:
+            self.search_overlay.set_error(message)
 
     def _on_graph_ready(self) -> None:
         """Возобновляет отложенный переход к тегу или коммиту из поиска."""
@@ -4291,6 +4408,7 @@ class MainWindow(QMainWindow):
     def _on_search_requested(self, query: str) -> None:
         """Запускает новый поиск; прежний переход и его результаты отменяются."""
         # Новый поиск отменяет отложенный переход (ТЗ 39.2 п. 6).
+        self._cancel_pending_blame(message="Переход отменён новым поиском.")
         self._pending_reveal = None
         self._search_query = query
         self._search_has_more = False
@@ -4354,6 +4472,7 @@ class MainWindow(QMainWindow):
             return
         self._show_graph_screen()
         # Новый переход отменяет прежний: цель заменяется (ТЗ 39.2 п. 6).
+        self._cancel_pending_blame(message="Переход отменён новым запросом.")
         self._pending_reveal = _PendingReveal(commit_hash=commit_hash)
         self.search_overlay.set_revealing()
         message = search_reveal_progress_text(self._loaded_commit_count())

@@ -158,6 +158,7 @@ class HistoryService:
         *,
         limit: int = DEFAULT_HISTORY_LIMIT,
         skip: int = 0,
+        local_only: bool = False,
     ) -> HistoryPage:
         """Страница истории открытого репозитория: все локальные и remote-tracking
         ветки, теги и ``HEAD`` (FR-HIST-01, FR-HIST-08).
@@ -181,7 +182,7 @@ class HistoryService:
             raise ValueError(f"History skip must not be negative, got {skip}")
         # На один коммит больше лимита: так видно, что страница не последняя.
         requested = self._git_repository_factory(repository.path).get_history(
-            limit=limit + 1, skip=skip
+            limit=limit + 1, skip=skip, **({"local_only": True} if local_only else {})
         )
         return HistoryPage(
             commits=tuple(requested[:limit]),

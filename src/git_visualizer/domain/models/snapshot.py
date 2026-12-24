@@ -1,6 +1,7 @@
 """Read-only objects from an immutable repository snapshot."""
 from dataclasses import dataclass, field
 from pathlib import PureWindowsPath
+from datetime import datetime
 from git_visualizer.domain.enums import FileChangeType
 import re
 
@@ -43,6 +44,7 @@ class TreeEntry:
         return self.mode == "160000"
 
 MAX_SNAPSHOT_LINES = 50_000
+MAX_BLAME_LINES = 10_000
 
 
 def validate_snapshot_path(parts: tuple[bytes, ...]) -> tuple[str, ...]:
@@ -97,6 +99,20 @@ class SnapshotFile:
     lines: tuple[str, ...] = field(default=(), repr=False)
     max_columns: int = 0
     line_count: int = 0
+    raw_lines: tuple[bytes, ...] = field(default=(), repr=False)
+
+
+@dataclass(frozen=True, kw_only=True)
+class BlameLine:
+    number: int
+    source_number: int
+    oid: str
+    author: str
+    authored_at: datetime
+    summary: str
+    boundary: bool
+    shallow: bool = False
+    raw_content: bytes = field(default=b"", repr=False)
 
 
 def display_git_name(raw: bytes) -> str:
