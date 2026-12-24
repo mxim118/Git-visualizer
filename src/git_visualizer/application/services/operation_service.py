@@ -89,6 +89,9 @@ class GitOperationService:
     def timeout(self) -> float:
         return self._timeout
 
+    def has_operation_markers(self, repository: Repository) -> bool:
+        return self._git_repository_factory(repository.path).has_operation_markers()
+
     def get_snapshot(
         self, repository: Repository, *, known_changes: tuple[ChangedFile, ...] | None = None
     ) -> GitOperationSnapshot:

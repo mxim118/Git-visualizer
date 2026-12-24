@@ -28,7 +28,8 @@ from __future__ import annotations
 
 import traceback
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from itertools import count
 from enum import Enum
 from functools import partial
 
@@ -146,6 +147,10 @@ class BackgroundTask(QObject):
         self._work = work
         self.name = name or getattr(work, "__name__", "") or "task"
         self.key = key
+        self.context_token: tuple[int, int, int, str] | None = None
+        self.owner_id: int | None = None
+        self.resources: tuple[str, ...] = ()
+        self.writing = False
         self._state = TaskState.PENDING
         self._runnable: _TaskRunnable | None = None
         # Без parent: worker держит ссылку, пока выполняется. Если задача будет
@@ -248,6 +253,9 @@ class TaskRunner(QObject):
             self._pool.setMaxThreadCount(max_thread_count)
         self._tasks: set[BackgroundTask] = set()
         self._by_key: dict[str, BackgroundTask] = {}
+        self._resources: dict[str, BackgroundTask] = {}
+        self._exclusive: BackgroundTask | None = None
+        self._owner_numbers = count(1)
         self._pending_starts: list[BackgroundTask] = []
         # Старт откладывается на следующую итерацию event loop: вызывающий
         # успевает подключить сигналы и увидеть состояние pending. Таймер
@@ -266,6 +274,10 @@ class TaskRunner(QObject):
         *,
         name: str = "",
         key: str | None = None,
+        resources: tuple[str, ...] = (),
+        exclusive: bool = False,
+        owner_id: int | None = None,
+        writing: bool = False,
     ) -> BackgroundTask | None:
         """Планирует задачу.
 
@@ -279,9 +291,18 @@ class TaskRunner(QObject):
 
         if key is not None and key in self._by_key:
             return None
+        if self.resources_busy(resources, exclusive=exclusive):
+            return None
 
         task = BackgroundTask(work, name=name, key=key)
+        task.owner_id = owner_id
+        task.resources = resources
+        task.writing = writing
         self._tasks.add(task)
+        for resource in resources:
+            self._resources[resource] = task
+        if exclusive:
+            self._exclusive = task
         if key is not None:
             self._by_key[key] = task
         task.finished.connect(partial(self._release, task))
@@ -289,6 +310,18 @@ class TaskRunner(QObject):
         if not self._start_timer.isActive():
             self._start_timer.start(0)
         return task
+
+    def scope(self) -> TaskRunnerScope:
+        """One unique owner namespace, sharing this pool and its reservations."""
+        self._ensure_owner_thread()
+        return TaskRunnerScope(self, next(self._owner_numbers))
+
+    def resources_busy(self, resources: tuple[str, ...], *, exclusive: bool = False) -> bool:
+        if exclusive:
+            return bool(self._resources) or self._exclusive is not None
+        if resources and self._exclusive is not None:
+            return True
+        return any(resource in self._resources for resource in resources)
 
     def active_task(self, key: str) -> BackgroundTask | None:
         """Активная (pending/running) задача с данным ключом."""
@@ -318,9 +351,88 @@ class TaskRunner(QObject):
         self._tasks.discard(task)
         if task.key is not None and self._by_key.get(task.key) is task:
             del self._by_key[task.key]
+        for resource in task.resources:
+            if self._resources.get(resource) is task:
+                del self._resources[resource]
+        if self._exclusive is task:
+            self._exclusive = None
 
     def _ensure_owner_thread(self) -> None:
         if not self.thread().isCurrentThread():
             raise RuntimeError(
                 "TaskRunner.submit must be called in the thread that owns the runner"
             )
+
+
+@dataclass(frozen=True, kw_only=True)
+class ResourceKey:
+    """A stable application-wide reservation, not a tab generation."""
+    resources: tuple[str, ...]
+    writing: bool = True
+    exclusive: bool = False
+    validate: Callable[[], None] | None = field(default=None, compare=False, repr=False)
+
+
+class TaskRunnerScope:
+    """Per-tab read keys, signals and lifecycle over one TaskRunner.
+
+    Resource reservations are shared across scopes; read purposes are namespaced
+    by a never-reused owner id. The controller's session and request tokens
+    distinguish successive generations and purposes inside the owner.
+    """
+
+    def __init__(self, runner: TaskRunner, owner_id: int):
+        self.runner = runner
+        self.owner_id = owner_id
+        self._numbers = count(1)
+        self._requests = count(1)
+        self.generation = 0
+        self._read_guard: Callable[[], None] | None = None
+
+    def set_read_guard(self, guard: Callable[[], None] | None) -> None:
+        self._read_guard = guard
+
+    def _local(self, key: str) -> str:
+        return f"tab:{self.owner_id}:{key}"
+
+    def submit(self, work, *, name="", key: str | ResourceKey | None = None):
+        reservation = key if isinstance(key, ResourceKey) else None
+        local = (
+            f"reservation:{next(self._numbers)}"
+            if reservation is not None or key is None else key
+        )
+        guard = reservation.validate if reservation is not None else self._read_guard
+        if name in {"git-environment", "open-repository", "probe-repository", "init-repository", "clone-repository"}:
+            guard = reservation.validate if reservation is not None else None
+        if guard is not None:
+            def checked():
+                guard()
+                return work()
+        else:
+            checked = work
+        task = self.runner.submit(
+            checked, name=name, key=self._local(local),
+            resources=reservation.resources if reservation else (),
+            exclusive=reservation.exclusive if reservation else False,
+            owner_id=self.owner_id, writing=reservation.writing if reservation else False,
+        )
+        if task is not None:
+            task.context_token = (self.owner_id, self.generation, next(self._requests), task.name)
+        return task
+
+    def active_task(self, key: str):
+        return self.runner.active_task(self._local(key))
+
+    def is_running(self, key: str | ResourceKey) -> bool:
+        if isinstance(key, ResourceKey):
+            return self.runner.resources_busy(key.resources, exclusive=key.exclusive)
+        return self.runner.is_running(self._local(key))
+
+    def active_tasks(self) -> tuple[BackgroundTask, ...]:
+        return tuple(task for task in self.runner.active_tasks() if task.owner_id == self.owner_id)
+
+    def has_writes(self) -> bool:
+        return any(task.writing for task in self.active_tasks())
+
+    def wait_for_done(self, msecs: int = -1) -> bool:
+        return self.runner.wait_for_done(msecs)

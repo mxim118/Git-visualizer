@@ -39,6 +39,7 @@ from git_visualizer.application.errors import (
     RemoteTrackingBranchNotFoundError,
     RepositoryInitError,
     RepositoryOpenError,
+    RepositoryLocationChangedError,
     RevertUnavailableError,
     TagAlreadyExistsError,
     TagNotFoundError,
@@ -225,6 +226,8 @@ def user_message(error: BaseException) -> str:
         )
     if isinstance(error, RepositoryInitError):
         return f"Не удалось создать Git-репозиторий: «{error.path}»."
+    if isinstance(error, RepositoryLocationChangedError):
+        return "Репозиторий по этому пути изменился или недоступен. Закройте вкладку и откройте нужную рабочую копию заново. Действие не начато."
     if isinstance(error, RepositoryOpenError):
         return f"Не удалось открыть репозиторий: «{error.path}»."
     if isinstance(error, DiscardStateChangedError):

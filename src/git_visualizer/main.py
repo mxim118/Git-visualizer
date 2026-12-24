@@ -34,12 +34,14 @@ from git_visualizer.presentation.controllers.repository_controller import (
     RepositoryController,
 )
 from git_visualizer.presentation.settings import AppSettings
-from git_visualizer.presentation.windows.main_window import MainWindow
+from git_visualizer.presentation.windows.tabbed_main_window import TabbedMainWindow
+from git_visualizer.presentation.workers.task_runner import TaskRunner, TaskRunnerScope
 
 
-def build_repository_controller() -> RepositoryController:
+def build_repository_controller(*, runner: GitRunner | None = None,
+                                task_runner: TaskRunnerScope | None = None) -> RepositoryController:
     """Создаёт контроллер с настоящими Git-сервисами."""
-    runner = GitRunner()
+    runner = runner or GitRunner()
 
     def factory(path: Path) -> GitRepository:
         return GitRepository(runner, path)
@@ -59,6 +61,17 @@ def build_repository_controller() -> RepositoryController:
         remote_service=RemoteService(git_repository_factory),
         identity_service=IdentityService(git_repository_factory),
         git_environment_service=GitEnvironmentService(runner),
+        task_runner=task_runner,
+    )
+
+
+def build_main_window(settings: AppSettings | None = None) -> TabbedMainWindow:
+    """One pool and shared Git process runner for all repository contexts."""
+    tasks = TaskRunner()
+    git = GitRunner()
+    return TabbedMainWindow(
+        lambda: build_repository_controller(runner=git, task_runner=tasks.scope()),
+        settings or AppSettings.from_default(), tasks,
     )
 
 
@@ -74,7 +87,7 @@ def main() -> int:
     app.setApplicationName("GitVisualizer")
     app.setApplicationVersion(__version__)
 
-    window = MainWindow(build_repository_controller(), AppSettings.from_default())
+    window = build_main_window()
     window.show()
 
     return app.exec()

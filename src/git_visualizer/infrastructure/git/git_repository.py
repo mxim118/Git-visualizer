@@ -1429,6 +1429,11 @@ class GitRepository:
         result = self._run(["rev-parse", "--show-toplevel"])
         return Path(result.stdout.removesuffix("\n"))
 
+    def get_repository_location(self):
+        from git_visualizer.infrastructure.git.repository_location import read_location
+
+        return read_location(self._runner, self._path)
+
     def get_reset_evidence(self, *, oid: str, mode: ResetMode, timeout: float) -> str:
         return reset_evidence(self._path, self._run, oid, mode, timeout)
 
@@ -2446,6 +2451,16 @@ class GitRepository:
         text, truncated = _truncate_diff(raw, max_chars)
         return Diff(path=path, old_path=old_path, text=text, is_truncated=truncated,
                     base_commit_hash=base_hash)
+
+    def has_operation_markers(self) -> bool:
+        """Closing a view needs marker presence, not status or object reads."""
+        for path in self._read_operation_markers(timeout=30.0).values():
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                continue
+            return True
+        return False
 
     def get_operation_state(
         self, *, timeout: float

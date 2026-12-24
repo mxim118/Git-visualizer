@@ -12,7 +12,7 @@ commit и открывает его тем же сценарием. Ожидае
 import ipaddress
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PureWindowsPath
 from tempfile import TemporaryDirectory
 from unicodedata import category
@@ -33,10 +33,12 @@ from git_visualizer.application.errors import (
     PathIsNotDirectoryError,
     RepositoryCloneError,
     RepositoryOpenError,
+    RepositoryLocationChangedError,
     UnsafeRepositoryError,
 )
 from git_visualizer.application.ports import GitRepositoryFactory
 from git_visualizer.domain.models import Remote, Repository
+from git_visualizer.domain.models.repository_location import OpenedRepository, RepositoryLocation
 from git_visualizer.infrastructure.git.git_errors import (
     GitCommandError,
     GitError,
@@ -115,6 +117,60 @@ class RepositoryService:
             current_branch=root_git.get_current_branch(),
             head_commit=root_git.get_head_commit(),
         )
+
+    def open_context(self, path: str | os.PathLike[str]) -> OpenedRepository:
+        return self.context_for(self.open_repository(path))
+
+    def context_for(self, repository: Repository) -> OpenedRepository:
+        location = self._git_repository_factory(repository.path).get_repository_location()
+        if repository.path.resolve(strict=True) != location.worktree.path:
+            raise RepositoryLocationChangedError("Repository root changed", path=repository.path)
+        root = location.worktree.path
+        return OpenedRepository(
+            repository=replace(repository, path=root, name=root.name or str(root)),
+            location=location,
+        )
+
+    def verify_location(self, expected: RepositoryLocation) -> None:
+        """Re-read physical Git metadata identity immediately before a command that writes."""
+        path = expected.worktree.path
+        try:
+            live = self._git_repository_factory(path).get_repository_location()
+        except (OSError, GitError, RuntimeError, ValueError) as error:
+            raise RepositoryLocationChangedError("Repository identity is unavailable", path=path) from error
+        if live != expected:
+            raise RepositoryLocationChangedError("Repository location changed", path=path)
+
+    def verify_directories(self, expected: RepositoryLocation) -> None:
+        """Cheap read guard; write operations always repeat the full Git probe."""
+        for item in (expected.worktree, expected.git_dir, expected.common_dir):
+            try:
+                current = item.path.stat()
+            except OSError as error:
+                raise RepositoryLocationChangedError("Repository directory disappeared", path=expected.worktree.path) from error
+            if (current.st_dev, current.st_ino) != item.key:
+                raise RepositoryLocationChangedError("Repository directory changed", path=expected.worktree.path)
+        # Linked/separate worktrees have a small .git pointer; the common-dir
+        # pointer can also be retargeted while all former directories still exist.
+        try:
+            def pointer(path: Path, prefix: bytes = b"") -> Path:
+                with path.open("rb") as stream:
+                    raw = stream.read(65537)
+                if len(raw) > 65536 or not raw.startswith(prefix):
+                    raise ValueError("Invalid repository pointer")
+                value = raw[len(prefix):].removesuffix(b"\n").removesuffix(b"\r")
+                if not value or b"\x00" in value or b"\n" in value or b"\r" in value:
+                    raise ValueError("Invalid repository pointer")
+                return (path.parent / Path(value.decode("utf-8", errors="strict"))).resolve(strict=True)
+
+            entry = expected.worktree.path / ".git"
+            git_dir = entry.resolve(strict=True) if entry.is_dir() else pointer(entry, b"gitdir: ")
+            common_pointer = git_dir / "commondir"
+            common = pointer(common_pointer) if common_pointer.exists() else git_dir
+            if git_dir != expected.git_dir.path or common != expected.common_dir.path:
+                raise ValueError("Repository metadata pointer changed")
+        except (OSError, RuntimeError, ValueError, UnicodeError) as error:
+            raise RepositoryLocationChangedError("Repository metadata changed", path=expected.worktree.path) from error
 
     def init_repository(
         self, path: str | os.PathLike[str], *, confirmed: bool = False

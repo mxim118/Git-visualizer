@@ -32,6 +32,10 @@ INIT_CONFIRMATION_DIRECTORY_MISSING = "missing"
 INIT_CONFIRMATION_DIRECTORY_NOT_EMPTY = "not_empty"
 
 
+class RepositoryLocationChangedError(RepositoryOpenError):
+    """The selected path no longer identifies the confirmed worktree."""
+
+
 class AmendUnavailableError(ValueError):
     """Предусловие изменения текущего HEAD не выполнено."""
 

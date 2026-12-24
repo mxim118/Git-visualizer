@@ -362,8 +362,16 @@ class MainWindow(QMainWindow):
         controller: RepositoryController,
         settings: AppSettings,
         parent: QWidget | None = None,
+        *,
+        tab_host=None,
+        check_git: bool = True,
     ) -> None:
         super().__init__(parent)
+        self._tab_host = tab_host
+        self._tab_notifications = []
+        self._tab_hidden_dialogs = []
+        if tab_host is not None:
+            self.setWindowFlags(Qt.WindowType.Widget)
         self._controller = controller
         self._branch_review_dialog = None
         self._reset_dialog = None
@@ -378,7 +386,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(_WINDOW_TITLE)
         self.resize(1280, 800)
         geometry = settings.window_geometry()
-        if geometry is not None:
+        if geometry is not None and tab_host is None:
             self.restoreGeometry(geometry)
 
         self.start_screen = StartScreen(self)
@@ -516,7 +524,70 @@ class MainWindow(QMainWindow):
         self._connect_signals()
         self.statusBar().showMessage("Проверка Git…")
         self.stack.setCurrentWidget(self.start_screen)
-        self._controller.check_git_environment()
+        if check_git:
+            self._controller.check_git_environment()
+
+    def _active_tab(self) -> bool:
+        return self._tab_host is None or self._tab_host.is_interactive(self)
+
+    def _defer_tab_message(self, callback) -> None:
+        self._tab_notifications.append(callback)
+        self._tab_host.mark_attention(self)
+
+    def deactivate_tab(self) -> None:
+        """Hide owner-bound dialogs; invalidate write previews, not Git operations."""
+        from shiboken6 import isValid
+
+        self._tab_hidden_dialogs.clear()
+        visible = tuple(dialog for dialog in self.findChildren(QDialog) if dialog.isVisible())
+        previews = (self._branch_review_dialog, self._reset_dialog)
+        for dialog in previews:
+            if dialog is not None and dialog in visible:
+                dialog.close()
+                if isValid(dialog) and dialog.isVisible():  # a running write may reject dialog close
+                    dialog.hide()
+        if self.operation_dialog in visible:
+            self.operation_dialog.close()
+            self.operation_dialog.hide()
+        # Snapshot the visible set before hiding parents; a nested file viewer
+        # must not disappear permanently merely because its tree was hidden.
+        for dialog in visible:
+            if isValid(dialog) and dialog not in (*previews, self.operation_dialog):
+                self._tab_hidden_dialogs.append(dialog)
+                dialog.hide()
+
+    def activate_tab(self) -> None:
+        from shiboken6 import isValid
+
+        dialogs, self._tab_hidden_dialogs = self._tab_hidden_dialogs, []
+        for dialog in dialogs:
+            if isValid(dialog):
+                dialog.show()
+        QTimer.singleShot(0, self._flush_tab_notifications)
+
+    def _flush_tab_notifications(self) -> None:
+        if self._closing or not self._active_tab():
+            return
+        if self._tab_notifications:
+            callback = self._tab_notifications.pop(0)
+            callback()
+            if self._tab_notifications:
+                QTimer.singleShot(0, self._flush_tab_notifications)
+
+    def has_tab_draft(self) -> bool:
+        return bool(self.commit_overlay.message or
+                    self.workspace_page.changes_panel.stash_panel.message_edit.text())
+
+    def retire_tab(self) -> None:
+        """Detach the view; pending readers retain their original controller until finished."""
+        self._closing = True
+        self._tab_notifications.clear()
+        self._tab_hidden_dialogs.clear()
+        self._controller.close_repository()
+        for dialog in self.findChildren(QDialog):
+            dialog.close()
+            dialog.hide()
+        self.hide()
 
     @property
     def selected_commit_hash(self) -> str | None:
@@ -1103,7 +1174,10 @@ class MainWindow(QMainWindow):
             str(Path.home()),
         )
         if path:
-            self._controller.open_repository(path)
+            if self._tab_host is not None:
+                self._tab_host.request_open(path)
+            else:
+                self._controller.open_repository(path)
 
     def _choose_new_repository(self) -> None:
         """Выбирает папку для нового репозитория и запускает Init (FR-REPO-08)."""
@@ -1151,7 +1225,10 @@ class MainWindow(QMainWindow):
         ``confirmed=True`` используется только после показа диалога с полным
         путём; сама проверка непустой папки остаётся в Application Service.
         """
-        self._controller.init_repository(path, confirmed=confirmed)
+        if self._tab_host is not None and self._controller.repository is not None:
+            self._tab_host.begin_init(path, confirmed=confirmed)
+        else:
+            self._controller.init_repository(path, confirmed=confirmed)
 
     def _open_recent_repository(self, path: str) -> None:
         """Открывает репозиторий из списка недавних, проверяя, что папка на месте.
@@ -1172,18 +1249,25 @@ class MainWindow(QMainWindow):
                 "списка недавних репозиториев.",
             )
             return
-        self._controller.open_repository(path)
+        if self._tab_host is not None:
+            self._tab_host.request_open(path)
+        else:
+            self._controller.open_repository(path)
 
     def _remember_recent_repository(self, path: str) -> None:
         """Добавляет путь в недавние (первым) и сразу сохраняет на диск."""
         repositories = self._settings.add_recent_repository(path)
         self._settings.sync()
         self.start_screen.set_recent_repositories(repositories)
+        if self._tab_host is not None:
+            self._tab_host.sync_recents()
 
     def _forget_recent_repository(self, path: str) -> None:
         repositories = self._settings.remove_recent_repository(path)
         self._settings.sync()
         self.start_screen.set_recent_repositories(repositories)
+        if self._tab_host is not None:
+            self._tab_host.sync_recents()
 
     def _open_settings_dialog(self) -> None:
         """Открывает диалог настроек; изменения применяются и сохраняются."""
@@ -1196,7 +1280,10 @@ class MainWindow(QMainWindow):
         """Сохраняет лимит загрузки коммитов и передаёт его контроллеру."""
         self._settings.set_history_limit(limit)
         self._settings.sync()
-        self._controller.set_history_limit(limit)
+        if self._tab_host is not None:
+            self._tab_host.apply_history_limit(limit)
+        else:
+            self._controller.set_history_limit(limit)
         self.statusBar().showMessage(f"Лимит загрузки коммитов: {limit}.")
 
     # --- настройки remote ---
@@ -1482,7 +1569,8 @@ class MainWindow(QMainWindow):
 
     def _save_settings(self) -> None:
         """Сохраняет геометрию, панели и точное положение графа при закрытии."""
-        self._settings.set_window_geometry(self.saveGeometry())
+        if self._tab_host is None:
+            self._settings.set_window_geometry(self.saveGeometry())
         main_state, body_state = self.workspace_page.panel_state()
         self._settings.set_main_splitter_state(main_state)
         self._settings.set_body_splitter_state(body_state)
@@ -1493,6 +1581,7 @@ class MainWindow(QMainWindow):
 
     def _open_reset(self, oid):
         if self._reset_dialog is not None:
+            self._reset_dialog.show()
             self._reset_dialog.raise_()
             self._reset_dialog.activateWindow()
             return
@@ -1587,7 +1676,10 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("История уже загружается…")
 
     def _close_repository(self) -> None:
-        self._controller.close_repository()
+        if self._tab_host is not None:
+            self._tab_host.request_close_pane(self)
+        else:
+            self._controller.close_repository()
 
     def _refresh_changes(self) -> None:
         """Ручное обновление состояния рабочей директории (кнопка панели Changes)."""
@@ -1710,7 +1802,10 @@ class MainWindow(QMainWindow):
         if isinstance(error, InitConfirmationRequiredError):
             self.statusBar().showMessage("Ожидание подтверждения создания репозитория…")
             if self._confirm_repository_init(error):
-                self._start_repository_init(str(error.path), confirmed=True)
+                if self._tab_host is not None:
+                    QTimer.singleShot(0, lambda: self._start_repository_init(str(error.path), confirmed=True))
+                else:
+                    self._start_repository_init(str(error.path), confirmed=True)
             else:
                 self.statusBar().showMessage("Создание репозитория отменено.")
             return
@@ -2693,6 +2788,8 @@ class MainWindow(QMainWindow):
         пользователь получает сообщение о блокировке в отдельном окне.
         """
         def guarded(*args, **kwargs):
+            if not self._active_tab():
+                return None
             if operation_blocks_writes(self._operation_state):
                 self._announce_operation_blocks_writes()
                 return None
@@ -2713,6 +2810,10 @@ class MainWindow(QMainWindow):
             self._refresh_changes()
 
     def _open_operation_dialog(self) -> None:
+        if not self._active_tab():
+            if self._tab_host is not None:
+                self._tab_host.mark_attention(self)
+            return
         if self._operation_state is None:
             return
         self.operation_dialog.show()
@@ -2821,10 +2922,14 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(message)
 
     def _on_mark_resolved_requested(self, path: str) -> None:
+        if not self._active_tab():
+            return
         if not self._controller.mark_conflict_resolved(path):
             self._announce_changes_busy()
 
     def _on_operation_continue_requested(self) -> None:
+        if not self._active_tab():
+            return
         state = self._operation_state
         if state is None or not state.can_continue:
             return
@@ -2835,6 +2940,8 @@ class MainWindow(QMainWindow):
             self._announce_changes_busy()
 
     def _on_operation_skip_requested(self) -> None:
+        if not self._active_tab():
+            return
         state = self._operation_state
         if state is None or not state.can_skip:
             return
@@ -2845,6 +2952,8 @@ class MainWindow(QMainWindow):
             self._announce_changes_busy()
 
     def _on_operation_abort_requested(self) -> None:
+        if not self._active_tab():
+            return
         state = self._operation_state
         if state is None or not state.can_abort:
             return
@@ -3129,6 +3238,9 @@ class MainWindow(QMainWindow):
         self._show_error("Не удалось подготовить отмену изменений", failure.exception)
 
     def _on_discard_prepared(self, plan: DiscardPlan) -> None:
+        if not self._active_tab():
+            self.statusBar().showMessage("Подтверждение отменено при переключении вкладки.")
+            return
         files = plan.changes
         if not self._confirm_discard(plan.confirmation_files, has_head=plan.state.head is not None):
             return
@@ -3646,6 +3758,7 @@ class MainWindow(QMainWindow):
 
     def _open_branch_review(self, ref, kind):
         if self._branch_review_dialog:
+            self._branch_review_dialog.show()
             self._branch_review_dialog.raise_()
             self._branch_review_dialog.activateWindow()
             return
@@ -3670,6 +3783,9 @@ class MainWindow(QMainWindow):
             return
 
         def confirm(error: BaseException | None) -> None:
+            if not self._active_tab():
+                self.statusBar().showMessage("Подтверждение слияния отменено при переключении вкладки.")
+                return
             if error is not None:
                 self._show_error("Слияние недоступно", error)
                 return
@@ -4954,6 +5070,9 @@ class MainWindow(QMainWindow):
         if self._closing:
             # Окно закрывается: модальный диалог заблокировал бы завершение.
             return
+        if not self._active_tab():
+            self._defer_tab_message(lambda: self._show_notice(title, message))
+            return
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Information)
         box.setWindowTitle(title)
@@ -5084,6 +5203,9 @@ class MainWindow(QMainWindow):
             # Ошибка фоновой операции при закрытии: диалог не открывается, иначе
             # он остановил бы завершение приложения. Технические подробности
             # остаются в TaskFailure до конца жизни задачи.
+            return
+        if not self._active_tab():
+            self._defer_tab_message(lambda: self._show_error(title, error, message=message, init_suggestion_path=init_suggestion_path))
             return
         parent = self
         blocked_write = isinstance(error, OperationWriteBlockedError)

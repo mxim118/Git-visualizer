@@ -1,0 +1,422 @@
+"""One application window with independent, owner-bound repository panes."""
+
+from pathlib import Path
+from collections.abc import Callable
+
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer
+from PySide6.QtWidgets import (
+    QApplication, QFileDialog, QHBoxLayout, QMainWindow, QMessageBox,
+    QPushButton, QSizePolicy, QStackedWidget, QTabBar, QVBoxLayout, QWidget,
+)
+
+from git_visualizer.application.errors import NotAGitRepositoryError
+from git_visualizer.domain.models.repository_location import OpenedRepository
+from git_visualizer.presentation.controllers.repository_controller import RepositoryController
+from git_visualizer.presentation.settings import AppSettings
+from git_visualizer.presentation.windows.main_window import MainWindow as RepositoryPane
+from git_visualizer.presentation.workers.task_runner import TaskRunner
+
+
+MAX_OPEN_TABS = 12
+
+
+class TabbedMainWindow(QMainWindow):
+    """The visible window. Each pane owns the existing full workspace and controller.
+
+    Panes are child widgets, not separate top-level application windows. A
+    candidate is checked before a pane is added or an existing pane is selected.
+    Workers never change the selected pane; a retired pane retains its
+    controller until pending readers have finished and stale deliveries are
+    dropped by that controller's generation guards.
+    """
+
+    def __init__(
+        self, controller_factory: Callable[[], RepositoryController],
+        settings: AppSettings, runner: TaskRunner,
+    ):
+        super().__init__()
+        self._factory = controller_factory
+        self._settings = settings
+        self.runner = runner
+        self._tabs: list[RepositoryPane] = []
+        self._start_pane: RepositoryPane | None = None
+        self._active: RepositoryPane | None = None
+        self._retired: list[RepositoryPane] = []
+        self._pending_closes: set[RepositoryPane] = set()
+        self._pending_open = False
+        self._closing_requested = False
+        self._accepted_close = False
+        self._probe = controller_factory()
+        self.setWindowTitle("Git Visualizer")
+        self.resize(1280, 800)
+        if settings.window_geometry() is not None:
+            self.restoreGeometry(settings.window_geometry())
+
+        central = QWidget(self)
+        layout = QVBoxLayout(central)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self.tab_row = QWidget(central)
+        row = QHBoxLayout(self.tab_row)
+        row.setContentsMargins(4, 2, 4, 1)
+        row.setSpacing(3)
+        self.tab_bar = QTabBar(self.tab_row)
+        self.tab_bar.setObjectName("repository_tabs")
+        self.tab_bar.setAccessibleName("Вкладки репозиториев")
+        self.tab_bar.setTabsClosable(True)
+        self.tab_bar.setMovable(False)
+        self.tab_bar.setExpanding(False)
+        self.tab_bar.setUsesScrollButtons(True)
+        self.tab_bar.setElideMode(Qt.TextElideMode.ElideRight)
+        self.tab_bar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.plus_button = QPushButton("+", self.tab_row)
+        self.plus_button.setObjectName("add_repository_tab")
+        self.plus_button.setAccessibleName("Открыть репозиторий")
+        self.plus_button.setToolTip("Открыть репозиторий")
+        self.plus_button.setFixedWidth(34)
+        row.addWidget(self.tab_bar, 1)
+        row.addWidget(self.plus_button)
+        layout.addWidget(self.tab_row)
+        self.pages = QStackedWidget(central)
+        self.pages.setObjectName("repository_tab_pages")
+        layout.addWidget(self.pages, 1)
+        self.setCentralWidget(central)
+        self.tab_bar.currentChanged.connect(self._activate)
+        self.tab_bar.tabCloseRequested.connect(self.request_close_tab)
+        self.plus_button.clicked.connect(self.choose_repository)
+        self._cleanup_timer = QTimer(self)
+        self._cleanup_timer.setInterval(100)
+        self._cleanup_timer.timeout.connect(self._collect_retired)
+        self._show_start()
+
+    @property
+    def panes(self) -> tuple[RepositoryPane, ...]:
+        return tuple(self._tabs)
+
+    @property
+    def active_pane(self) -> RepositoryPane:
+        return self._active
+
+    @property
+    def controller(self) -> RepositoryController:
+        return self.active_pane.controller
+
+    @property
+    def workspace_page(self):
+        return self.active_pane.workspace_page
+
+    @property
+    def start_screen(self):
+        return self._get_start().start_screen
+
+    @property
+    def tab_count(self) -> int:
+        return len(self._tabs)
+
+    def is_interactive(self, pane: RepositoryPane) -> bool:
+        # A user-initiated Init/Clone on the not-yet-promoted start owner may
+        # need its own confirmation or result, even if a tab remains visible.
+        return pane is self._active or (
+            pane is self._start_pane and any(
+                n in {"init-repository", "clone-repository"}
+                for n in pane.controller.active_task_names()
+            )
+        )
+
+    def mark_attention(self, pane: RepositoryPane) -> None:
+        if pane not in self._tabs or pane is self._active:
+            return
+        i = self._tabs.index(pane)
+        repository = pane.controller.repository
+        if repository:
+            self.tab_bar.setTabText(i, repository.name + " •")
+            self.tab_bar.setTabToolTip(i, f"{repository.path}\nЕсть результат фоновой задачи")
+
+    def sync_recents(self) -> None:
+        paths = self._settings.recent_repositories()
+        for pane in [*self._tabs, self._start_pane]:
+            if pane is not None:
+                pane.start_screen.set_recent_repositories(paths)
+
+    def apply_history_limit(self, limit: int) -> None:
+        for pane in [*self._tabs, self._start_pane]:
+            if pane is not None:
+                pane.controller.set_history_limit(limit)
+
+    def _new_pane(self, *, check_git: bool) -> RepositoryPane:
+        pane = RepositoryPane(
+            self._factory(), self._settings, self.pages,
+            tab_host=self, check_git=check_git,
+        )
+        self.pages.addWidget(pane)
+        pane.controller.repository_opened.connect(
+            lambda _repo, owner=pane: self._register_opened(owner)
+        )
+        pane.controller.repository_initialized.connect(
+            lambda _repo, owner=pane: self._register_opened(owner)
+        )
+        return pane
+
+    def _get_start(self) -> RepositoryPane:
+        if self._start_pane is None:
+            self._start_pane = self._new_pane(check_git=True)
+        return self._start_pane
+
+    def _show_start(self) -> None:
+        pane = self._get_start()
+        previous = self._active
+        if previous is not None and previous is not pane:
+            previous.deactivate_tab()
+        self._active = pane
+        self.pages.setCurrentWidget(pane)
+        self.tab_row.hide()
+        self.setWindowTitle("Git Visualizer")
+        self.sync_recents()
+        pane.activate_tab()
+
+    def choose_repository(self) -> None:
+        if self._pending_open or self._closing_requested:
+            return
+        path = QFileDialog.getExistingDirectory(
+            self, "Выберите папку Git-репозитория", str(Path.home())
+        )
+        if path:
+            self.request_open(path)
+
+    def request_open(self, path: str) -> bool:
+        """The shared open entry, also for the future multi-directory drop."""
+        if self._pending_open or self._closing_requested:
+            return False
+        if self._start_pane and self._start_pane.controller.write_in_progress:
+            self._active.statusBar().showMessage("Дождитесь открытия создаваемого репозитория.")
+            return False
+        self._pending_open = True
+        self.plus_button.setEnabled(False)
+        if self._start_pane:
+            self._start_pane.start_screen.set_open_enabled(False)
+        self._active.statusBar().showMessage(f"Проверка репозитория: {path}…")
+        if not self._probe.probe_repository(
+            path, on_opened=self._candidate_ready, on_failed=self._candidate_failed
+        ):
+            self._finish_open()
+            return False
+        return True
+
+    def _finish_open(self) -> None:
+        self._pending_open = False
+        self.plus_button.setEnabled(not self._closing_requested)
+        if self._start_pane and not self._closing_requested:
+            self._start_pane.start_screen.set_open_enabled(True)
+
+    def _candidate_ready(self, result: OpenedRepository) -> None:
+        self._finish_open()
+        if self._closing_requested:
+            return
+        for index, pane in enumerate(self._tabs):
+            old = pane.controller.location
+            if old and old.tab_key == result.location.tab_key:
+                self._select(index)
+                pane.statusBar().showMessage("Репозиторий уже открыт.")
+                return
+            if old and old.worktree.path == result.location.worktree.path:
+                self._active.statusBar().showMessage(
+                    "Рабочая копия по этому пути изменилась. Закройте прежнюю вкладку."
+                )
+                return
+        if len(self._tabs) >= MAX_OPEN_TABS:
+            self._active.statusBar().showMessage(f"Достигнут предел: {MAX_OPEN_TABS} открытых вкладок.")
+            return
+        pane = self._get_start() if not self._tabs else self._new_pane(check_git=False)
+        pane.controller.adopt_repository(result)
+
+    def _candidate_failed(self, failure) -> None:
+        self._finish_open()
+        if self._closing_requested:
+            return
+        pane = self._active
+        pane.statusBar().showMessage("Не удалось открыть репозиторий.")
+        error = failure.exception
+        pane._show_error(
+            "Не удалось открыть репозиторий", error,
+            init_suggestion_path=error.path if isinstance(error, NotAGitRepositoryError) else None,
+        )
+
+    def begin_init(self, path: str, *, confirmed: bool = False) -> None:
+        if len(self._tabs) >= MAX_OPEN_TABS or self._pending_open or self._closing_requested:
+            self._active.statusBar().showMessage("Сейчас нельзя добавить новую вкладку.")
+            return
+        pane = self._get_start()
+        if not pane.controller.write_in_progress:
+            pane.controller.init_repository(path, confirmed=confirmed)
+
+    def _register_opened(self, pane: RepositoryPane) -> None:
+        if pane in self._tabs:
+            return
+        if pane.controller.location is None or self._closing_requested:
+            return
+        if pane is self._start_pane:
+            self._start_pane = None
+        self._tabs.append(pane)
+        repo = pane.controller.repository
+        with QSignalBlocker(self.tab_bar):
+            i = self.tab_bar.addTab(repo.name)
+            self.tab_bar.setTabToolTip(i, str(repo.path))
+            self.tab_bar.setTabData(i, pane.controller.task_scope.owner_id)
+            for position in (QTabBar.ButtonPosition.LeftSide, QTabBar.ButtonPosition.RightSide):
+                button = self.tab_bar.tabButton(i, position)
+                if button is not None:
+                    button.setToolTip("Закрыть вкладку")
+                    button.setAccessibleName(f"Закрыть вкладку {repo.name}")
+        self.tab_row.show()
+        self._select(len(self._tabs) - 1)
+
+    def _select(self, index: int) -> None:
+        with QSignalBlocker(self.tab_bar):
+            self.tab_bar.setCurrentIndex(index)
+        self._activate(index)
+
+    def _activate(self, index: int) -> None:
+        if not 0 <= index < len(self._tabs) or self._closing_requested:
+            return
+        previous = self._active
+        pane = self._tabs[index]
+        # Never move a modal confirmation to another repository.
+        if previous is not pane and QApplication.activeModalWidget() is not None:
+            if previous in self._tabs:
+                with QSignalBlocker(self.tab_bar):
+                    self.tab_bar.setCurrentIndex(self._tabs.index(previous))
+            return
+        if previous is not None and previous is not pane:
+            previous.deactivate_tab()
+        self._active = pane
+        self.pages.setCurrentWidget(pane)
+        repo = pane.controller.repository
+        self.tab_bar.setTabText(index, repo.name)
+        self.tab_bar.setTabToolTip(index, str(repo.path))
+        self.setWindowTitle(f"Git Visualizer — {repo.name}")
+        if previous is not pane:
+            pane.activate_tab()
+
+    def request_close_tab(self, index: int) -> None:
+        if 0 <= index < len(self._tabs):
+            self.request_close_pane(self._tabs[index])
+
+    def request_close_pane(self, pane: RepositoryPane) -> bool:
+        if pane not in self._tabs or pane in self._pending_closes or self._closing_requested:
+            return False
+        if pane.controller.write_in_progress:
+            self._active.statusBar().showMessage("Во вкладке выполняется запись; её нельзя закрыть.")
+            return False
+        self._pending_closes.add(pane)
+        if not pane.controller.probe_close_operation(
+            on_checked=lambda state: self._finish_close_pane(pane, state),
+            on_failed=lambda _failure: self._finish_close_pane(pane, None, unknown=True),
+        ):
+            self._pending_closes.discard(pane)
+            return False
+        return True
+
+    def _confirm(self, title: str, message: str) -> bool:
+        return QMessageBox.question(
+            self, title, message, QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        ) == QMessageBox.StandardButton.Yes
+
+    def _finish_close_pane(self, pane, state, *, unknown=False):
+        self._pending_closes.discard(pane)
+        if pane not in self._tabs or self._closing_requested:
+            return
+        if pane.controller.write_in_progress:
+            self._active.statusBar().showMessage("Во вкладке выполняется запись; её нельзя закрыть.")
+            return
+        name = pane.controller.repository.name
+        if pane.has_tab_draft() and not self._confirm(
+            "Закрыть вкладку", f"Во вкладке «{name}» есть черновик. Закрыть её и потерять ввод?"
+        ):
+            return
+        if (state or unknown) and not self._confirm(
+            "Закрыть только представление",
+            f"Во вкладке «{name}» Git-операция активна или её состояние не удалось проверить. "
+            "Операция на диске не прерывается. Закрыть только представление?",
+        ):
+            return
+        if pane.controller.write_in_progress:
+            return
+        self._remove_pane(pane)
+
+    def _remove_pane(self, pane: RepositoryPane) -> None:
+        index = self._tabs.index(pane)
+        previous = self._active
+        pane._remember_graph_view()
+        pane.retire_tab()
+        self._tabs.remove(pane)
+        with QSignalBlocker(self.tab_bar):
+            self.tab_bar.removeTab(index)
+        self.pages.removeWidget(pane)
+        self._retired.append(pane)
+        if not self._tabs:
+            self._active = None
+            self._show_start()
+        elif previous is pane:
+            self._active = None
+            self._select(min(index, len(self._tabs) - 1))
+        else:
+            self._select(self._tabs.index(previous))
+        self._collect_retired()
+
+    def _collect_retired(self) -> None:
+        for pane in tuple(self._retired):
+            if not pane.controller.active_task_names():
+                self._retired.remove(pane)
+                pane.deleteLater()
+        if self._closing_requested and not self.runner.active_tasks():
+            self._accepted_close = True
+            self.close()
+        if self._retired or self._closing_requested:
+            if not self._cleanup_timer.isActive():
+                self._cleanup_timer.start()
+        else:
+            self._cleanup_timer.stop()
+
+    def closeEvent(self, event):
+        if self._accepted_close:
+            self._cleanup_timer.stop()
+            event.accept()
+            return
+        if self._closing_requested:
+            event.ignore()
+            return
+        owners = [p for p in [*self._tabs, self._start_pane] if p is not None]
+        if any(p.controller.write_in_progress for p in owners):
+            self._active.statusBar().showMessage("Дождитесь завершения записи перед выходом.")
+            event.ignore()
+            return
+        if any(p.has_tab_draft() for p in self._tabs) and not self._confirm(
+            "Закрыть приложение", "В открытых вкладках есть черновики. Закрыть приложение и потерять ввод?"
+        ):
+            event.ignore()
+            return
+        if any(p.controller.operation_state is not None for p in self._tabs) and not self._confirm(
+            "Закрыть только представления", "В открытых вкладках есть Git-операции. Они не будут прерваны. Закрыть приложение?"
+        ):
+            event.ignore()
+            return
+        self._settings.set_window_geometry(self.saveGeometry())
+        if self._active in self._tabs:
+            main_state, body_state = self._active.workspace_page.panel_state()
+            self._settings.set_main_splitter_state(main_state)
+            self._settings.set_body_splitter_state(body_state)
+        self._settings.sync()
+        self._closing_requested = True
+        self.tab_row.setEnabled(False)
+        self.pages.setEnabled(False)
+        for pane in owners:
+            pane._remember_graph_view()
+            pane.retire_tab()
+        self._settings.sync()
+        if not self.runner.active_tasks():
+            self._accepted_close = True
+            event.accept()
+        else:
+            event.ignore()
+            self._cleanup_timer.start()

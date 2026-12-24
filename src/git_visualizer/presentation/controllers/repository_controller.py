@@ -18,6 +18,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from git_visualizer.application.errors import (
+    RepositoryLocationChangedError,
     AmendUnavailableError,
     InvalidSearchQueryError,
     SEARCH_QUERY_BRANCH,
@@ -67,6 +68,7 @@ from git_visualizer.application.services.remote_service import (
 from git_visualizer.application.services.tag_service import TagService
 from git_visualizer.domain.enums import IdentityScope
 from git_visualizer.domain.models.discard import DiscardPlan
+from git_visualizer.domain.models.repository_location import OpenedRepository, RepositoryLocation
 from git_visualizer.domain.models.branch import BranchTip, validate_branch_pair
 from git_visualizer.domain.models.comparison import BranchComparison
 from git_visualizer.domain.models.search import SearchFilters, SearchQuery
@@ -90,7 +92,9 @@ from git_visualizer.domain.models import (
     Tag,
 )
 from git_visualizer.infrastructure.git.git_errors import GitError
-from git_visualizer.presentation.workers.task_runner import TaskFailure, TaskRunner
+from git_visualizer.presentation.workers.task_runner import (
+    ResourceKey, TaskFailure, TaskRunner, TaskRunnerScope,
+)
 from .reset_flow import ResetFlow
 from .rebase_flow import RebaseFlow
 from .tree_flow import TreeFlow
@@ -327,7 +331,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         git_environment_service: GitEnvironmentService,
         snapshot_service: SnapshotService | None = None,
         history_limit: int = DEFAULT_HISTORY_LIMIT,
-        task_runner: TaskRunner | None = None,
+        task_runner: TaskRunner | TaskRunnerScope | None = None,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -347,6 +351,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         self._git_environment_service = git_environment_service
         self._history_limit = history_limit
         self._runner = task_runner or TaskRunner(self)
+        self._location: RepositoryLocation | None = None
         self._init_tree(snapshot_service)
         self._init_snapshot_file()
         self._historical_diff_number = 0
@@ -395,6 +400,86 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         self._rebase_busy = False
         self._awaiting_rebase_read = False
         self._rebase_read_failed = False
+
+    @property
+    def location(self) -> RepositoryLocation | None:
+        return self._location
+
+    @property
+    def task_scope(self) -> TaskRunnerScope | None:
+        return self._runner if isinstance(self._runner, TaskRunnerScope) else None
+
+    @property
+    def write_in_progress(self) -> bool:
+        scope = self.task_scope
+        return bool((scope and scope.has_writes()) or self.confirmed_write_busy
+                    or self.recovery_busy or self.rebase_write_busy)
+
+    def _set_location(self, location: RepositoryLocation | None) -> None:
+        self._location = location
+        if self.task_scope is not None:
+            self.task_scope.set_read_guard(
+                partial(self._repository_service.verify_directories, location) if location else None
+            )
+
+    def probe_repository(self, path: str, *, on_opened, on_failed) -> bool:
+        """Validate a candidate without changing the owner of the active view."""
+        task = self._runner.submit(
+            partial(self._repository_service.open_context, path),
+            name="probe-repository", key="probe-repository",
+        )
+        if task is None:
+            return False
+        task.succeeded.connect(on_opened)
+        task.failed.connect(on_failed)
+        return True
+
+    def probe_close_operation(self, *, on_checked, on_failed) -> bool:
+        repository, session = self._repository, self._session
+        if repository is None:
+            return False
+        task = self._runner.submit(
+            partial(self._operation_service.has_operation_markers, repository),
+            name="close-tab-state", key=f"close-tab:{session}",
+        )
+        if task is None:
+            return False
+        def deliver(markers_present):
+            if session == self._session and repository is self._repository:
+                on_checked(markers_present)
+            else:
+                on_failed(None)
+        task.succeeded.connect(deliver)
+        task.failed.connect(on_failed)
+        return True
+
+    def adopt_repository(self, opened: OpenedRepository) -> None:
+        """A new owner adopts the successfully checked candidate, not another tab."""
+        session = self._begin_repository_session()
+        self.repository_opening.emit(str(opened.repository.path))
+        self._handle_repository_opened(session, opened)
+
+    def _destination_key(self, path: str, legacy: str) -> str | ResourceKey:
+        if self.task_scope is None:
+            return legacy
+        try:
+            destination = normcase(str(Path(path).resolve(strict=False)))
+        except (OSError, RuntimeError, ValueError):
+            destination = normcase(str(Path(path).absolute()))
+        return ResourceKey(resources=(f"destination:{destination}",))
+
+    def _open_candidate(self, path: str):
+        if self.task_scope is not None:
+            return self._repository_service.open_context(path)
+        return self._repository_service.open_repository(path)
+
+    def _init_candidate(self, path: str, *, confirmed: bool):
+        result = self._repository_service.init_repository(path, confirmed=confirmed)
+        return self._repository_service.context_for(result) if self.task_scope else result
+
+    def _clone_candidate(self, *, source: str, destination: str):
+        result = self._repository_service.clone_repository(source=source, destination=destination)
+        return self._repository_service.context_for(result) if self.task_scope else result
 
     @property
     def repository(self) -> Repository | None:
@@ -471,10 +556,13 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         self.close_repository_tree(self._tree_view)
         self.close_snapshot_file(self._snapshot_file_view)
         self._snapshot_file_sources(None)
+        self._set_location(None)
         self.recovery_read_failed = False
         self.cancel_comparison()
         self.cancel_search()
         self._session += 1
+        if self.task_scope is not None:
+            self.task_scope.generation = self._session
         self._repository = None
         self._workspace = None
         self._changes = ()
@@ -496,7 +584,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         self.repository_opening.emit(path)
 
         task = self._runner.submit(
-            partial(self._repository_service.open_repository, path),
+            partial(self._open_candidate, path),
             name="open-repository",
             key=f"open:{session}",
         )
@@ -517,17 +605,15 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         """
         if self._rebase_busy or self.recovery_busy or self.confirmed_write_busy:
             return
+        key = self._destination_key(path, f"init:{self._session+1}")
+        if self._runner.is_running(key):
+            return
         session = self._begin_repository_session()
         self.repository_init_started.emit(path)
 
         task = self._runner.submit(
-            partial(
-                self._repository_service.init_repository,
-                path,
-                confirmed=confirmed,
-            ),
-            name="init-repository",
-            key=f"init:{session}",
+            partial(self._init_candidate, path, confirmed=confirmed),
+            name="init-repository", key=key,
         )
         if task is None:
             return
@@ -540,12 +626,16 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         """Клонирует в фоне и передаёт открытую модель обычному обработчику."""
         if self._rebase_busy or self.recovery_busy or self.confirmed_write_busy:
             return False
+        if self.task_scope is not None:
+            self.task_scope.generation = self._session + 1
         task = self._runner.submit(
-            partial(self._repository_service.clone_repository, source=source, destination=destination),
+            partial(self._clone_candidate, source=source, destination=destination),
             name="clone-repository",
-            key="clone-repository",
+            key=self._destination_key(destination, "clone-repository"),
         )
         if task is None:
+            if self.task_scope is not None:
+                self.task_scope.generation = self._session
             return False
         session = self._begin_repository_session()
         task.succeeded.connect(partial(self._handle_repository_opened, session))
@@ -877,7 +967,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
 
     def close_repository(self) -> None:
         """Закрывает текущий репозиторий; результаты старых задач игнорируются."""
-        if self._rebase_busy or self.recovery_busy or self.confirmed_write_busy:
+        if self._rebase_busy or self.recovery_busy or self.confirmed_write_busy or self.write_in_progress:
             return
         self.close_branch_review(self._branch_review_view)
         self.close_reset(self._reset_view)
@@ -885,10 +975,13 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         self.close_repository_tree(self._tree_view)
         self.close_snapshot_file(self._snapshot_file_view)
         self._snapshot_file_sources(None)
+        self._set_location(None)
         self.recovery_read_failed = False
         self.cancel_comparison()
         self.cancel_search()
         self._session += 1
+        if self.task_scope is not None:
+            self.task_scope.generation = self._session
         self._repository = None
         self._workspace = None
         self._changes = ()
@@ -2303,7 +2396,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         task = self._runner.submit(
             partial(self._guard_write, repository, work),
             name=f"identity-update-{scope.value}",
-            key=self._write_key(repository),
+            key=self._write_key(repository, global_config=scope is IdentityScope.GLOBAL),
         )
         if task is None:
             return False
@@ -2806,10 +2899,13 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         self.search_failed.emit(failure)
 
     def _handle_repository_opened(
-        self, session: int, repository: Repository
+        self, session: int, repository: Repository | OpenedRepository
     ) -> None:
         if session != self._session:
             return
+        if isinstance(repository, OpenedRepository):
+            self._set_location(repository.location)
+            repository = repository.repository
         self._repository = repository
         self.repository_opened.emit(repository)
         self._load_workspace()
@@ -2821,10 +2917,13 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         self.open_failed.emit(failure)
 
     def _handle_repository_initialized(
-        self, session: int, repository: Repository
+        self, session: int, repository: Repository | OpenedRepository
     ) -> None:
         if session != self._session:
             return
+        if isinstance(repository, OpenedRepository):
+            self._set_location(repository.location)
+            repository = repository.repository
         self._repository = repository
         self.repository_initialized.emit(repository)
         self._load_workspace()
@@ -3364,6 +3463,8 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         self.cancel_comparison()
         self.cancel_search()
         self._session += 1
+        if self.task_scope is not None:
+            self.task_scope.generation = self._session
         session = self._session
         self._branch_review_ticket = self._recovery_ticket = self._reset_preview = None
         self._branch_review_request += 1
@@ -3397,7 +3498,14 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
 
     def _open_and_load(self, path: Path, *, history_limit: int) -> WorkspaceData:
         """Worker-функция: переоткрывает репозиторий и собирает данные для окна."""
-        repository = self._repository_service.open_repository(str(path))
+        expected = self._location
+        if expected is not None:
+            opened = self._repository_service.open_context(str(path))
+            if opened.location != expected:
+                raise RepositoryLocationChangedError("Repository location changed", path=path)
+            repository = opened.repository
+        else:
+            repository = self._repository_service.open_repository(str(path))
         return self._load_data(repository, history_limit=history_limit)
 
     def _handle_reloaded_workspace(
@@ -3435,7 +3543,21 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
             None,
         )
 
-    def _write_key(self, repository: Repository) -> str:
+    def _write_key(self, repository: Repository, *, global_config: bool = False) -> str | ResourceKey:
+        if self.task_scope is not None:
+            location = self._location
+            if location is None:
+                def refuse():
+                    raise RepositoryLocationChangedError("Repository identity is unavailable", path=repository.path)
+                return ResourceKey(resources=("unknown-repository",), validate=refuse, exclusive=True)
+            work = location.worktree
+            common = location.common_dir
+            return ResourceKey(
+                resources=(f"worktree:{work.key}", f"git-common:{common.key}",
+                           f"destination:{normcase(str(work.path))}"),
+                exclusive=global_config,
+                validate=partial(self._repository_service.verify_location, location),
+            )
         # Keep the existing TaskRunner key for a write that outlives its session.
         self._write_keys = {
             path: key for path, key in self._write_keys.items()
