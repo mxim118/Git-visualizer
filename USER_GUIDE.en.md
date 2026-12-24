@@ -2,7 +2,7 @@
 
 > Russian version: [USER_GUIDE.md](USER_GUIDE.md)
 
-This guide covers Git Visualizer **0.5.0 from source**. The published **0.4.0** portable build does not include 0.5.0 features. See the [README](README.en.md) for both installation options.
+This guide covers Git Visualizer **v0.5.0**. The [README](README.en.md#installation) explains how to use the portable build or run from source.
 
 > Note: the application interface is currently in Russian. Interface element names in this
 > guide are English translations of the Russian labels.
@@ -11,15 +11,14 @@ This guide covers Git Visualizer **0.5.0 from source**. The published **0.4.0** 
 
 - The application runs on Windows 10/11 x64. Git 2.23 or newer is required in `PATH`; Python
   is not needed for the ready-made build.
-- The **0.4.0** portable build is distributed as a `.zip` archive with release
-  `v0.4.0`. Extract the archive and run `GitVisualizer.exe` from `GitVisualizer`.
+- Download the portable Windows ZIP from **Assets** on the [v0.5.0 release page](https://github.com/mxim118/Git-visualizer/releases/tag/v0.5.0).
+  Extract the archive and run `GitVisualizer.exe` from the `GitVisualizer` folder.
 - On startup the application checks Git. If Git is not found or its version is lower than
   2.23, the start screen shows a message offering to install or update Git
   (<https://git-scm.com/downloads>). The application does not close in that case.
 - The application never asks for or stores passwords and tokens: authentication is
   performed by Git's standard means (SSH keys, Git Credential Manager, credential helpers).
-  The 0.4.0 checks covered loopback transport timeouts. Authentication against
-  an external host is a separate check.
+  Authentication against an external Git host requires separate verification.
 
 ### If you downloaded the whole repository
 
@@ -113,7 +112,7 @@ panel back appears in the freed space.
 
 ### HEAD reflog
 
-**Available in the 0.5.0 source, not in the published 0.4.0 build.** If moving a branch makes a commit disappear from the graph, you can look it up among the previous positions of HEAD.
+If moving a branch makes a commit disappear from the graph, you can look it up among the previous positions of HEAD.
 
 1. Right-click a **blank area of the graph** and choose **Журнал HEAD** (HEAD reflog). Entries appear newest first. Choose **Ещё 100** for older entries. Each timestamp records the movement of HEAD, not when the commit was created.
 2. Select an entry. **Копировать полный OID** copies the full commit ID. To keep a reference to the commit, choose **Восстановить в новой ветке…** (recover in a new branch) and enter an unused name.
@@ -123,7 +122,7 @@ Reflog entries can expire. If Git reports **Коммит больше недос
 
 ### Reset the current branch
 
-In the 0.5.0 source, right-click the **target commit** and choose **Сбросить текущую ветку сюда…**. Check the branch, both full OIDs and separate staged, unstaged and untracked lists. Choose a mode explicitly:
+Right-click the **target commit** and choose **Сбросить текущую ветку сюда…**. Check the branch, both full OIDs and separate staged, unstaged and untracked lists. Choose a mode explicitly:
 
 - **Soft:** move the branch only; index and working files stay unchanged. Disabled when the target is already HEAD.
 - **Mixed:** move the branch and replace the index with the target tree; keep working files.
@@ -133,13 +132,13 @@ Mixed and Hard can discard changes even at the current HEAD. Reflog can recover 
 
 ### Rebase the current branch
 
-In the 0.5.0 source, right-click a **different local branch** in the branches panel and select **Перебазировать текущую на эту…**. The **current** branch is replayed; the selected branch is the base and is not moved. Save changes and remove untracked files from the worktree first. No automatic stash is used.
+Right-click a **different local branch** in the branches panel and select **Перебазировать текущую на эту…**. The **current** branch is replayed; the selected branch is the base and is not moved. Save changes and remove untracked files from the worktree first. No automatic stash is used.
 
 Review the direction and both full OIDs, then select **Перебазировать**. A fast-forward moves only the current branch; otherwise commits get new IDs, equivalent changes may be skipped and merges may be linearized. **Перенос не требуется** means the base is already contained in the current history. Changed tips require fresh confirmation. On a conflict, use the Git operation window to resolve and Continue, deliberately Skip, or Abort. Do not start the rebase again. Nothing is pushed.
 
 ### Push with an explicit lease
 
-In the 0.5.0 source, right-click the **current local branch** and choose **Принудительно отправить с проверкой…**. This is separate from ordinary Push. It needs one unambiguous upstream, an existing tracking ref and a single push destination. For a fresh view, manually Fetch, review history, then open a **new preview**. This action never fetches for you.
+Right-click the **current local branch** and choose **Принудительно отправить с проверкой…**. This is separate from ordinary Push. It needs one unambiguous upstream, an existing tracking ref and a single push destination. For a fresh view, manually Fetch, review history, then open a **new preview**. This action never fetches for you.
 
 Check the remote, destination branch, full source OID and expected remote OID (from the local tracking ref, not a live server query). Rewriting the branch can remove other people's commits from its history. Type the **exact destination branch name**, including case and slashes, then choose **Отправить с проверкой**. Changed HEAD, tracking ref or configuration invalidates the confirmation. On rejection review history; after a disconnect the outcome is unknown, so check the remote before considering a retry.
 
@@ -250,7 +249,7 @@ Actions:
 - **Discard Changes** — revert all uncommitted changes of the selected files. The
   operation is irreversible and always asks for confirmation; for untracked files the
   files themselves are deleted from disk. Conflicting files cannot be discarded this way.
-  In source builds after the v0.4.0 tag, selecting a folder expands it into its exact
+  Selecting a folder expands it into its exact
   non-ignored files for confirmation. If the selection, index or contents change,
   review the refreshed list and confirm again. Before the first commit, discarding a
   staged file removes it from the index but leaves it on disk.
@@ -337,9 +336,10 @@ branch. If Git reports a conflict, follow the steps below.
 2. Edit the conflicting files in your editor. Select each finished path and use
    **"Mark as resolved"**. In a rename/rename conflict, mark each listed entry separately.
    Use **"Refresh status"** after changes made in Git outside the app.
-3. Click **"Continue"** after resolving the conflicts. Cherry-pick and Revert need
-   staged changes to continue. An active Cherry-pick or Revert offers **"Skip"**,
-   including when the result is empty. Use **"Abort operation"** to ask Git to cancel
+3. Click **"Continue"** after resolving the conflicts. Cherry-pick, Revert and ordinary
+   Rebase require staged changes. For Rebase, also stage any remaining changes to
+   tracked files. All three operations offer **"Skip"**, including when the result is
+   empty. Use **"Abort operation"** to ask Git to cancel
    the operation. Skip and Abort require confirmation and can discard manual resolutions.
 
 Other write actions stay blocked until the operation ends. Handle unsupported operations
@@ -447,13 +447,13 @@ there is no automatic rollback.
 
 - In the top panel select a remote from the list (for Fetch and the first Push).
 - **Fetch** retrieves changes from the selected remote; remote-tracking branches and the
-  graph are updated. A regular Fetch does not include tags.
+  graph are updated. A regular Fetch can also pick up tags that point into the fetched history.
 - **Fetch Tags** is an explicit option: tick the **"Tags"** checkbox and click Fetch. All
   tags of the selected remote are fetched, including tags unreachable from fetched branches.
 - **Pull** is available only in a repository with commits and with a regular (not
-  `detached`) `HEAD`. It is executed as `git pull --ff-only`: if the branches have
-  diverged, nothing changes and a message is shown that fast-forward is not possible;
-  merge and rebase are not performed.
+  `detached`) `HEAD`. The app runs `git pull --ff-only --no-rebase`. If the branches have
+  diverged, the app reports that a fast-forward is impossible. The current branch stays
+  where it is, and remote-tracking refs may still update.
 - **Push** sends the current branch to its upstream. If no upstream is configured, the
   application asks you to choose a remote and performs the first Push with
   `--set-upstream`.

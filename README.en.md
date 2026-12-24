@@ -9,10 +9,9 @@ The application opens a local Git repository and shows the history of all local 
 remote-tracking branches, commit details, diffs and the working directory state, and lets
 you perform the main everyday operations without a terminal.
 
-> **Source version: 0.5.0. Published portable build: 0.4.0.**
-> Run from source for the 0.5.0 features. The ZIP instructions below are for the previous release.
+> [Download the v0.5.0 portable build for Windows x64 (ZIP)](https://github.com/mxim118/Git-visualizer/releases/tag/v0.5.0)
 
-**New in the 0.5.0 source:** the [HEAD reflog](USER_GUIDE.en.md#head-reflog) lets you find a commit no longer visible in the graph and create a branch at it without switching branches. [Reset the current branch](USER_GUIDE.en.md#reset-the-current-branch) offers Soft, Mixed and a separately confirmed Hard mode. [Rebase the current branch](USER_GUIDE.en.md#rebase-the-current-branch) onto another local branch without publishing it. The Git operation window lets you continue, skip a step, or abort a stopped ordinary rebase. [Force Push with Lease](USER_GUIDE.en.md#push-with-an-explicit-lease) uses the upstream OID you explicitly confirm.
+**New in v0.5.0:** the [HEAD reflog](USER_GUIDE.en.md#head-reflog) lets you find a commit no longer visible in the graph and create a branch at it without switching branches. [Reset the current branch](USER_GUIDE.en.md#reset-the-current-branch) offers Soft, Mixed and a separately confirmed Hard mode. [Rebase the current branch](USER_GUIDE.en.md#rebase-the-current-branch) onto another local branch without publishing it. The Git operation window lets you continue, skip a step, or abort a stopped ordinary rebase. [Force Push with Lease](USER_GUIDE.en.md#push-with-an-explicit-lease) uses the upstream OID you explicitly confirm.
 
 ## Features
 
@@ -45,12 +44,11 @@ Detailed usage is described in the [user guide](USER_GUIDE.en.md).
 
 ### Ready-made build (portable folder)
 
-The **0.4.0** portable build for Windows 10/11 x64 is distributed as a `.zip`
-archive with release `v0.4.0`. It requires Git 2.23+ in `PATH`.
+The **v0.5.0** portable build for Windows 10/11 x64 comes as a `.zip` archive.
+It requires Git 2.23+ in `PATH`.
 
-- open the repository's releases page
-  (<https://github.com/mxim118/Git-visualizer/releases>) and select the release tagged `v0.4.0`;
-- download the `.zip` archive attached to the release and unpack it into any folder — it
+- open [release v0.5.0](https://github.com/mxim118/Git-visualizer/releases/tag/v0.5.0);
+- download the portable ZIP from **Assets** and unpack it into any folder — it
   contains the `GitVisualizer` folder with `GitVisualizer.exe`;
 - run `GitVisualizer.exe`; to move it to another machine, copy the whole folder.
 
