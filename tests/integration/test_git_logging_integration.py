@@ -56,18 +56,21 @@ def test_real_git_status_and_log_are_logged_outside_repository(
     status_line = next(line for line in lines if " git status " in line)
     log_line = next(line for line in lines if " git log " in line)
 
-    assert f"cwd={repository}" in status_line
+    assert str(repository) not in status_line and "cwd=" not in status_line
     assert "duration_ms=" in status_line
     assert "exit=0" in status_line
-    assert "stdin=no" in status_line
+    assert "stdin=" not in status_line and "outcome=exit" in status_line
     assert re.search(r"duration_ms=\d+", status_line)
-    assert f"cwd={repository}" in log_line
+    assert str(repository) not in log_line and "cwd=" not in log_line
     assert "exit=0" in log_line
 
     # stdout успешных команд не журналируется.
     assert status.stdout.strip()
     assert status.stdout.strip() not in "\n".join(lines)
     assert history.stdout.strip() not in "\n".join(lines)
+    _, journal = runner.journal.snapshot()
+    assert len(journal) == 2 and [row.operation.type_name for row in journal] == ['log', 'status']
+    assert 'untracked.txt' not in repr(journal) and str(repository) not in repr(journal)
 
     # Журнал создан вне репозитория; внутри репозитория файлов журнала нет.
     assert log_path == tmp_path / "logs" / "git-visualizer.log"

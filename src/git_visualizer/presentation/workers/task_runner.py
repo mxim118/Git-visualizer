@@ -34,6 +34,9 @@ from enum import Enum
 from functools import partial
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, Qt, Signal
+from git_visualizer.domain.models.git_journal import (
+    GitCommandContext, GitCommandSource, GitScopeId, git_command_context, safe_repository_name,
+)
 
 
 class TaskState(Enum):
@@ -280,6 +283,8 @@ class TaskRunner(QObject):
         exclusive: bool = False,
         owner_id: int | None = None,
         writing: bool = False,
+        journal_source: GitCommandSource = GitCommandSource.MANUAL,
+        journal_context: GitCommandContext | None = None,
     ) -> BackgroundTask | None:
         """Планирует задачу.
 
@@ -296,7 +301,11 @@ class TaskRunner(QObject):
         if self.resources_busy(resources, exclusive=exclusive):
             return None
 
-        task = BackgroundTask(work, name=name, key=key)
+        context = journal_context or GitCommandContext(source=journal_source)
+        def contextual_work():
+            with git_command_context(context):
+                return work()
+        task = BackgroundTask(contextual_work, name=name or getattr(work, '__name__', '') or 'task', key=key)
         task.owner_id = owner_id
         task.resources = resources
         task.writing = writing
@@ -392,6 +401,14 @@ class TaskRunnerScope:
         self._requests = count(1)
         self.generation = 0
         self._read_guard: Callable[[], None] | None = None
+        self._journal_repository: str | None = None
+
+    def set_journal_repository(self, name: str | None) -> None:
+        self._journal_repository = safe_repository_name(name)
+
+    @property
+    def journal_tab_key(self) -> tuple[int, int] | None:
+        return (self.owner_id, self.generation) if self._journal_repository is not None else None
 
     def set_read_guard(self, guard: Callable[[], None] | None) -> None:
         self._read_guard = guard
@@ -399,7 +416,8 @@ class TaskRunnerScope:
     def _local(self, key: str) -> str:
         return f"tab:{self.owner_id}:{key}"
 
-    def submit(self, work, *, name="", key: str | ResourceKey | None = None):
+    def submit(self, work, *, name="", key: str | ResourceKey | None = None,
+               journal_source: GitCommandSource = GitCommandSource.MANUAL):
         reservation = key if isinstance(key, ResourceKey) else None
         local = (
             f"reservation:{next(self._numbers)}"
@@ -414,14 +432,18 @@ class TaskRunnerScope:
                 return work()
         else:
             checked = work
+        scope = GitScopeId(self.owner_id, self.generation, next(self._requests))
+        context = GitCommandContext(source=journal_source, scope=scope,
+                                    repository_name=self._journal_repository)
         task = self.runner.submit(
             checked, name=name, key=self._local(local),
             resources=reservation.resources if reservation else (),
             exclusive=reservation.exclusive if reservation else False,
             owner_id=self.owner_id, writing=reservation.writing if reservation else False,
+            journal_context=context,
         )
         if task is not None:
-            task.context_token = (self.owner_id, self.generation, next(self._requests), task.name)
+            task.context_token = (scope.owner, scope.generation, scope.request, task.name)
         return task
 
     def active_task(self, key: str):

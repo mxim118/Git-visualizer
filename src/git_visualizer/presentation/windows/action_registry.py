@@ -15,6 +15,7 @@ _ACTIONS = (
     ("refresh", "Обновить локальное состояние", "F5"),
     ("search", "Поиск коммитов", "Ctrl+F"),
     ("settings", "Настройки…", ""),
+    ("journal", "Журнал Git-команд", ""),
 )
 
 # Qt may expose a Latin key, a Cyrillic Unicode code, or (on Windows)
@@ -122,6 +123,7 @@ class ActionRegistry(QObject):
         opened = ready and pane in self.host.panes
         self.actions["open"].setEnabled(bool(ready and self.host.can_choose_repository()))
         self.actions["settings"].setEnabled(bool(ready))
+        self.actions["journal"].setEnabled(bool(ready))
         self.actions["close"].setEnabled(bool(
             opened and self.host.can_close_pane(pane)
             and pane.workspace_page.top_bar.close_button.isEnabled()))
@@ -154,6 +156,8 @@ class ActionRegistry(QObject):
                 pane.workspace_page.details_panel.search_button.click()
             elif name == "settings":
                 pane._open_settings_dialog()
+            elif name == "journal":
+                self.host.open_git_journal()
         finally:
             self._dispatching = False
             self.sync()

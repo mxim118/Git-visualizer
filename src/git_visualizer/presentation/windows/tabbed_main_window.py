@@ -11,6 +11,8 @@ from PySide6.QtWidgets import (
 
 from git_visualizer.application.errors import NotAGitRepositoryError
 from git_visualizer.domain.models.repository_location import OpenedRepository
+from git_visualizer.domain.models.git_journal import GitCommandJournal
+from git_visualizer.presentation.dialogs.git_journal_dialog import GitJournalDialog
 from git_visualizer.presentation.controllers.repository_controller import RepositoryController
 from git_visualizer.presentation.settings import AppSettings
 from git_visualizer.presentation.windows.main_window import MainWindow as RepositoryPane
@@ -35,11 +37,14 @@ class TabbedMainWindow(QMainWindow):
     def __init__(
         self, controller_factory: Callable[[], RepositoryController],
         settings: AppSettings, runner: TaskRunner,
+        journal: GitCommandJournal | None = None,
     ):
         super().__init__()
         self._factory = controller_factory
         self._settings = settings
         self.runner = runner
+        self.git_journal = journal if journal is not None else GitCommandJournal()
+        self._journal_dialog = None
         self._tabs: list[RepositoryPane] = []
         self._start_pane: RepositoryPane | None = None
         self._active: RepositoryPane | None = None
@@ -96,6 +101,27 @@ class TabbedMainWindow(QMainWindow):
         self.tab_bar.setToolTip('Переключение вкладок (Ctrl+Tab / Ctrl+Shift+Tab)')
         self.plus_button.setToolTip('Открыть репозиторий (Ctrl+O)')
         self._show_start()
+
+    def current_journal_tab_key(self):
+        pane = self._active
+        if pane not in self._tabs or pane.controller.repository is None:
+            return None
+        scope = pane.controller.task_scope
+        return scope.journal_tab_key if scope is not None else None
+
+    def open_git_journal(self):
+        if self._closing_requested:
+            return
+        if self._journal_dialog is None:
+            self._journal_dialog = GitJournalDialog(self.git_journal, self.current_journal_tab_key, self)
+        self._journal_dialog.refresh(force=True)
+        self._journal_dialog.show()
+        self._journal_dialog.raise_()
+        self._journal_dialog.activateWindow()
+
+    def _refresh_journal_context(self):
+        if self._journal_dialog is not None and self._journal_dialog.isVisible():
+            self._journal_dialog.refresh(force=True)
 
     def request_local_refresh(self, pane, fallback=None):
         return self.refresh_coordinator.manual(pane, fallback)
@@ -187,6 +213,7 @@ class TabbedMainWindow(QMainWindow):
         pane.activate_tab()
         self.refresh_coordinator.activate(None)
         self.action_registry.sync()
+        self._refresh_journal_context()
 
     def can_choose_repository(self) -> bool:
         if self._pending_open or self._choosing_repository or self._closing_requested or self._active is None:
@@ -328,6 +355,7 @@ class TabbedMainWindow(QMainWindow):
             pane.activate_tab()
         self.refresh_coordinator.activate(pane)
         self.action_registry.sync()
+        self._refresh_journal_context()
 
     def cycle_tab(self, step: int) -> None:
         if (len(self._tabs) > 1 and self._active in self._tabs and not self._closing_requested
@@ -454,6 +482,8 @@ class TabbedMainWindow(QMainWindow):
         self._closing_requested = True
         self.action_registry.sync()
         self.refresh_coordinator.close()
+        if self._journal_dialog is not None:
+            self._journal_dialog.close()
         self.tab_row.setEnabled(False)
         self.pages.setEnabled(False)
         for pane in owners:

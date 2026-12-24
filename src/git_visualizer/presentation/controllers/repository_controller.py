@@ -70,6 +70,7 @@ from git_visualizer.application.services.tag_service import TagService
 from git_visualizer.domain.enums import IdentityScope
 from git_visualizer.domain.models.discard import DiscardPlan
 from git_visualizer.domain.models.repository_location import OpenedRepository, RepositoryLocation
+from git_visualizer.domain.models.git_journal import GitCommandSource
 from git_visualizer.domain.models.branch import BranchTip, validate_branch_pair
 from git_visualizer.domain.models.comparison import BranchComparison
 from git_visualizer.domain.models.search import SearchFilters, SearchQuery
@@ -426,6 +427,8 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
     def _set_location(self, location: RepositoryLocation | None) -> None:
         self._location = location
         if self.task_scope is not None:
+            if location is None:
+                self.task_scope.set_journal_repository(None)
             self.task_scope.set_read_guard(
                 partial(self._repository_service.verify_directories, location) if location else None
             )
@@ -550,7 +553,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         task = self._runner.submit(
             self._git_environment_service.check,
             name="git-environment",
-            key="git-environment",
+            key="git-environment", journal_source=GitCommandSource.BACKGROUND,
         )
         if task is None:
             return
@@ -655,7 +658,8 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         if session == self._session:
             self.clone_failed.emit(failure)
 
-    def request_local_refresh(self, diff_target, accept, on_finished) -> bool:
+    def request_local_refresh(self, diff_target, accept, on_finished,
+                              *, journal_source=GitCommandSource.BACKGROUND) -> bool:
         baseline, location, scope = self._workspace, self._location, self.task_scope
         if (baseline is None or location is None or scope is None or self._local_refresh_service is None
                 or self.write_in_progress or scope.active_tasks()):
@@ -684,7 +688,8 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
             result = self._local_refresh_service.collect(baseline, refs, diff_target, limit)
             self._repository_service.verify_directories(location)
             return result
-        task = scope.submit(work, name='local-refresh', key=ResourceKey(resources=key.resources,
+        task = scope.submit(work, name='local-refresh', journal_source=journal_source,
+                            key=ResourceKey(resources=key.resources,
                                 writing=False, validate=partial(self._repository_service.verify_directories, location)))
         if task is None:
             return False
@@ -2954,6 +2959,8 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
             self._set_location(repository.location)
             repository = repository.repository
         self._repository = repository
+        if self.task_scope is not None:
+            self.task_scope.set_journal_repository(repository.name)
         self.repository_opened.emit(repository)
         self._load_workspace()
 
@@ -2972,6 +2979,8 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
             self._set_location(repository.location)
             repository = repository.repository
         self._repository = repository
+        if self.task_scope is not None:
+            self.task_scope.set_journal_repository(repository.name)
         self.repository_initialized.emit(repository)
         self._load_workspace()
 

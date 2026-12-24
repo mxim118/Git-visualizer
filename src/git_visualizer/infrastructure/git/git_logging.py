@@ -1,17 +1,4 @@
-"""Локальный журнал вызовов Git CLI (ТЗ 12.3).
-
-Модуль относится к Infrastructure и использует только стандартную библиотеку
-(``logging``), без Qt. На каждый запуск Git пишется одна запись: тип операции
-(подкоманда), рабочий каталог, длительность, код возврата и факт наличия stdin.
-При неудаче добавляются вид ошибки и краткий stderr.
-
-Полный stdout, ``stdin_data`` (сообщения коммитов) и окружение не журналируются.
-Из stderr маскируются учётные данные в URL и токены в query-параметрах: push и
-fetch могут печатать адрес remote с паролем.
-
-Журналирование не должно влиять на работу Git: любая ошибка записи поглощается,
-а предупреждение выводится в stderr не более одного раза за процесс.
-"""
+"""Safe fixed-metadata Git diagnostics; redaction helper retained only for explicit errors."""
 
 from __future__ import annotations
 
@@ -23,14 +10,11 @@ import threading
 from collections.abc import Sequence
 from typing import Final
 
-from git_visualizer.infrastructure.git.git_errors import classify_command_error
+from git_visualizer.infrastructure.git.git_errors import GitErrorKind, classify_command_error
+from git_visualizer.infrastructure.git.safe_operation import TYPE_NAMES, safe_git_operation
+from git_visualizer.domain.models.git_journal import GitCommandOutcome
 
 LOGGER_NAME: Final = "git_visualizer.git"
-
-# Сколько символов stderr попадает в одну запись журнала.
-STDERR_LIMIT: Final = 1000
-
-_UNKNOWN_SUBCOMMAND: Final = "unknown"
 
 # userinfo в URL: ``scheme://user:password@host/...`` -> ``scheme://***@host/...``.
 # SSH-адреса вида ``git@host:path/repo.git`` под шаблон не попадают.
@@ -52,24 +36,8 @@ _warning_emitted = False
 
 
 def git_subcommand(args: Sequence[str]) -> str:
-    """Возвращает тип операции Git — первую подкоманду в ``args``.
-
-    Глобальная опция ``-c`` (например, ``-c core.quotePath=false``) идёт до
-    подкоманды вместе со своим значением, поэтому её значение пропускается.
-    Если подкоманды нет (например, ``git --version``), возвращается ``unknown``.
-    """
-    skip_next = False
-    for argument in args:
-        if skip_next:
-            skip_next = False
-            continue
-        if argument == "-c":
-            skip_next = True
-            continue
-        if argument.startswith("-"):
-            continue
-        return argument
-    return _UNKNOWN_SUBCOMMAND
+    """Fixed diagnostic type, never an arbitrary first non-option argument."""
+    return safe_git_operation(args).type_name
 
 
 def redact(text: str) -> str:
@@ -95,118 +63,52 @@ def redact(text: str) -> str:
     )
 
 
-def log_git_call(
-    args: Sequence[str],
-    *,
-    cwd: str | os.PathLike[str] | None,
-    duration_ms: int,
-    returncode: int,
-    stdin_used: bool,
-    stderr: str = "",
+_SAFE_KINDS = {kind.value: kind.value for kind in GitErrorKind}
+_SAFE_KINDS.update({k: k for k in (
+    "git_launch", "git_not_found", "timeout", "output_limit", "invalid_request", "unknown",
+)})
+
+
+def log_diagnostic(
+    operation_type: str, *, duration_ms: int, outcome: GitCommandOutcome,
+    returncode: int | None, kind: str | None,
 ) -> None:
-    """Пишет запись о завершившемся запуске Git.
-
-    Успех журналируется уровнем INFO, ненулевой код — WARNING с видом ошибки
-    из ``GitCommandError``. stderr попадает в запись только при неудаче.
-    """
-    kind: str | None = None
-    level = logging.INFO
-    failure_stderr = ""
-    if returncode != 0:
-        kind = classify_command_error(stderr, command=args).value
-        level = logging.WARNING
-        failure_stderr = stderr
-
-    _emit(
-        level,
-        args=args,
-        cwd=cwd,
-        duration_ms=duration_ms,
-        exit_code=str(returncode),
-        stdin_used=stdin_used,
-        kind=kind,
-        stderr=failure_stderr,
-    )
-
-
-def log_git_failure(
-    args: Sequence[str],
-    *,
-    cwd: str | os.PathLike[str] | None,
-    duration_ms: int,
-    kind: str,
-    stdin_used: bool,
-    stderr: str = "",
-) -> None:
-    """Пишет запись о запуске Git, который не завершился обычным кодом.
-
-    Используется для ``GitTimeoutError`` (``kind=timeout``),
-    ``GitNotFoundError`` и ``GitLaunchError``: у них нет кода возврата, поэтому
-    в записи стоит ``exit=none``.
-    """
-    _emit(
-        logging.ERROR,
-        args=args,
-        cwd=cwd,
-        duration_ms=duration_ms,
-        exit_code="none",
-        stdin_used=stdin_used,
-        kind=kind,
-        stderr=stderr,
-    )
-
-
-def _emit(
-    level: int,
-    *,
-    args: Sequence[str],
-    cwd: str | os.PathLike[str] | None,
-    duration_ms: int,
-    exit_code: str,
-    stdin_used: bool,
-    kind: str | None,
-    stderr: str,
-) -> None:
+    """Separate rotated file: only fixed diagnostic metadata, never UI rows."""
     try:
-        subcommand = git_subcommand(args)
+        operation = next((name for name in TYPE_NAMES if name == operation_type), "unknown")
+        category = _SAFE_KINDS.get(kind, "unknown") if kind is not None else None
+        code = str(returncode) if type(returncode) is int else "none"
+        status = outcome if isinstance(outcome, GitCommandOutcome) else GitCommandOutcome.NOT_STARTED
+        level = (logging.INFO if status is GitCommandOutcome.EXIT and returncode == 0
+                 else logging.WARNING if status is GitCommandOutcome.EXIT else logging.ERROR)
         fields = [
-            f"git {subcommand}",
-            f"cwd={_format_cwd(cwd)}",
-            f"duration_ms={max(0, int(duration_ms))}",
-            f"exit={exit_code}",
-            f"stdin={'yes' if stdin_used else 'no'}",
+            f"git {operation}",
+            f"duration_ms={max(0, duration_ms) if type(duration_ms) is int else 0}",
+            f"outcome={status.value}",
+            f"exit={code}",
         ]
-        if kind:
-            fields.append(f"kind={kind}")
-        # Удалённый сервер или credential helper может включить секрет в
-        # произвольную часть ответа Clone. Для него журналируем лишь вид ошибки.
-        formatted_stderr = "" if subcommand == "clone" else _format_stderr(stderr)
-        if formatted_stderr:
-            fields.append(f"stderr={formatted_stderr}")
+        if category:
+            fields.append(f"kind={category}")
         _logger.log(level, " ".join(fields))
     except Exception:
-        # Журнал не должен менять поведение GitRunner и не должен бросать.
-        _warn_once(
-            "Git Visualizer: failed to write a Git log record; "
-            "the operation continues without that record."
-        )
+        _warn_once("Git Visualizer: failed to write a Git log record; "
+                   "the operation continues without that record.")
 
 
-def _format_cwd(cwd: str | os.PathLike[str] | None) -> str:
-    try:
-        path = os.getcwd() if cwd is None else os.fspath(cwd)
-    except (OSError, TypeError):
-        return "<unknown>"
-    return _single_line(path)
+def log_git_call(args: Sequence[str], *, cwd: str | os.PathLike[str] | None,
+                 duration_ms: int, returncode: int, stdin_used: bool, stderr: str = "") -> None:
+    """Compatibility entry: discard cwd/stdin/output after classifying the result."""
+    kind = classify_command_error(stderr, command=args).value if returncode else None
+    log_diagnostic(git_subcommand(args), duration_ms=duration_ms,
+                   outcome=GitCommandOutcome.EXIT, returncode=returncode, kind=kind)
 
 
-def _format_stderr(stderr: str) -> str:
-    """Приводит stderr к однострочному виду, маскирует секреты и ограничивает длину."""
-    return _single_line(redact(stderr).strip())[:STDERR_LIMIT]
-
-
-def _single_line(text: str) -> str:
-    return text.replace("\r\n", " | ").replace("\n", " | ").replace("\r", " | ")
+def log_git_failure(args: Sequence[str], *, cwd: str | os.PathLike[str] | None,
+                    duration_ms: int, kind: str, stdin_used: bool, stderr: str = "") -> None:
+    outcome = {"timeout": GitCommandOutcome.TIMEOUT,
+               "output_limit": GitCommandOutcome.OUTPUT_LIMIT}.get(kind, GitCommandOutcome.NOT_STARTED)
+    log_diagnostic(git_subcommand(args), duration_ms=duration_ms,
+                   outcome=outcome, returncode=None, kind=kind)
 
 
 def _warn_once(message: str) -> None:

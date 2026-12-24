@@ -73,7 +73,7 @@ def build_main_window(settings: AppSettings | None = None) -> TabbedMainWindow:
     git = GitRunner()
     return TabbedMainWindow(
         lambda: build_repository_controller(runner=git, task_runner=tasks.scope()),
-        settings or AppSettings.from_default(), tasks,
+        settings or AppSettings.from_default(), tasks, journal=git.journal,
     )
 
 

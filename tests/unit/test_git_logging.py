@@ -103,7 +103,8 @@ def _single_log_line(path: Path) -> str:
         (["--literal-pathspecs", "add", "--", "file.txt"], "add"),
         (["-c", "user.name=X", "-c", "user.email=x@example.com", "log"], "log"),
         (["status"], "status"),
-        (["--version"], "unknown"),
+        (["--version"], "version"),
+        (["unverified-secret-command"], "unknown"),
         ([], "unknown"),
         (["-c"], "unknown"),
     ],
@@ -173,11 +174,12 @@ def test_success_writes_one_info_record_with_duration_and_exit_zero(
         r"git_visualizer\.git git status ",
         line,
     ), line
-    assert f"cwd={tmp_path}" in line
+    assert str(tmp_path) not in line and "cwd=" not in line
     duration = re.search(r"duration_ms=(\d+)", line)
     assert duration is not None and int(duration.group(1)) >= 0
     assert "exit=0" in line
-    assert "stdin=no" in line
+    assert "stdin=" not in line
+    assert "outcome=exit" in line
     assert "kind=" not in line
     assert "stderr=" not in line
     # stdout и stderr успешной команды в журнал не попадают.
@@ -185,7 +187,7 @@ def test_success_writes_one_info_record_with_duration_and_exit_zero(
     assert "warning" not in line
 
 
-def test_nonzero_exit_is_warning_with_kind_and_single_line_stderr(
+def test_nonzero_exit_is_warning_with_kind_and_no_stderr(
     log_file: Path, tmp_path: Path
 ) -> None:
     fake = FakeProcess(
@@ -204,21 +206,21 @@ def test_nonzero_exit_is_warning_with_kind_and_single_line_stderr(
     assert "git status " in line
     assert "exit=128" in line
     assert "kind=not_a_repository" in line
-    assert "stderr=fatal: not a git repository (or any of the parent directories): .git" in line
-    assert "second line" in line
-    assert " | second line" in line
+    assert "stderr=" not in line and "fatal:" not in line
+    assert "second line" not in line
+    assert "outcome=exit" in line
     assert "\n" not in line
 
 
-def test_stderr_is_limited_to_1000_characters(log_file: Path, tmp_path: Path) -> None:
+def test_long_stderr_is_never_written(log_file: Path, tmp_path: Path) -> None:
     fake = FakeProcess(returncode=1, stderr=b"x" * 1500)
 
     with pytest.raises(GitCommandError):
         GitRunner(process_runner=fake).run(["status"], cwd=tmp_path)
 
     line = _single_log_line(log_file)
-    logged_stderr = line.split("stderr=", 1)[1]
-    assert len(logged_stderr) == git_logging.STDERR_LIMIT
+    assert "stderr=" not in line and "x" * 100 not in line
+    assert len(line) < 250
 
 
 def test_timeout_is_logged_with_kind_timeout(log_file: Path, tmp_path: Path) -> None:
@@ -237,8 +239,8 @@ def test_timeout_is_logged_with_kind_timeout(log_file: Path, tmp_path: Path) -> 
     assert "git fetch " in line
     assert "exit=none" in line
     assert "kind=timeout" in line
-    assert "stderr=partial | stderr" in line
-    assert "partial stdout" not in line
+    assert "outcome=timeout" in line and "stderr=" not in line
+    assert "partial" not in line
 
 
 def test_git_not_found_is_logged(log_file: Path, tmp_path: Path) -> None:
@@ -263,8 +265,8 @@ def test_launch_error_before_process_is_logged(log_file: Path, tmp_path: Path) -
     assert fake.calls == []
     line = _single_log_line(log_file)
     assert " ERROR " in line
-    assert f"cwd={missing}" in line
-    assert "duration_ms=0" in line
+    assert str(missing) not in line and "cwd=" not in line
+    assert re.search(r"duration_ms=\d+", line)
     assert "exit=none" in line
     assert "kind=git_launch" in line
 
@@ -278,11 +280,11 @@ def test_stdin_data_is_never_logged(log_file: Path, tmp_path: Path) -> None:
     )
 
     line = _single_log_line(log_file)
-    assert "stdin=yes" in line
+    assert "stdin=" not in line
     assert secret_message not in line
 
 
-def test_credentials_in_stderr_and_arguments_are_redacted(
+def test_credentials_in_stderr_and_arguments_are_not_written(
     log_file: Path, tmp_path: Path
 ) -> None:
     url = "https://user:secret-token@example.com/r.git"
@@ -302,10 +304,10 @@ def test_credentials_in_stderr_and_arguments_are_redacted(
     line = _single_log_line(log_file)
     assert "git remote " in line
     assert "secret-token" not in line
-    assert "https://***@example.com/r.git" in line
+    assert "https://" not in line and "example.com" not in line
 
 
-def test_query_credentials_in_stderr_are_redacted(log_file: Path, tmp_path: Path) -> None:
+def test_query_credentials_in_stderr_are_not_written(log_file: Path, tmp_path: Path) -> None:
     fake = FakeProcess(
         returncode=128,
         stderr=b"fatal: unable to access 'https://example.com/r.git?token=secret-token'",
@@ -316,7 +318,7 @@ def test_query_credentials_in_stderr_are_redacted(log_file: Path, tmp_path: Path
 
     line = _single_log_line(log_file)
     assert "secret-token" not in line
-    assert "?token=***" in line
+    assert "?token=" not in line and "example.com" not in line
 
 
 def test_logging_failure_does_not_affect_git_runner(
@@ -372,7 +374,7 @@ def test_setup_logging_creates_file_with_rotating_handler(tmp_path: Path) -> Non
     text = path.read_text(encoding="utf-8")
     assert re.search(
         r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} INFO "
-        r"git_visualizer\.git git status cwd=.* duration_ms=3 exit=0 stdin=no$",
+        r"git_visualizer\.git git status duration_ms=3 outcome=exit exit=0$",
         text,
         re.MULTILINE,
     ), text
@@ -426,3 +428,37 @@ def test_setup_logging_unavailable_directory_does_not_raise(
     error = capsys.readouterr().err
     assert error.count("cannot create the log file") == 1
     assert "access denied" in error
+
+
+def test_new_diagnostic_file_has_only_metadata_even_with_binary_secret_input(
+    log_file, tmp_path, monkeypatch
+):
+    from git_visualizer.domain.models.git_journal import GitCommandContext, GitCommandSource, GitScopeId, git_command_context
+    marker = "DIAG_SENTINEL_TOKEN_90210"
+    cwd = tmp_path / (marker+"-cwd")
+    cwd.mkdir()
+    monkeypatch.setenv("GIT_SYNTHETIC_SECRET", marker+"-env")
+    raw=(marker+"-output").encode()+b"\x00\xff"
+    runner=GitRunner(process_runner=FakeProcess(returncode=19,stdout=raw,stderr=raw))
+    with git_command_context(GitCommandContext(GitCommandSource.BACKGROUND,GitScopeId(21,3,7),"Named Repository")):
+        result=runner.run_bytes(["-c","http.extraHeader=Authorization: "+marker,
+                                 "fetch","https://user:"+marker+"@example.invalid/path",
+                                 "--refmap="+marker],cwd=cwd,max_bytes=1024,stdin_data=raw,check=False)
+        assert result.stdout==raw
+        with pytest.raises(GitTimeoutError):
+            GitRunner(process_runner=FakeProcess(raises=subprocess.TimeoutExpired(
+                cmd=[marker],timeout=1,output=raw,stderr=raw)),journal=runner.journal).run(["log","--grep="+marker],cwd=cwd)
+        with pytest.raises(GitLaunchError):
+            GitRunner(process_runner=FakeProcess(raises=OSError(marker)),journal=runner.journal).run(["status"],cwd=cwd)
+    _,rows=runner.journal.snapshot()
+    assert len(rows)==3 and marker not in repr(rows) and "example.invalid" not in repr(rows)
+    text="\n".join(_log_lines(log_file))
+    assert marker not in text and "example.invalid" not in text and "Named Repository" not in text
+    assert "21:3:7" not in text
+    assert all(re.fullmatch(
+        r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} (?:INFO|WARNING|ERROR) "
+        r"git_visualizer\.git git [a-z-]+ duration_ms=\d+ outcome=[a-z_]+ exit=(?:-?\d+|none)(?: kind=[a-z_]+)?",
+        line) for line in text.splitlines())
+    runner.journal.clear()
+    assert runner.journal.snapshot()[1]==()
+    assert "\n".join(_log_lines(log_file))==text

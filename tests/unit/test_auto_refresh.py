@@ -79,3 +79,15 @@ def test_guarded_transport_environment_and_raw_stdin(monkeypatch, tmp_path):
     for args in (['fetch','origin'],['stash','pop'],['config','core.fsmonitor','unsafe']):
         with pytest.raises(GitLocalReadUnavailable):
             guarded.run(args)
+
+
+def test_pending_manual_source_is_not_overwritten_by_watcher():
+    from git_visualizer.domain.models.git_journal import GitCommandSource
+    queue=RefreshQueue(lambda: 0.)
+    queue.request(GitCommandSource.BACKGROUND)
+    queue.request(GitCommandSource.MANUAL)
+    queue.request(GitCommandSource.BACKGROUND)
+    assert queue.source is GitCommandSource.MANUAL
+    queue.started()
+    queue.request(GitCommandSource.BACKGROUND)
+    assert queue.source is GitCommandSource.BACKGROUND

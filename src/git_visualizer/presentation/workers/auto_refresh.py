@@ -4,6 +4,7 @@ import time
 from pathlib import Path
 from PySide6.QtCore import QObject, QEvent, QFileSystemWatcher, QTimer, Qt
 from PySide6.QtWidgets import QApplication
+from git_visualizer.domain.models.git_journal import GitCommandSource
 
 
 class RefreshQueue:
@@ -14,14 +15,18 @@ class RefreshQueue:
         self.inflight = None
         self.generation = 0
         self.due = 0.0
+        self.source = GitCommandSource.BACKGROUND
 
-    def request(self):
+    def request(self, source=GitCommandSource.BACKGROUND):
+        if not self.pending or source is GitCommandSource.MANUAL:
+            self.source = source
         self.pending = True
         self.due = self.clock() + .350
 
     def invalidate(self):
         self.generation += 1
         self.pending = False
+        self.source = GitCommandSource.BACKGROUND
 
     def delay(self):
         if not self.pending or self.inflight is not None:
@@ -148,9 +153,9 @@ class LocalRefreshCoordinator(QObject):
     def _file_event(self, _path):
         self.request()
 
-    def request(self):
+    def request(self, source=GitCommandSource.BACKGROUND):
         if self._can_run():
-            self.queue.request()
+            self.queue.request(source)
             self._arm()
 
     def manual(self, pane, fallback=None):
@@ -164,7 +169,7 @@ class LocalRefreshCoordinator(QObject):
                 self._explicit_pending = (pane, fallback)
                 return True
             return False
-        self.request()
+        self.request(GitCommandSource.MANUAL)
         return True
 
     def _arm(self):
@@ -200,7 +205,8 @@ class LocalRefreshCoordinator(QObject):
                 pending[1]()
             self._subscribe()
             self._arm()
-        if pane.controller.request_local_refresh(target, accept, finished):
+        if pane.controller.request_local_refresh(target, accept, finished,
+                                                 journal_source=self.queue.source):
             self.queue.started()
         else:
             # One pending bit, regardless of how many signals arrive while busy.

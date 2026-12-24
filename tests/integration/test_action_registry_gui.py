@@ -33,7 +33,7 @@ def focus(widget, qt_app):
 def test_start_menu_and_real_open_switch_refresh_search_routes(window, qt_app, monkeypatch, make_repo):
     win, errors=window
     actions=win.actions
-    assert {k for k,a in actions.items() if a.isEnabled()} == {"open","settings"}
+    assert {k for k,a in actions.items() if a.isEnabled()} == {"open","settings","journal"}
     assert actions["open"].shortcut().toString()=="Ctrl+O"
     assert actions["next"].shortcut().toString()=="Ctrl+Tab"
     assert actions["refresh"].shortcut().toString()=="F5"

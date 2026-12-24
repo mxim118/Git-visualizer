@@ -7,7 +7,6 @@ GitRunner ничего не знает о репозиториях, истори
 
 """
 
-import logging
 import os
 import re
 import signal
@@ -16,6 +15,7 @@ import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from tempfile import TemporaryFile
 from types import MappingProxyType
 from typing import Any
@@ -26,8 +26,13 @@ from git_visualizer.infrastructure.git.git_errors import (
     GitReadLimitError,
     GitNotFoundError,
     GitTimeoutError,
+    classify_command_error,
 )
-from git_visualizer.infrastructure.git.git_logging import log_git_call, log_git_failure, redact
+from git_visualizer.infrastructure.git.git_logging import log_diagnostic, redact
+from git_visualizer.infrastructure.git.safe_operation import UNKNOWN_OPERATION, safe_git_operation
+from git_visualizer.domain.models.git_journal import (
+    GitCommandJournal, GitCommandOutcome, GitJournalEntry, current_git_context,
+)
 
 if sys.platform == "win32":
     from git_visualizer.infrastructure.git._windows_process_tree import (
@@ -38,7 +43,6 @@ if sys.platform == "win32":
 
 DEFAULT_TIMEOUT_SECONDS = 30.0
 _TREE_CLEANUP_TIMEOUT_SECONDS = 5.0
-_logger = logging.getLogger(__name__)
 
 # Переменные окружения, добавляемые каждому процессу Git (ТЗ 9.5, решение 79):
 # - LC_ALL=C: сообщения Git на английском независимо от языка системы;
@@ -100,6 +104,7 @@ class GitRunner:
         default_timeout: float | None = DEFAULT_TIMEOUT_SECONDS,
         *,
         process_runner: ProcessRunner | None = None,
+        journal: GitCommandJournal | None = None,
     ) -> None:
         """
         :param git_executable: имя или путь исполняемого файла Git.
@@ -110,6 +115,11 @@ class GitRunner:
         self._executable = git_executable
         self._default_timeout = default_timeout
         self._process_runner = self._run_process if process_runner is None else process_runner
+        self._journal = journal if journal is not None else GitCommandJournal()
+
+    @property
+    def journal(self) -> GitCommandJournal:
+        return self._journal
 
     @property
     def executable(self) -> str:
@@ -121,11 +131,9 @@ class GitRunner:
         stdin_data: bytes | None = None,
     ) -> GitBytesResult:
         """Bounded raw output through the same process runner and timeout machinery."""
-        if type(max_bytes) is not int or max_bytes < 0:
-            raise ValueError("Invalid byte output limit")
         options = {"stdin_data": stdin_data} if stdin_data is not None else {}
         return self.run(args, cwd=cwd, timeout=timeout, check=check,
-                        _byte_limit=max_bytes, _read_only=read_only, **options)
+                        _byte_limit=max_bytes, _read_only=read_only, _require_bytes=True, **options)
 
     def run(
         self,
@@ -137,41 +145,83 @@ class GitRunner:
         check: bool = True,
         _byte_limit: int | None = None,
         _read_only: bool = False,
+        _require_bytes: bool = False,
     ) -> GitResult | GitBytesResult:
-        """Запускает ``git <args>`` и возвращает результат.
+        """One completion/refusal record per call, including run_bytes.
 
-        :param args: аргументы Git без самого ``git``; каждый элемент — отдельный
-            аргумент процесса (строка целиком не допускается).
-        :param cwd: рабочий каталог процесса; ``None`` — каталог текущего процесса.
-        :param timeout: timeout этого вызова; ``None`` — использовать значение по умолчанию.
-        :param stdin_data: данные для stdin (``str`` кодируется в UTF-8). Если не заданы,
-            stdin закрыт, и Git не может зависнуть в ожидании ввода.
-        :param check: при ``True`` ненулевой код завершения вызывает ``GitCommandError``;
-            при ``False`` результат возвращается как есть (нужно для команд, где
-            ненулевой код — штатный ответ, например ``rev-parse --verify -q HEAD``).
-        :raises TypeError: ``args`` — не последовательность строк (ошибка программиста).
-        :raises GitNotFoundError: Git не найден.
-        :raises GitLaunchError: процесс не удалось запустить.
-        :raises GitTimeoutError: превышен timeout.
-        :raises GitCommandError: ненулевой код завершения при ``check=True``.
+        Actual process args/results remain in the existing execution path;
+        only a fixed-vocabulary operation and completion metadata are handed
+        to either observer. Observer failure cannot change the Git result.
         """
-        command = self._build_command(args)
-        stdin_used = stdin_data is not None
+        started = time.perf_counter()
+        context = current_git_context()
+        operation = UNKNOWN_OPERATION
+        outcome = GitCommandOutcome.NOT_STARTED
+        code, kind = None, "unknown"
         try:
-            working_dir = self._validate_cwd(cwd, command)
-        except GitLaunchError as exc:
-            # Проверка cwd выполняется до запуска процесса; это тоже неудачная
-            # попытка вызова Git, которую полезно видеть в журнале.
-            log_git_failure(
-                command[1:],
-                cwd=cwd,
-                duration_ms=0,
-                kind="git_launch",
-                stdin_used=stdin_used,
-                stderr=exc.message,
-            )
+            command = self._build_command(args)
+            try:
+                operation = safe_git_operation(command[1:])
+            except Exception:
+                pass
+            if (_require_bytes or _byte_limit is not None) and (
+                type(_byte_limit) is not int or _byte_limit < 0
+            ):
+                raise ValueError("Invalid byte output limit")
+            result = self._execute(command, cwd=cwd, timeout=timeout,
+                                   stdin_data=stdin_data, check=check,
+                                   byte_limit=_byte_limit, read_only=_read_only)
+            if type(result.returncode) is int:
+                outcome, code = GitCommandOutcome.EXIT, result.returncode
+                try:
+                    kind = (classify_command_error(result.stderr, command=result.command).value
+                            if code else None)
+                except Exception:
+                    kind = 'unknown'
+            return result
+        except GitCommandError as error:
+            outcome = GitCommandOutcome.EXIT
+            code = error.returncode if type(error.returncode) is int else None
+            kind = error.kind.value
             raise
+        except GitTimeoutError:
+            outcome, kind = GitCommandOutcome.TIMEOUT, "timeout"
+            raise
+        except GitReadLimitError:
+            outcome, kind = GitCommandOutcome.OUTPUT_LIMIT, "output_limit"
+            raise
+        except GitNotFoundError:
+            kind = "git_not_found"
+            raise
+        except GitLaunchError:
+            kind = "git_launch"
+            raise
+        except (ValueError, TypeError):
+            kind = "invalid_request"
+            raise
+        finally:
+            duration = _elapsed_ms(started)
+            try:
+                entry = GitJournalEntry(
+                    completed_at=datetime.now(timezone.utc), duration_ms=duration,
+                    context=context, operation=operation, outcome=outcome,
+                    exit_code=code, error_kind=kind,
+                )
+                self._journal.append(entry)
+            except BaseException:
+                # Preserve the actual Git completion/refusal even if an observer fails.
+                pass
+            try:
+                log_diagnostic(operation.type_name, duration_ms=duration, outcome=outcome,
+                               returncode=code, kind=kind)
+            except BaseException:
+                pass
 
+    def _execute(
+        self, command: list[str], *, cwd, timeout, stdin_data, check,
+        byte_limit: int | None, read_only: bool,
+    ) -> GitResult | GitBytesResult:
+        working_dir = self._validate_cwd(cwd, command)
         kwargs: dict[str, Any] = {
             "cwd": working_dir,
             "env": {**os.environ, **GIT_ENV_OVERRIDES},
@@ -180,11 +230,11 @@ class GitRunner:
             "timeout": self._default_timeout if timeout is None else timeout,
             "shell": False,
         }
-        if _read_only:
+        if read_only:
             kwargs["env"].update(GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1",
                                  GIT_ALLOW_PROTOCOL="")
-        if _byte_limit is not None:
-            kwargs["_output_limit"] = _byte_limit
+        if byte_limit is not None:
+            kwargs["_output_limit"] = byte_limit
         if stdin_data is None:
             kwargs["stdin"] = subprocess.DEVNULL
         else:
@@ -196,61 +246,26 @@ class GitRunner:
                 subprocess, "CREATE_NO_WINDOW", _WINDOWS_CREATE_NO_WINDOW
             )
 
-        # Длительность измеряется только для журнала и только вокруг запуска процесса.
-        started = time.perf_counter()
         try:
             completed = self._process_runner(command, **kwargs)
         except subprocess.TimeoutExpired as exc:
-            duration_ms = _elapsed_ms(started)
-            stdout = "" if _byte_limit is not None else _decode(exc.stdout)
+            stdout = "" if byte_limit is not None else _decode(exc.stdout)
             stderr = _decode(exc.stderr)
-            if _byte_limit is not None:
+            if byte_limit is not None:
                 stderr = redact(stderr)
-            log_git_failure(
-                command[1:],
-                cwd=working_dir,
-                duration_ms=duration_ms,
-                kind="timeout",
-                stdin_used=stdin_used,
-                stderr=stderr,
-            )
             raise GitTimeoutError(
-                exc.timeout,
-                command=command,
-                stdout=stdout,
-                stderr=stderr,
+                exc.timeout, command=command, stdout=stdout, stderr=stderr,
             ) from exc
         except FileNotFoundError as exc:
-            # Каталог cwd проверен выше, поэтому здесь отсутствует сам исполняемый файл.
-            log_git_failure(
-                command[1:],
-                cwd=working_dir,
-                duration_ms=_elapsed_ms(started),
-                kind="git_not_found",
-                stdin_used=stdin_used,
-                stderr=str(exc),
-            )
             raise GitNotFoundError(self._executable, command=command) from exc
         except (OSError, ValueError) as exc:
-            # OSError: нет прав на запуск и т. п.; ValueError: например, NUL в аргументе.
-            log_git_failure(
-                command[1:],
-                cwd=working_dir,
-                duration_ms=_elapsed_ms(started),
-                kind="git_launch",
-                stdin_used=stdin_used,
-                stderr=str(exc),
-            )
             raise GitLaunchError(f"Failed to start Git process: {exc}", command=command) from exc
 
-        duration_ms = _elapsed_ms(started)
-        if _byte_limit is not None:
+        if byte_limit is not None:
             raw = completed.stdout or b""
             stderr = redact(_decode(completed.stderr))
-            if len(raw) > _byte_limit:
-                raise GitReadLimitError(_byte_limit, "bytes", command=command)
-            log_git_call(command[1:], cwd=working_dir, duration_ms=duration_ms,
-                         returncode=completed.returncode, stdin_used=stdin_used, stderr=stderr)
+            if len(raw) > byte_limit:
+                raise GitReadLimitError(byte_limit, "bytes", command=command)
             if check and completed.returncode:
                 raise GitCommandError(completed.returncode, command=command, stderr=stderr)
             return GitBytesResult(command=tuple(command), returncode=completed.returncode,
@@ -263,20 +278,9 @@ class GitRunner:
             raw_stdout=(completed.stdout if isinstance(completed.stdout, bytes)
                         and ("--name-status" in command or "for-each-ref" in command) else None),
         )
-        log_git_call(
-            command[1:],
-            cwd=working_dir,
-            duration_ms=duration_ms,
-            returncode=result.returncode,
-            stdin_used=stdin_used,
-            stderr=result.stderr,
-        )
         if check and result.returncode != 0:
             raise GitCommandError(
-                result.returncode,
-                command=command,
-                stdout=result.stdout,
-                stderr=result.stderr,
+                result.returncode, command=command, stdout=result.stdout, stderr=result.stderr,
             )
         return result
 
@@ -342,7 +346,7 @@ class GitRunner:
         try:
             job = WindowsJob()
         except OSError as error:
-            _logger.debug("Could not create Git Job Object: %s", error)
+            pass  # fallback; do not log process exceptions
 
         # У subprocess на Windows ожидание EOF на pipe зависит от всех
         # наследников. Файлы позволяют вернуть даже неполный вывод при сбое
@@ -358,7 +362,7 @@ class GitRunner:
                             try:
                                 job.assign(process.pid)
                             except OSError as error:
-                                _logger.debug("Could not assign Git to Job Object: %s", error)
+                                pass  # fallback; do not log process exceptions
                                 job.close()
                                 job = None
                             # До назначения Git не может запустить SSH или remote helper.
@@ -397,7 +401,7 @@ class GitRunner:
                         try:
                             job.allow_remaining_processes()
                         except OSError as error:
-                            _logger.debug("Could not clear Git Job Object limits: %s", error)
+                            pass  # do not log process exceptions
                     stdout.seek(0)
                     stderr.seek(0)
                     return subprocess.CompletedProcess(
@@ -441,7 +445,7 @@ class GitRunner:
                 shell=False,
             )
         except (OSError, subprocess.SubprocessError) as error:
-            _logger.warning("Could not terminate Git process tree with taskkill: %s", error)
+            pass  # do not log process exceptions
 
     def get_version(self) -> GitVersion:
         """Возвращает версию Git; одновременно служит проверкой наличия Git в системе.
