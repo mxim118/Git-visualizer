@@ -74,6 +74,8 @@ from git_visualizer.domain.models.diff import (
 from git_visualizer.infrastructure.git.git_errors import (
     GitCommandError,
     GitOutputParseError,
+    GitReadLimitError,
+    HistoricalParentUnavailable,
 )
 from git_visualizer.infrastructure.git.git_parser import (
     BRANCH_FORMAT,
@@ -276,6 +278,20 @@ def build_commit_files_arguments(
     return arguments
 
 
+def _historical_diff_options(paths: list[str]) -> list[str]:
+    # Pin the unified syntax against user-specific prefixes and markers.
+    # Git 2.23 supports these switches but not --no-relative (override
+    # diff.relative in the global argv prefix instead).
+    options = [
+        "--src-prefix=a/", "--dst-prefix=b/", "--submodule=short",
+        "--output-indicator-new=+", "--output-indicator-old=-",
+        "--output-indicator-context= ",
+    ]
+    if len(paths) == 2:
+        options.extend(("--find-renames", "--find-copies-harder"))
+    return options
+
+
 def build_commit_diff_arguments(
     *,
     commit_hash: str,
@@ -290,13 +306,14 @@ def build_commit_diff_arguments(
     покажет новый файл как добавленный. Внешние diff-инструменты и textconv отключены,
     чтобы вывод был предсказуемым.
     """
+    options = _historical_diff_options(paths)
     if not paths:
         raise ValueError("At least one path is required for a file diff")
     # core.quotePath=false: иначе Git печатает не-ASCII пути в заголовках diff
     # octal-escape-последовательностями, и интерфейс не покажет реальный путь.
     # --literal-pathspecs: путь из FileChange — это имя файла, а не glob/pathspec
     # magic; иначе «[ab].txt» совпал бы с a.txt и b.txt (ТЗ 37.3, 39.4).
-    unicode_paths = ["-c", "core.quotePath=false", "--literal-pathspecs"]
+    unicode_paths = ["-c", "core.quotePath=false", "-c", "diff.relative=false", "--literal-pathspecs"]
     if parent_hash is None:
         return [
             *unicode_paths,
@@ -308,6 +325,7 @@ def build_commit_diff_arguments(
             "--no-ext-diff",
             "--no-color",
             "--no-textconv",
+            *options,
             commit_hash,
             "--",
             *paths,
@@ -318,6 +336,7 @@ def build_commit_diff_arguments(
         "--no-ext-diff",
         "--no-color",
         "--no-textconv",
+        *options,
         parent_hash,
         commit_hash,
         "--",
@@ -382,16 +401,18 @@ def build_commit_comparison_diff_arguments(
     после ``--``. ``--literal-pathspecs`` не даёт трактовать имя файла как
     pathspec-шаблон, ``core.quotePath=false`` сохраняет Unicode в заголовке diff.
     """
+    options = _historical_diff_options(paths)
     if not paths:
         raise ValueError("At least one path is required for a file diff")
     return [
         "-c",
-        "core.quotePath=false",
+        "core.quotePath=false", "-c", "diff.relative=false",
         "--literal-pathspecs",
         "diff",
         "--no-ext-diff",
         "--no-color",
         "--no-textconv",
+        *options,
         base_hash,
         target_hash,
         "--",
@@ -2179,13 +2200,17 @@ class GitRepository:
         :raises GitError: команда Git завершилась с ошибкой.
         :raises GitOutputParseError: неожиданный формат вывода.
         """
-        if local_only:
+        if local_only or parent_hash is None:
             require_oid(commit_hash)
             reader = LocalObjectReader(self._runner, self._path, 30)
             if parent_hash is None:
                 # A shallow boundary has no parent in log output; do not
                 # present an unavailable first parent as an empty tree.
                 parent_hash = reader.first_parent(commit_hash)
+                if parent_hash is not None:
+                    parent = reader.run(["cat-file", "-t", parent_hash], limit=128, check=False)
+                    if parent.returncode != 0 or parent.stdout != b"commit\n":
+                        raise HistoricalParentUnavailable("First parent is not available locally")
             else:
                 require_oid(parent_hash)
             result = reader.run(build_commit_files_arguments(
@@ -2219,32 +2244,20 @@ class GitRepository:
         """
         if max_chars < 1:
             raise ValueError(f"Diff limit must be positive, got {max_chars}")
+        require_oid(commit_hash)
+        reader = LocalObjectReader(self._runner, self._path, 30)
+        if parent_hash is None:
+            parent_hash = reader.first_parent(commit_hash)
+        if parent_hash is not None:
+            require_oid(parent_hash)
+            parent = reader.run(["cat-file", "-t", parent_hash], limit=128, check=False)
+            if parent.returncode != 0 or parent.stdout != b"commit\n":
+                raise HistoricalParentUnavailable("First parent is not available locally")
         paths = [path] if old_path is None else [old_path, path]
-        result = self._run(
-            build_commit_diff_arguments(
-                commit_hash=commit_hash,
-                parent_hash=parent_hash,
-                paths=paths,
-            )
-        )
-
-        raw = result.stdout
-        if is_binary_diff(raw):
-            return Diff(
-                path=path,
-                text="",
-                old_path=old_path,
-                is_binary=True,
-                base_commit_hash=parent_hash,
-            )
-
-        text, truncated = _truncate_diff(raw, max_chars)
-        return Diff(
-            path=path,
-            text=text,
-            old_path=old_path,
-            is_truncated=truncated,
-            base_commit_hash=parent_hash,
+        return self._historical_diff(
+            reader, build_commit_diff_arguments(commit_hash=commit_hash,
+                                                 parent_hash=parent_hash, paths=paths),
+            path=path, old_path=old_path, base_hash=parent_hash, max_chars=max_chars,
         )
 
     def get_file_history(
@@ -2357,7 +2370,8 @@ class GitRepository:
             timeout=timeout,
         )
         changes = parse_name_status(
-            names_result.stdout, command=names_result.command
+            names_result.stdout, command=names_result.command,
+            raw_output=getattr(names_result, "raw_stdout", None),
         )
         counts_result = self._run(
             build_commit_comparison_numstat_arguments(
@@ -2402,32 +2416,31 @@ class GitRepository:
             raise ValueError(f"Diff limit must be positive, got {max_chars}")
         if not path:
             raise ValueError("A path is required for a comparison diff")
+        require_oid(base_hash)
+        require_oid(target_hash)
+        reader = LocalObjectReader(self._runner, self._path, timeout)
         paths = [path] if old_path is None else [old_path, path]
-        result = self._run(
-            build_commit_comparison_diff_arguments(
-                base_hash=base_hash, target_hash=target_hash, paths=paths
-            ),
-            timeout=timeout,
+        return self._historical_diff(
+            reader, build_commit_comparison_diff_arguments(
+                base_hash=base_hash, target_hash=target_hash, paths=paths),
+            path=path, old_path=old_path, base_hash=base_hash, max_chars=max_chars,
         )
 
-        raw = result.stdout
-        if is_binary_diff(raw):
-            return Diff(
-                path=path,
-                text="",
-                old_path=old_path,
-                is_binary=True,
-                base_commit_hash=base_hash,
-            )
-
+    def _historical_diff(self, reader, arguments, *, path, old_path, base_hash, max_chars):
+        """Bounded local read. Do not treat an ambiguous multi-file patch as binary-only."""
+        try:
+            result = reader.run(arguments, limit=64 * 1024 * 1024)
+        except GitReadLimitError:
+            # This is not a complete patch, so no projection is allowed.
+            return Diff(path=path, old_path=old_path, text="", is_truncated=True,
+                        base_commit_hash=base_hash)
+        raw = result.stdout.decode("utf-8", errors="replace")
+        if is_binary_diff(raw) and len(re.findall(r"^diff --git ", raw, re.MULTILINE)) == 1:
+            return Diff(path=path, old_path=old_path, text="", is_binary=True,
+                        base_commit_hash=base_hash)
         text, truncated = _truncate_diff(raw, max_chars)
-        return Diff(
-            path=path,
-            text=text,
-            old_path=old_path,
-            is_truncated=truncated,
-            base_commit_hash=base_hash,
-        )
+        return Diff(path=path, old_path=old_path, text=text, is_truncated=truncated,
+                    base_commit_hash=base_hash)
 
     def get_operation_state(
         self, *, timeout: float

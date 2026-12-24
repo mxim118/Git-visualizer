@@ -371,6 +371,10 @@ class GitReadLimitError(GitError):
         super().__init__(f"Git output exceeds {limit} {unit}", command=command)
 
 
+class HistoricalParentUnavailable(GitError):
+    """The first recorded parent is unavailable locally, not an empty tree."""
+
+
 class GitLocalReadUnavailable(GitError):
     """Local-only reading cannot be guaranteed for this repository."""
 

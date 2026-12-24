@@ -332,7 +332,11 @@ def test_all_supported_statuses_and_binary_counts(
         repository, base, target, files["copy.txt"].change
     )
     assert copy_diff.base_commit_hash == base.hash
-    assert "+copy content" in copy_diff.text
+    # v0.6.0 §84.4: C100 is a copy, not a synthetic addition.
+    assert "copy from source.txt" in copy_diff.text
+    assert "copy to copy.txt" in copy_diff.text
+    assert "+copy content" not in copy_diff.text
+    assert copy_diff.side_by_side.reason == "no_hunks"
 
     binary_diff = service.get_comparison_diff(
         repository, base, target, files["image.bin"].change

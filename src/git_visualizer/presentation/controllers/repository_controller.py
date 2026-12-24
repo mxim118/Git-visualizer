@@ -341,6 +341,8 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         self._runner = task_runner or TaskRunner(self)
         self._init_tree(snapshot_service)
         self._init_snapshot_file()
+        self._historical_diff_number = 0
+        self._historical_diff_pending = None
 
         self._confirmed_write_name = None
         self._branch_review_kind = None
@@ -835,43 +837,62 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         )
         return True
 
-    def load_file_diff(self, commit_hash: str, file_change: FileChange) -> bool:
-        """Запускает фоновую загрузку diff выбранного файла.
+    def _request_historical_diff(self, *, name, target, work, loading, ready, failed, valid=None):
+        """One latest-request lane per DiffOverlay; no stale results on reopen."""
+        session = self._session
+        pending = self._historical_diff_pending
+        if pending is not None and pending[0] == session and pending[2] == target:
+            return False
+        self._historical_diff_number += 1
+        ticket = (session, self._historical_diff_number, target)
+        self._historical_diff_pending = ticket
+        loading()
+        key = f"side_by_side:{session}:{id(self)}"
 
-        :return: ``True``, если задача поставлена; ``False`` — коммит/файл не найден,
-            репозиторий закрыт или diff этого файла уже загружается.
-        """
+        def current():
+            return (self._session == session and self._historical_diff_pending == ticket
+                    and (valid is None or valid()))
+
+        def publish(result, error=False):
+            if current():
+                self._historical_diff_pending = None
+                (failed if error else ready)(result)
+
+        def start():
+            if not current():
+                return
+            task = self._runner.submit(work, name=name, key=key)
+            if task is None:
+                active = self._runner.active_task(key)
+                if active is not None:
+                    active.finished.connect(lambda: QTimer.singleShot(0, start))
+                return
+            task.succeeded.connect(publish)
+            task.failed.connect(lambda failure: publish(failure, True))
+        start()
+        return True
+
+    def cancel_historical_diff(self):
+        self._historical_diff_number += 1
+        self._historical_diff_pending = None
+
+    @staticmethod
+    def _historical_change_key(change):
+        return (change.path, change.old_path, change.change_type, change.raw_path, change.raw_old_path)
+
+    def load_file_diff(self, commit_hash: str, file_change: FileChange) -> bool:
         repository = self._repository
         commit = self._find_commit(commit_hash)
         if repository is None or commit is None:
             return False
-
-        session = self._session
-        task = self._runner.submit(
-            partial(self._load_file_diff, repository, commit, file_change),
-            name="file-diff",
-            key=f"file-diff:{session}:{commit_hash}:{file_change.path}",
+        args = (commit_hash, file_change.path)
+        return self._request_historical_diff(
+            name="file-diff", target=("commit", commit_hash, self._historical_change_key(file_change)),
+            work=partial(self._load_file_diff, repository, commit, file_change),
+            loading=partial(self.file_diff_loading.emit, *args),
+            ready=partial(self.file_diff_loaded.emit, *args),
+            failed=partial(self.file_diff_failed.emit, *args),
         )
-        if task is None:
-            return False
-        self.file_diff_loading.emit(commit_hash, file_change.path)
-        task.succeeded.connect(
-            partial(
-                self._handle_file_diff_loaded,
-                session,
-                commit_hash,
-                file_change.path,
-            )
-        )
-        task.failed.connect(
-            partial(
-                self._handle_file_diff_failed,
-                session,
-                commit_hash,
-                file_change.path,
-            )
-        )
-        return True
 
     def load_file_history(
         self, start_commit_hash: str, path: str, *, skip: int = 0
@@ -923,53 +944,21 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         )
         return True
 
-    def load_file_history_diff(
-        self, commit: Commit, file_change: FileChange
-    ) -> bool:
-        """Запускает фоновый diff записи истории файла (FR-HIST-10).
-
-        ``commit`` — коммит записи истории, а не обязательно загруженный в граф:
-        Application сравнивает его с первым родителем (root — с пустым деревом).
-        Результат отбрасывается, если начата другая история файла.
-
-        :return: ``True``, если задача поставлена; ``False`` — репозиторий закрыт
-            или diff этого коммита/файла уже загружается.
-        """
+    def load_file_history_diff(self, commit: Commit, file_change: FileChange) -> bool:
         repository = self._repository
         if repository is None:
             return False
-        session = self._session
         request_id = self._file_history_id
-        task = self._runner.submit(
-            partial(self._load_file_history_diff, repository, commit, file_change),
+        args = (commit.hash, file_change.path)
+        return self._request_historical_diff(
             name="file-history-diff",
-            key=(
-                f"file-history-diff:{session}:{request_id}:"
-                f"{commit.hash}:{file_change.path}"
-            ),
+            target=("history", request_id, commit.hash, self._historical_change_key(file_change)),
+            work=partial(self._load_file_history_diff, repository, commit, file_change),
+            loading=partial(self.file_history_diff_loading.emit, *args),
+            ready=partial(self.file_history_diff_loaded.emit, *args),
+            failed=partial(self.file_history_diff_failed.emit, *args),
+            valid=lambda: request_id == self._file_history_id,
         )
-        if task is None:
-            return False
-        self.file_history_diff_loading.emit(commit.hash, file_change.path)
-        task.succeeded.connect(
-            partial(
-                self._handle_file_history_diff_loaded,
-                session,
-                request_id,
-                commit.hash,
-                file_change.path,
-            )
-        )
-        task.failed.connect(
-            partial(
-                self._handle_file_history_diff_failed,
-                session,
-                request_id,
-                commit.hash,
-                file_change.path,
-            )
-        )
-        return True
 
     def compare_commits(self, base_hash: str, target_hash: str) -> bool:
         """Запускает фоновое сравнение двух коммитов (FR-DIFF-09).
@@ -1022,64 +1011,23 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         )
         return True
 
-    def load_comparison_diff(
-        self, base_hash: str, target_hash: str, file_change: FileChange
-    ) -> bool:
-        """Запускает фоновую загрузку diff файла сравнения A/B (FR-DIFF-10).
-
-        :return: ``True``, если задача поставлена; ``False`` — коммиты не
-            найдены, A и B совпадают или diff этого файла уже загружается.
-        """
+    def load_comparison_diff(self, base_hash: str, target_hash: str, file_change: FileChange) -> bool:
         repository = self._repository
         base = self._find_commit(base_hash)
         target = self._find_commit(target_hash)
-        if repository is None or base is None or target is None:
+        if repository is None or base is None or target is None or base_hash == target_hash:
             return False
-        if base_hash == target_hash:
-            return False
-
         comparison_id = self._comparison_id
-        session = self._session
-        task = self._runner.submit(
-            partial(
-                self._comparison_file_diff,
-                repository,
-                base,
-                target,
-                file_change,
-            ),
+        args = (base_hash, target_hash, file_change.path)
+        return self._request_historical_diff(
             name="comparison-file-diff",
-            key=(
-                f"comparison-diff:{session}:{comparison_id}:"
-                f"{base_hash}:{target_hash}:{file_change.path}"
-            ),
+            target=("comparison", comparison_id, base_hash, target_hash, self._historical_change_key(file_change)),
+            work=partial(self._comparison_file_diff, repository, base, target, file_change),
+            loading=partial(self.comparison_diff_loading.emit, *args),
+            ready=partial(self.comparison_diff_loaded.emit, *args),
+            failed=partial(self.comparison_diff_failed.emit, *args),
+            valid=lambda: comparison_id == self._comparison_id,
         )
-        if task is None:
-            return False
-        self.comparison_diff_loading.emit(
-            base_hash, target_hash, file_change.path
-        )
-        task.succeeded.connect(
-            partial(
-                self._handle_comparison_diff_loaded,
-                session,
-                comparison_id,
-                base_hash,
-                target_hash,
-                file_change.path,
-            )
-        )
-        task.failed.connect(
-            partial(
-                self._handle_comparison_diff_failed,
-                session,
-                comparison_id,
-                base_hash,
-                target_hash,
-                file_change.path,
-            )
-        )
-        return True
 
     def wait_for_done(self, msecs: int = -1) -> bool:
         """Дожидается завершения фоновых задач (используется при закрытии окна)."""
@@ -2811,20 +2759,6 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
             return
         self.commit_files_failed.emit(commit_hash, failure)
 
-    def _handle_file_diff_loaded(
-        self, session: int, commit_hash: str, path: str, diff: Diff
-    ) -> None:
-        if session != self._session:
-            return
-        self.file_diff_loaded.emit(commit_hash, path, diff)
-
-    def _handle_file_diff_failed(
-        self, session: int, commit_hash: str, path: str, failure: TaskFailure
-    ) -> None:
-        if session != self._session:
-            return
-        self.file_diff_failed.emit(commit_hash, path, failure)
-
     def _handle_file_history_loaded(
         self,
         session: int,
@@ -2851,30 +2785,6 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
             return
         self.file_history_failed.emit(start_commit_hash, path, skip, failure)
 
-    def _handle_file_history_diff_loaded(
-        self,
-        session: int,
-        request_id: int,
-        commit_hash: str,
-        path: str,
-        diff: Diff,
-    ) -> None:
-        if session != self._session or request_id != self._file_history_id:
-            return
-        self.file_history_diff_loaded.emit(commit_hash, path, diff)
-
-    def _handle_file_history_diff_failed(
-        self,
-        session: int,
-        request_id: int,
-        commit_hash: str,
-        path: str,
-        failure: TaskFailure,
-    ) -> None:
-        if session != self._session or request_id != self._file_history_id:
-            return
-        self.file_history_diff_failed.emit(commit_hash, path, failure)
-
     def _handle_comparison_loaded(
         self,
         session: int,
@@ -2898,34 +2808,6 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         if session != self._session or comparison_id != self._comparison_id:
             return
         self.comparison_failed.emit(base_hash, target_hash, failure)
-
-    def _handle_comparison_diff_loaded(
-        self,
-        session: int,
-        comparison_id: int,
-        base_hash: str,
-        target_hash: str,
-        path: str,
-        diff: Diff,
-    ) -> None:
-        if session != self._session or comparison_id != self._comparison_id:
-            return
-        self.comparison_diff_loaded.emit(base_hash, target_hash, path, diff)
-
-    def _handle_comparison_diff_failed(
-        self,
-        session: int,
-        comparison_id: int,
-        base_hash: str,
-        target_hash: str,
-        path: str,
-        failure: TaskFailure,
-    ) -> None:
-        if session != self._session or comparison_id != self._comparison_id:
-            return
-        self.comparison_diff_failed.emit(
-            base_hash, target_hash, path, failure
-        )
 
     def _load_changes_with_revert_availability(
         self, repository: Repository

@@ -7,6 +7,7 @@ merge-base): A — база, B — цель. Ограничение размер
 Application, а не в виджетах.
 """
 
+from git_visualizer.application.services.side_by_side import prepare_side_by_side
 from git_visualizer.application.ports import GitRepositoryFactory
 from git_visualizer.domain.models import (
     Commit,
@@ -96,13 +97,15 @@ class DiffService:
         :raises GitError: ошибка запуска или выполнения Git (пробрасывается без изменений).
         """
         git = self._git_repository_factory(repository.path)
-        return git.get_commit_file_diff(
+        _validate_historical_paths(file_change)
+        diff = git.get_commit_file_diff(
             commit_hash=commit.hash,
             parent_hash=_first_parent(commit),
             path=file_change.path,
             old_path=file_change.old_path,
             max_chars=self._max_diff_chars,
         )
+        return prepare_side_by_side(diff, file_change, commit.hash)
 
     def compare_commits(
         self,
@@ -151,7 +154,8 @@ class DiffService:
         """
         _require_different_commits(base, target)
         git = self._git_repository_factory(repository.path)
-        return git.get_commit_comparison_diff(
+        _validate_historical_paths(file_change)
+        diff = git.get_commit_comparison_diff(
             base_hash=base.hash,
             target_hash=target.hash,
             path=file_change.path,
@@ -159,6 +163,16 @@ class DiffService:
             max_chars=self._max_diff_chars,
             timeout=timeout,
         )
+        return prepare_side_by_side(diff, file_change, target.hash)
+
+
+def _validate_historical_paths(change: FileChange) -> None:
+    for path, raw in ((change.path, change.raw_path), (change.old_path, change.raw_old_path)):
+        if path is None:
+            continue
+        if not path or "\0" in path or (raw is not None and raw != path.encode("utf-8")) or (
+                raw is None and "\ufffd" in path):
+            raise ValueError("Исходные байты имени файла недоступны; путь нельзя подменять.")
 
 
 def _require_different_commits(base: Commit, target: Commit) -> None:

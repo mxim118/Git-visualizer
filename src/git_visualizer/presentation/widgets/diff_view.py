@@ -19,6 +19,8 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QLabel,
+    QHBoxLayout,
+    QPushButton,
     QPlainTextEdit,
     QStackedWidget,
     QVBoxLayout,
@@ -26,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from git_visualizer.domain.models import Diff
+from git_visualizer.presentation.widgets.side_by_side_view import REASONS, SideBySideView
 
 ADDED_BACKGROUND = QColor("#dcfce7")
 DELETED_BACKGROUND = QColor("#fee2e2")
@@ -119,11 +122,13 @@ class DiffView(QWidget):
 
         self.header_label = QLabel()
         self.header_label.setObjectName("diff_header")
+        self.header_label.setTextFormat(Qt.TextFormat.PlainText)
         self.header_label.setStyleSheet("font-weight: 600;")
         self.header_label.setWordWrap(True)
 
         self.base_label = QLabel()
         self.base_label.setObjectName("diff_base")
+        self.base_label.setTextFormat(Qt.TextFormat.PlainText)
         self.base_label.setStyleSheet("color: #64748b;")
         self.base_label.setWordWrap(True)
 
@@ -156,6 +161,25 @@ class DiffView(QWidget):
         self.stack.setObjectName("diff_stack")
         self.stack.addWidget(self.editor)
         self.stack.addWidget(self.message_label)
+        self.side_view = SideBySideView()
+        self.stack.addWidget(self.side_view)
+        self.mode_bar = QWidget()
+        mode = QHBoxLayout(self.mode_bar)
+        mode.setContentsMargins(0, 0, 0, 0)
+        self.unified_button = QPushButton("Единый")
+        self.unified_button.setObjectName("diff_mode_unified")
+        self.side_button = QPushButton("Рядом")
+        self.side_button.setObjectName("diff_mode_side_by_side")
+        self.unified_button.setCheckable(True)
+        self.side_button.setCheckable(True)
+        self.unified_button.clicked.connect(lambda: self._set_side_mode(False))
+        self.side_button.clicked.connect(lambda: self._set_side_mode(True))
+        self.side_reason = QLabel()
+        self.side_reason.setWordWrap(True)
+        mode.addWidget(self.unified_button)
+        mode.addWidget(self.side_button)
+        mode.addWidget(self.side_reason, 1)
+        self._side_rendered = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -163,6 +187,7 @@ class DiffView(QWidget):
         layout.addWidget(self.header_label)
         layout.addWidget(self.base_label)
         layout.addWidget(self.notice_label)
+        layout.addWidget(self.mode_bar)
         layout.addWidget(self.stack, 1)
 
         self.clear()
@@ -186,6 +211,12 @@ class DiffView(QWidget):
     def show_diff(self, diff: Diff, *, title: str, base_text: str) -> None:
         """Показывает готовый diff; бинарный и пустой текст — сообщением."""
         self._last_diff = diff
+        self._reset_side()
+        pair = diff.side_by_side
+        if pair is not None:
+            self.mode_bar.show()
+            self.side_button.setEnabled(pair.reason is None and bool(pair.rows))
+            self.side_reason.setText("" if pair.reason is None else REASONS.get(pair.reason, "Режим недоступен."))
         self.header_label.setText(title)
         self.base_label.setText(base_text)
         self.notice_label.setVisible(diff.is_truncated)
@@ -196,7 +227,7 @@ class DiffView(QWidget):
             self._show_message(_BINARY_DIFF_TEXT)
             return
         if not diff.text.strip():
-            self._show_message(_EMPTY_DIFF_TEXT)
+            self._show_message("Diff превышает предел чтения; текст не получен." if diff.is_truncated else _EMPTY_DIFF_TEXT)
             return
 
         self.editor.setPlainText(diff.text)
@@ -208,10 +239,38 @@ class DiffView(QWidget):
     ) -> None:
         """Показывает сообщение вместо текста (загрузка, ошибка, пустое состояние)."""
         self._last_diff = None
+        self._reset_side()
         self.header_label.setText(title)
         self.base_label.setText(base_text)
         self.notice_label.hide()
         self._show_message(message)
+
+    def _reset_side(self):
+        self.mode_bar.hide()
+        self.side_view.clear()
+        self._side_rendered = False
+        self.unified_button.setChecked(True)
+        self.side_button.setChecked(False)
+        self.side_button.setEnabled(False)
+        self.side_reason.clear()
+
+    def _set_side_mode(self, enabled):
+        diff = self._last_diff
+        pair = diff.side_by_side if diff is not None else None
+        if pair is None:
+            return
+        if enabled and self.side_button.isEnabled():
+            if not self._side_rendered:
+                self.side_view.show_model(pair)
+                self._side_rendered = True
+            self.stack.setCurrentWidget(self.side_view)
+            self.side_button.setChecked(True)
+            self.unified_button.setChecked(False)
+        else:
+            if self.stack.currentWidget() is self.side_view:
+                self.stack.setCurrentWidget(self.editor)
+            self.side_button.setChecked(False)
+            self.unified_button.setChecked(True)
 
     def clear(self, message: str = "Выберите файл, чтобы увидеть diff.") -> None:
         self.show_message(message)

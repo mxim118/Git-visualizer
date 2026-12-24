@@ -2039,7 +2039,7 @@ class MainWindow(QMainWindow):
         if not self._is_current_commit(commit_hash):
             return
         self.workspace_page.details_panel.set_files_error(
-            "Не удалось загрузить список файлов."
+            "Не удалось загрузить список файлов. " + user_message(failure.exception)
         )
         self._show_error("Не удалось загрузить файлы коммита", failure.exception)
 
@@ -2085,7 +2085,7 @@ class MainWindow(QMainWindow):
             commit, file_change = context
             self._diff_overlay_kind = "commit"
             self.diff_overlay.show_commit_error(
-                commit, file_change, "Не удалось загрузить diff файла."
+                commit, file_change, "Не удалось загрузить diff файла. " + user_message(failure.exception)
             )
         self._show_error("Не удалось загрузить diff", failure.exception)
 
@@ -2104,6 +2104,7 @@ class MainWindow(QMainWindow):
             self.file_history_overlay.raise_()
 
     def _hide_diff_overlay(self) -> None:
+        self._controller.cancel_historical_diff()
         self._diff_overlay_kind = None
         self._open_worktree_diff = None
         self._pending_partial_message = None
@@ -2302,7 +2303,7 @@ class MainWindow(QMainWindow):
                 base,
                 target,
                 compared.change,
-                "Не удалось загрузить diff файла.",
+                "Не удалось загрузить diff файла. " + user_message(failure.exception),
             )
         self._show_error("Не удалось загрузить diff", failure.exception)
 

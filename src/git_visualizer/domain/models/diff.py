@@ -143,11 +143,36 @@ class PartialPatch:
 
 
 @dataclass(frozen=True, kw_only=True)
+class SideCell:
+    number: int
+    text: str
+    kind: DiffLineType
+    no_final_lf: bool = False
+
+
+@dataclass(frozen=True, kw_only=True)
+class SideRow:
+    left: SideCell | None = None
+    right: SideCell | None = None
+    hunk: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class SideBySide:
+    base_oid: str | None
+    target_oid: str
+    old_path: str | None
+    new_path: str | None
+    rows: tuple[SideRow, ...] = ()
+    reason: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
 class Diff:
     """Результат сравнения одного файла; хранит текст в формате unified diff.
 
-    Построчный разбор не выполняется: подсветку добавленных и удалённых строк
-    выполняет Presentation по тексту.
+    Unified остаётся исходным текстом. Для исторического просмотра Application
+    может дополнительно подготовить строки двух колонок из того же вывода.
 
     * ``is_binary`` — текстовый diff недоступен (``text`` пустой);
     * ``is_truncated`` — текст обрезан из-за большого размера;
@@ -157,6 +182,8 @@ class Diff:
       пустым деревом).
     * ``partial`` — структура hunks для Partial Stage, если она получена из того же
       вывода Git, что и ``text``. Для обычного просмотра коммита остаётся ``None``.
+    * ``side_by_side`` — только историческая проекция либо причина её недоступности;
+      не содержит patch и не используется для staging.
     """
 
     path: str
@@ -166,3 +193,4 @@ class Diff:
     is_truncated: bool = False
     base_commit_hash: str | None = None
     partial: FileDiff | None = None
+    side_by_side: SideBySide | None = None

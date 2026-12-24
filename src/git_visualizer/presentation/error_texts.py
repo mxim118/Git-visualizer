@@ -57,6 +57,8 @@ from git_visualizer.infrastructure.git.git_errors import (
     GitNotFoundError,
     GitOutputParseError,
     GitTimeoutError,
+    GitLocalReadUnavailable,
+    HistoricalParentUnavailable,
 )
 from git_visualizer.presentation.operation_texts import (
     operation_kind_text,
@@ -348,6 +350,10 @@ def user_message(error: BaseException) -> str:
         )
     if isinstance(error, GitLaunchError):
         return _GIT_LAUNCH_TEXT
+    if isinstance(error, HistoricalParentUnavailable):
+        return "Первый родитель коммита недоступен локально (например, shallow-репозиторий). Diff нельзя заменить сравнением с пустым деревом."
+    if isinstance(error, GitLocalReadUnavailable):
+        return "Нельзя гарантировать чтение только локальных объектов Git без догрузки."
     if isinstance(error, GitOutputParseError):
         return _GIT_PARSE_TEXT
     if isinstance(error, GitCommandError):

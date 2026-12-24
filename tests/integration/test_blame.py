@@ -5,7 +5,7 @@ import pytest
 from git_visualizer.application.services.snapshot_service import SnapshotService
 from git_visualizer.domain.models.snapshot import SnapshotFileTarget
 from git_visualizer.infrastructure.git.git_repository import GitRepository
-from git_visualizer.infrastructure.git.git_errors import GitCommandError
+from git_visualizer.infrastructure.git.git_errors import HistoricalParentUnavailable
 from git_visualizer.infrastructure.git.git_runner import GitRunner
 from .test_repository_tree import mktree, oid, reader, state
 
@@ -73,7 +73,7 @@ def test_actual_shallow_boundary_without_missing_parent_fetch(make_repo,git,tmp_
     model,rows=read(shallow,reader,c,b"file0.txt")
     assert model.text=="0\n"
     assert len(rows)==1 and rows[0].oid==c and rows[0].shallow and rows[0].boundary
-    with pytest.raises(GitCommandError):
+    with pytest.raises(HistoricalParentUnavailable):
         GitRepository(reader,shallow).get_commit_files(commit_hash=c,parent_hash=None,local_only=True)
     assert GitRunner().run(["cat-file","-t",parent],cwd=shallow,check=False).returncode!=0
     assert state(git,shallow)==before

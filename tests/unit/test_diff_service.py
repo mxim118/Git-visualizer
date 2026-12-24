@@ -159,7 +159,8 @@ def test_file_diff_passes_paths_and_limit() -> None:
         REPOSITORY, commit, FILE
     )
 
-    assert result is diff
+    assert result.text == diff.text
+    assert result.side_by_side.reason == "malformed"
     assert git.diff_calls == [
         {
             "commit_hash": H,
@@ -274,7 +275,8 @@ def test_comparison_diff_passes_base_target_paths_and_limit() -> None:
         REPOSITORY, base, target, FILE
     )
 
-    assert result is diff
+    assert result.text == diff.text
+    assert result.side_by_side.reason == "malformed"
     assert git.comparison_diff_calls == [
         {
             "base_hash": H2,

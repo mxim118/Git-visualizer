@@ -1,6 +1,7 @@
 """Unit-тесты разбора списка файлов, бинарного diff, структуры hunks и аргументов Git."""
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -144,16 +145,11 @@ def test_commit_diff_arguments_for_regular_commit() -> None:
     )
 
     assert arguments[:9] == [
-        "-c",
-        "core.quotePath=false",
-        "--literal-pathspecs",
-        "diff",
-        "--no-ext-diff",
-        "--no-color",
-        "--no-textconv",
-        H1,
-        H2,
+        "-c", "core.quotePath=false", "-c", "diff.relative=false", "--literal-pathspecs",
+        "diff", "--no-ext-diff", "--no-color", "--no-textconv",
     ]
+    assert "--find-renames" in arguments and "--find-copies-harder" in arguments
+    assert arguments[-5:-3] == [H1, H2]
     assert arguments[-3:] == ["--", "old name.txt", "new name.txt"]
 
 
@@ -162,9 +158,11 @@ def test_commit_diff_arguments_for_root_commit_use_diff_tree() -> None:
         commit_hash=H1, parent_hash=None, paths=["file.txt"]
     )
 
-    assert arguments[:4] == [
+    assert arguments[:6] == [
         "-c",
         "core.quotePath=false",
+        "-c",
+        "diff.relative=false",
         "--literal-pathspecs",
         "diff-tree",
     ]
@@ -222,7 +220,23 @@ def test_repository_parses_commit_files() -> None:
     assert runner.calls[0][0][-3:] == [H1, H2, "--"]
 
 
-def test_repository_returns_binary_diff_without_text() -> None:
+@pytest.fixture
+def local_diff_reader(monkeypatch):
+    class Reader:
+        def __init__(self, runner, path, timeout):
+            self.runner, self.path, self.timeout = runner, path, timeout
+        def run(self, args, *, limit, check=True):
+            if args[:2] == ["cat-file", "-t"]:
+                return SimpleNamespace(stdout=b"commit\n", returncode=0)
+            if isinstance(self.runner, QueuedRunner):
+                result = self.runner.run(args, cwd=self.path, timeout=self.timeout)
+            else:
+                result = self.runner.run(args, cwd=self.path)
+            return SimpleNamespace(stdout=result.stdout.encode("utf-8"), returncode=result.returncode)
+    monkeypatch.setattr("git_visualizer.infrastructure.git.git_repository.LocalObjectReader", Reader)
+
+
+def test_repository_returns_binary_diff_without_text(local_diff_reader) -> None:
     output = "diff --git a/x b/x\nBinary files a/x and b/x differ\n"
     repository, _ = fake_repository(output)
 
@@ -239,7 +253,7 @@ def test_repository_returns_binary_diff_without_text() -> None:
     assert diff.base_commit_hash == H1
 
 
-def test_repository_truncates_long_diff() -> None:
+def test_repository_truncates_long_diff(local_diff_reader) -> None:
     repository, _ = fake_repository("line1\nline2\nline3\n")
 
     diff = repository.get_commit_file_diff(
@@ -255,7 +269,7 @@ def test_repository_truncates_long_diff() -> None:
     assert len(diff.text) <= 10
 
 
-def test_repository_passes_both_paths_for_rename() -> None:
+def test_repository_passes_both_paths_for_rename(local_diff_reader) -> None:
     repository, runner = fake_repository("diff --git a/old b/new\n")
 
     repository.get_commit_file_diff(
@@ -775,18 +789,12 @@ def test_comparison_diff_arguments_pass_both_paths_as_argv() -> None:
         paths=["old name.txt", "new name.txt"],
     )
 
-    assert arguments[:10] == [
-        "-c",
-        "core.quotePath=false",
-        "--literal-pathspecs",
-        "diff",
-        "--no-ext-diff",
-        "--no-color",
-        "--no-textconv",
-        H1,
-        H2,
-        "--",
+    assert arguments[:9] == [
+        "-c", "core.quotePath=false", "-c", "diff.relative=false", "--literal-pathspecs",
+        "diff", "--no-ext-diff", "--no-color", "--no-textconv",
     ]
+    assert "--find-renames" in arguments and "--find-copies-harder" in arguments
+    assert arguments[-5:-3] == [H1, H2]
     assert arguments[-2:] == ["old name.txt", "new name.txt"]
 
 
@@ -862,7 +870,7 @@ def test_repository_rejects_mismatched_comparison_row_counts() -> None:
         )
 
 
-def test_repository_comparison_diff_uses_base_and_both_paths() -> None:
+def test_repository_comparison_diff_uses_base_and_both_paths(local_diff_reader) -> None:
     runner = QueuedRunner([git_result("diff --git a/old b/new\n")])
     repository = GitRepository(runner, Path("repo"))
 
@@ -881,7 +889,7 @@ def test_repository_comparison_diff_uses_base_and_both_paths() -> None:
     assert runner.calls[0][0][-2:] == ["old name.txt", "new name.txt"]
 
 
-def test_repository_comparison_diff_flags_binary_and_truncation() -> None:
+def test_repository_comparison_diff_flags_binary_and_truncation(local_diff_reader) -> None:
     binary_runner = QueuedRunner(
         [git_result("diff --git a/x b/x\nBinary files a/x and b/x differ\n")]
     )

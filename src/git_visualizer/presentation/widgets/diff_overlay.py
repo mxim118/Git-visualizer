@@ -332,6 +332,8 @@ def commit_diff_base_text(commit: Commit, diff: Diff | None) -> str:
     """Явная база сравнения коммита: merge — первый родитель, root — пустое дерево."""
     base_hash = diff.base_commit_hash if diff is not None else _first_parent(commit)
     if base_hash is None:
+        if diff is None:
+            return "База сравнения уточняется по объекту коммита."
         return "Сравнение с пустым деревом (root-коммит)."
     short = base_hash[:7]
     if commit.is_merge:
