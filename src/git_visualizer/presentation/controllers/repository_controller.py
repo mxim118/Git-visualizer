@@ -71,6 +71,7 @@ from git_visualizer.domain.enums import IdentityScope
 from git_visualizer.domain.models.discard import DiscardPlan
 from git_visualizer.domain.models.repository_location import OpenedRepository, RepositoryLocation
 from git_visualizer.domain.models.favorite_repository import FavoriteRepository
+from git_visualizer.domain.models.auto_fetch import AutoFetchOutcome, AutoFetchResult
 from git_visualizer.domain.models.git_journal import GitCommandSource
 from git_visualizer.domain.models.branch import BranchTip, validate_branch_pair
 from git_visualizer.domain.models.comparison import BranchComparison
@@ -2169,6 +2170,55 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
             tag_name,
             partial(self._tag_service.delete_tag, repository, tag_name),
         )
+
+    def inspect_auto_fetch(self, remote, *, on_checked, on_failed) -> bool:
+        repository, location, scope = self._repository, self._location, self.task_scope
+        if repository is None or location is None or scope is None or self.write_in_progress:
+            return False
+        key = self._write_key(repository)
+        session = self._session
+        task = scope.submit(
+            partial(self._remote_service.inspect_auto_fetch, repository, location, remote),
+            name="inspect-auto-fetch",
+            key=ResourceKey(resources=key.resources, writing=False,
+                            validate=partial(self._repository_service.verify_directories, location)),
+        )
+        if task is None:
+            return False
+        task.succeeded.connect(lambda evidence: on_checked(evidence) if session == self._session else on_failed())
+        task.failed.connect(lambda _failure: on_failed())
+        return True
+
+    def request_auto_fetch(self, consent, *, allow_transport, on_result, on_finished) -> bool:
+        repository, location, scope = self._repository, self._location, self.task_scope
+        if (repository is None or location is None or scope is None or self._workspace is None
+                or self.write_in_progress or scope.active_tasks() or self._operation_state is not None
+                or self._rebase_read_failed or self.recovery_read_failed):
+            return False
+        if not consent.matches(location) or consent.paused is not None:
+            return False
+        key = self._write_key(repository)
+        session = self._session
+        def completed(result):
+            if session == self._session:
+                on_result(result)
+        def failed(failure):
+            outcome = (AutoFetchOutcome.RECONFIRM
+                       if isinstance(failure.exception, RepositoryLocationChangedError)
+                       else AutoFetchOutcome.ERROR)
+            completed(AutoFetchResult(outcome=outcome))
+        task = scope.submit(
+            partial(self._remote_service.auto_fetch, repository, consent, allow_transport=allow_transport),
+            name="auto-fetch", journal_source=GitCommandSource.BACKGROUND,
+            key=ResourceKey(resources=(*key.resources, "automatic-fetch"),
+                            validate=key.validate),
+        )
+        if task is None:
+            return False
+        task.succeeded.connect(completed)
+        task.failed.connect(failed)
+        task.finished.connect(on_finished)
+        return True
 
     def fetch(self, remote_name: str, *, tags: bool = False) -> bool:
         """Запускает Fetch выбранного remote в фоновой задаче.

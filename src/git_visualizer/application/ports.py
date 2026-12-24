@@ -12,6 +12,7 @@ from git_visualizer.domain.enums import IdentityField, IdentityScope
 from git_visualizer.domain.models.discard import DiscardState
 from git_visualizer.domain.models.repository_location import RepositoryLocation
 from git_visualizer.domain.models.local_refresh import LocalRefs
+from git_visualizer.domain.models.auto_fetch import AutoFetchEvidence
 from git_visualizer.domain.models.reflog import ReflogEntry
 from git_visualizer.domain.models.snapshot import TreeEntry, BlameLine
 from git_visualizer.domain.models.reset import ResetMode
@@ -263,6 +264,12 @@ class GitRepositoryPort(Protocol):
     def get_branch_upstream(self, branch_name: str) -> str | None: ...
 
     def fetch(self, remote_name: str, *, timeout: float, tags: bool = False) -> str: ...
+
+    def inspect_auto_fetch(self, remote: str, *, allow_transport: Callable[[], bool] | None = None) -> AutoFetchEvidence: ...
+
+    def fetch_tracking_only(self, remote: str, *, timeout: float) -> None: ...
+
+    def auto_fetch_refs(self, remote: str) -> str: ...
 
     def pull_ff_only(self, *, timeout: float) -> str: ...
 

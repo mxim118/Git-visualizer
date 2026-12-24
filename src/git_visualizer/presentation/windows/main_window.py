@@ -1293,8 +1293,11 @@ class MainWindow(QMainWindow):
 
     def _open_settings_dialog(self) -> None:
         """Открывает диалог настроек; изменения применяются и сохраняются."""
+        fetch_context = (self._tab_host.auto_fetch_coordinator.settings_context(self)
+                         if self._tab_host is not None else {})
         dialog = SettingsDialog(history_limit=self._settings.history_limit(), parent=self,
-                                auto_refresh_enabled=self._settings.auto_refresh_enabled())
+                                auto_refresh_enabled=self._settings.auto_refresh_enabled(),
+                                **fetch_context)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         self._apply_history_limit(dialog.history_limit())
@@ -1303,6 +1306,11 @@ class MainWindow(QMainWindow):
         self._settings.sync()
         if self._tab_host is not None:
             self._tab_host.refresh_coordinator.set_enabled(enabled)
+            self._tab_host.auto_fetch_coordinator.configure(self, dialog.auto_fetch_selection())
+
+    def invalidate_auto_fetch_lease(self):
+        if isinstance(self._branch_review_dialog, LeaseDialog):
+            self._branch_review_dialog.close()
 
     def _apply_history_limit(self, limit: int) -> None:
         """Сохраняет лимит загрузки коммитов и передаёт его контроллеру."""
@@ -1404,6 +1412,8 @@ class MainWindow(QMainWindow):
     def _on_remote_configuration_succeeded(
         self, result: RemoteConfigurationResult
     ) -> None:
+        if self._tab_host is not None:
+            self._tab_host.auto_fetch_coordinator.configuration_changed(self)
         text = remote_configuration_result_text(result)
         dialog = self._remote_settings_dialog
         if dialog is not None:
@@ -1422,6 +1432,9 @@ class MainWindow(QMainWindow):
     ) -> None:
         self._pending_remote_configuration_refresh = False
         self.workspace_page.set_busy(False)
+        if self._tab_host is not None:
+            # A failed multi-command edit can still have changed config.
+            self._tab_host.auto_fetch_coordinator.configuration_changed(self)
         title = remote_configuration_error_title(context)
         message = remote_configuration_user_message(
             failure.exception, context=context
@@ -1963,6 +1976,8 @@ class MainWindow(QMainWindow):
         data = result.workspace
         page = self.workspace_page
         previous = page.workspace_data
+        if self._tab_host is not None:
+            self._tab_host.auto_fetch_coordinator.observe_remotes(self)
         selection = page.selected_commit_hash
         if previous != data:
             graph = page.graph_view
@@ -2014,6 +2029,8 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage('Локальные данные обновлены')
 
     def _on_workspace_loaded(self, data: WorkspaceData) -> None:
+        if self._tab_host is not None:
+            self._tab_host.auto_fetch_coordinator.observe_remotes(self)
         # Положение графа до перезагрузки: сохраняем его, чтобы обновление истории
         # или смена HEAD не сбрасывали вид на «вписать заново».
         graph = self.workspace_page.graph_view

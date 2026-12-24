@@ -387,6 +387,14 @@ class GitLocalReadUnavailable(GitError):
     """Local-only reading cannot be guaranteed for this repository."""
 
 
+class GitAutoFetchUnavailable(GitError):
+    """Automatic Fetch destination or effective configuration cannot be proven safe."""
+
+
+class GitAutoFetchDeferred(GitError):
+    """No transport: active visible owner or operation precondition was lost."""
+
+
 class GitOutputParseError(GitError):
     """Git завершился успешно, но его вывод не удалось разобрать.
 

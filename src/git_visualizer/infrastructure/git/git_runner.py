@@ -129,11 +129,13 @@ class GitRunner:
         self, args: Sequence[str], *, cwd=None, timeout: float = DEFAULT_TIMEOUT_SECONDS,
         check: bool = True, max_bytes: int, read_only: bool = True,
         stdin_data: bytes | None = None,
+        environment: Mapping[str, str] | None = None,
     ) -> GitBytesResult:
         """Bounded raw output through the same process runner and timeout machinery."""
         options = {"stdin_data": stdin_data} if stdin_data is not None else {}
         return self.run(args, cwd=cwd, timeout=timeout, check=check,
-                        _byte_limit=max_bytes, _read_only=read_only, _require_bytes=True, **options)
+                        _byte_limit=max_bytes, _read_only=read_only, _require_bytes=True,
+                        _environment=environment, **options)
 
     def run(
         self,
@@ -146,6 +148,7 @@ class GitRunner:
         _byte_limit: int | None = None,
         _read_only: bool = False,
         _require_bytes: bool = False,
+        _environment: Mapping[str, str] | None = None,
     ) -> GitResult | GitBytesResult:
         """One completion/refusal record per call, including run_bytes.
 
@@ -170,7 +173,7 @@ class GitRunner:
                 raise ValueError("Invalid byte output limit")
             result = self._execute(command, cwd=cwd, timeout=timeout,
                                    stdin_data=stdin_data, check=check,
-                                   byte_limit=_byte_limit, read_only=_read_only)
+                                   byte_limit=_byte_limit, read_only=_read_only, environment=_environment)
             if type(result.returncode) is int:
                 outcome, code = GitCommandOutcome.EXIT, result.returncode
                 try:
@@ -219,12 +222,12 @@ class GitRunner:
 
     def _execute(
         self, command: list[str], *, cwd, timeout, stdin_data, check,
-        byte_limit: int | None, read_only: bool,
+        byte_limit: int | None, read_only: bool, environment: Mapping[str, str] | None,
     ) -> GitResult | GitBytesResult:
         working_dir = self._validate_cwd(cwd, command)
         kwargs: dict[str, Any] = {
             "cwd": working_dir,
-            "env": {**os.environ, **GIT_ENV_OVERRIDES},
+            "env": {**(os.environ if environment is None else environment), **GIT_ENV_OVERRIDES},
             "stdout": subprocess.PIPE,
             "stderr": subprocess.PIPE,
             "timeout": self._default_timeout if timeout is None else timeout,

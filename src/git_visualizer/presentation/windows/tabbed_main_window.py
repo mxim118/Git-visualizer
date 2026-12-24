@@ -30,6 +30,7 @@ from git_visualizer.presentation.windows.main_window import MainWindow as Reposi
 from git_visualizer.presentation.windows.action_registry import ActionRegistry
 from git_visualizer.presentation.workers.task_runner import TaskRunner
 from git_visualizer.presentation.workers.auto_refresh import LocalRefreshCoordinator
+from git_visualizer.presentation.workers.auto_fetch import AutoFetchCoordinator
 
 
 MAX_OPEN_TABS = 12
@@ -114,6 +115,7 @@ class TabbedMainWindow(QMainWindow):
         self._cleanup_timer.setInterval(100)
         self._cleanup_timer.timeout.connect(self._collect_retired)
         self.refresh_coordinator = LocalRefreshCoordinator(self, settings.auto_refresh_enabled())
+        self.auto_fetch_coordinator = AutoFetchCoordinator(self, settings)
         self.action_registry = ActionRegistry(self)
         self.actions = self.action_registry.actions
         self.tab_bar.setToolTip('Переключение вкладок (Ctrl+Tab / Ctrl+Shift+Tab)')
@@ -420,6 +422,7 @@ class TabbedMainWindow(QMainWindow):
         self.sync_favorites(check=True)
         pane.activate_tab()
         self.refresh_coordinator.activate(None)
+        self.auto_fetch_coordinator.activate(None)
         self.action_registry.sync()
         self._refresh_journal_context()
         if self.drop_in_progress:
@@ -660,6 +663,7 @@ class TabbedMainWindow(QMainWindow):
         if previous is not pane:
             pane.activate_tab()
         self.refresh_coordinator.activate(pane)
+        self.auto_fetch_coordinator.activate(pane)
         self.action_registry.sync()
         self._refresh_journal_context()
 
@@ -789,6 +793,7 @@ class TabbedMainWindow(QMainWindow):
         self._drop_progress = None
         self.action_registry.sync()
         self.refresh_coordinator.close()
+        self.auto_fetch_coordinator.close()
         if self._journal_dialog is not None:
             self._journal_dialog.close()
         self.tab_row.setEnabled(False)

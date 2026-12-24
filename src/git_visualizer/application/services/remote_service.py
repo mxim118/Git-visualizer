@@ -32,10 +32,16 @@ from git_visualizer.application.errors import (
 from git_visualizer.application.services.operation_service import GitOperationService
 from git_visualizer.application.errors import OperationWriteBlockedError
 from git_visualizer.domain.models.lease import LeasePreview, LeasePushOutcome, valid_ref_part
+from git_visualizer.domain.models.auto_fetch import (
+    AutoFetchConsent, AutoFetchOutcome, AutoFetchResult, valid_fetch_remote,
+)
+from git_visualizer.domain.models.repository_location import RepositoryLocation
 from git_visualizer.application.ports import GitRepositoryFactory, GitRepositoryPort
 from git_visualizer.application.services.tag_service import normalize_tag_name
 from git_visualizer.domain.models import Remote, Repository
-from git_visualizer.infrastructure.git.git_errors import GitError
+from git_visualizer.infrastructure.git.git_errors import (
+    GitError, GitAutoFetchDeferred, GitAutoFetchUnavailable, GitCommandError, GitErrorKind, GitTimeoutError,
+)
 
 # Управляющие символы недопустимы в имени remote и в URL: Git либо отвергнет их,
 # либо получит аргумент, который невозможно безопасно передать процессу.
@@ -271,6 +277,69 @@ class RemoteService:
         return repository_url
 
     # --- сетевые операции ---
+
+    def inspect_auto_fetch(self, repository: Repository, location: RepositoryLocation, remote: str):
+        """Read a safe destination fingerprint without invoking transport."""
+        if not valid_fetch_remote(remote):
+            raise GitAutoFetchUnavailable("Automatic Fetch destination is unavailable")
+        git = self._git_repository_factory(repository.path)
+        if git.get_repository_location() != location:
+            raise GitAutoFetchUnavailable("Repository identity changed")
+        return git.inspect_auto_fetch(remote)
+
+    def auto_fetch(self, repository: Repository, consent: AutoFetchConsent, *, allow_transport=None) -> AutoFetchResult:
+        """Only under the application's common-directory write reservation."""
+        def result(outcome, *, attempted=False, refs_changed=None):
+            return AutoFetchResult(outcome=outcome, attempted=attempted, refs_changed=refs_changed)
+        if consent.paused is not None or not valid_fetch_remote(consent.remote):
+            return result(AutoFetchOutcome.RECONFIRM)
+        allowed = allow_transport if allow_transport is not None else lambda: True
+        if not allowed():
+            return result(AutoFetchOutcome.DEFERRED)
+        git = self._git_repository_factory(repository.path)
+        try:
+            if git.get_repository_location() != consent.location:
+                return result(AutoFetchOutcome.RECONFIRM)
+            evidence = git.inspect_auto_fetch(consent.remote, allow_transport=allowed)
+            if evidence.remote != consent.remote or evidence.fingerprint != consent.fingerprint:
+                return result(AutoFetchOutcome.RECONFIRM)
+            if git.has_operation_markers():
+                return result(AutoFetchOutcome.DEFERRED)
+            before = git.auto_fetch_refs(consent.remote)
+        except GitTimeoutError:
+            return result(AutoFetchOutcome.TIMEOUT)
+        except (GitAutoFetchUnavailable, GitError, OSError, ValueError):
+            return result(AutoFetchOutcome.RECONFIRM)
+
+        if not allowed():
+            return result(AutoFetchOutcome.DEFERRED)
+        outcome = AutoFetchOutcome.SUCCESS
+        try:
+            git.fetch_tracking_only(consent.remote, timeout=min(self._timeout, 120.0))
+        except GitAutoFetchDeferred:
+            return result(AutoFetchOutcome.DEFERRED)
+        except GitAutoFetchUnavailable:
+            return result(AutoFetchOutcome.RECONFIRM)
+        except GitTimeoutError:
+            outcome = AutoFetchOutcome.TIMEOUT
+        except GitCommandError as error:
+            if error.kind in (GitErrorKind.AUTHENTICATION_FAILED, GitErrorKind.PERMISSION_DENIED):
+                outcome = AutoFetchOutcome.AUTH
+            elif error.kind in (GitErrorKind.NETWORK_ERROR, GitErrorKind.REMOTE_NOT_FOUND):
+                outcome = AutoFetchOutcome.NETWORK
+            else:
+                outcome = AutoFetchOutcome.ERROR
+        except (GitError, OSError, ValueError):
+            outcome = AutoFetchOutcome.ERROR
+        # A failed or killed Fetch may have updated refs; read them again,
+        # with no second transport attempt and never claim an atomic rollback.
+        try:
+            changed = git.auto_fetch_refs(consent.remote) != before
+        except (GitError, OSError, ValueError):
+            changed = None
+            if outcome is AutoFetchOutcome.SUCCESS:
+                outcome = AutoFetchOutcome.ERROR
+        return result(outcome, attempted=True, refs_changed=changed)
 
     def fetch(
         self, repository: Repository, remote_name: str, *, tags: bool = False

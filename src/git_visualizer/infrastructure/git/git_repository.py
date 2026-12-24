@@ -2080,6 +2080,25 @@ class GitRepository:
                 return parse_upstream(upstream)
         return None
 
+    def inspect_auto_fetch(self, remote: str, *, allow_transport=None):
+        from git_visualizer.infrastructure.git.auto_fetch import AutoFetchGuard
+        self._auto_fetch_guard = AutoFetchGuard(self._runner, self._path, allow_transport=allow_transport)
+        return self._auto_fetch_guard.inspect(remote)
+
+    def fetch_tracking_only(self, remote: str, *, timeout: float) -> None:
+        from git_visualizer.infrastructure.git.git_errors import GitAutoFetchUnavailable
+        guard = getattr(self, "_auto_fetch_guard", None)
+        if guard is None:
+            raise GitAutoFetchUnavailable("Automatic Fetch requires fresh preflight")
+        guard.fetch(remote, timeout=timeout)
+
+    def auto_fetch_refs(self, remote: str) -> str:
+        from git_visualizer.infrastructure.git.auto_fetch import AutoFetchGuard
+        guard = getattr(self, "_auto_fetch_guard", None)
+        if guard is None:
+            guard = AutoFetchGuard(self._runner, self._path)
+        return guard.refs(remote)
+
     def fetch(self, remote_name: str, *, timeout: float, tags: bool = False) -> str:
         """Получает изменения выбранного remote (``git fetch <remote> [--tags]``).
 

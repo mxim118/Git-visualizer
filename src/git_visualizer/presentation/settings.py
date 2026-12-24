@@ -188,6 +188,31 @@ class AppSettings:
     def set_auto_refresh_enabled(self, enabled: bool) -> None:
         self._settings.setValue('autoRefresh/enabled', bool(enabled))
 
+    @staticmethod
+    def _auto_fetch_key(path: str) -> str:
+        digest = hashlib.sha256(normalize_path_key(path).encode("utf-8")).hexdigest()
+        return f"autoFetch/consents_v1/{digest}"
+
+    def auto_fetch_consent(self, path: str):
+        from git_visualizer.domain.models.auto_fetch import AutoFetchConsent
+        raw = self._settings.value(self._auto_fetch_key(path))
+        if not isinstance(raw, str):
+            return None
+        try:
+            consent = AutoFetchConsent.decode(json.loads(raw))
+        except (ValueError, TypeError):
+            return None
+        if consent is None or normalize_path_key(str(consent.location.worktree.path)) != normalize_path_key(path):
+            return None
+        return consent
+
+    def set_auto_fetch_consent(self, consent) -> None:
+        self._settings.setValue(self._auto_fetch_key(str(consent.location.worktree.path)),
+                                json.dumps(consent.encode(), ensure_ascii=True))
+
+    def remove_auto_fetch_consent(self, path: str) -> None:
+        self._settings.remove(self._auto_fetch_key(path))
+
     def favorite_repositories(self) -> tuple[FavoriteRepository, ...]:
         raw = self._settings.value(_KEY_FAVORITES)
         if not isinstance(raw, str):
