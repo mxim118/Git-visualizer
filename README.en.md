@@ -5,17 +5,21 @@
 A desktop Git client for Windows with an interactive commit graph.
 Stack: Python 3.12+, PySide6, the system Git CLI (Git 2.23+).
 
-The application opens a local Git repository and shows the history of all local and
-remote-tracking branches, commit details, diffs and the working directory state, and lets
-you perform the main everyday operations without a terminal.
+The application opens up to 12 local working copies in tabs and shows local and
+remote-tracking branch history, commit details, diffs and working directory state.
+Common everyday operations are available without a terminal.
 
-> [Download the v0.6.0 portable build for Windows x64 (ZIP)](https://github.com/mxim118/Git-visualizer/releases/tag/v0.6.0)
+> [Download the v0.7.0 portable build for Windows x64 (ZIP)](https://github.com/mxim118/Git-visualizer/releases/tag/v0.7.0)
 
-**New in v0.6.0:** [commit tree, historical file viewer and Git Blame](USER_GUIDE.en.md#commit-tree-file-and-blame) let you inspect snapshots without checkout. Historical diffs support a [side-by-side view](USER_GUIDE.en.md#side-by-side-historical-diff); you can [compare branch tips](USER_GUIDE.en.md#comparing-branch-tips) without changing global point A and combine [search filters](USER_GUIDE.en.md#6-commit-search) for message, author, dates and one branch. The new read operations do not change Git state or fetch missing objects.
+**New in v0.7.0:** independent [repository tabs](USER_GUIDE.en.md#repository-tabs), [automatic local refresh](USER_GUIDE.en.md#automatic-local-refresh), [keyboard shortcuts](USER_GUIDE.en.md#17-keyboard-shortcuts), and a [safe Git command journal](USER_GUIDE.en.md#git-command-journal). Favorites are independent of Recent, and you can [drag and drop folders](USER_GUIDE.en.md#drag-and-drop-folders) from Explorer. [Automatic Fetch](USER_GUIDE.en.md#automatic-fetch) is off by default and requires separate consent for a verified working copy and remote; it never pulls, pushes, prunes or changes local branches.
 
 ## Features
 
-- open a repository by folder (a nested folder opens the repository root), list of recent repositories;
+- open a repository by folder (a nested folder opens its root), up to 12 session tabs with independent graph, selection, search, point A and drafts; linked worktrees have separate tabs and duplicates activate existing tabs;
+- recent repositories (up to 10), favorites (up to 50) with saved-directory identity checks, and external local directory drag and drop (up to 12 items per batch);
+- guarded automatic local refresh of the active tab on file/ref changes or focus return, with a 10-second fallback poll and no hidden Fetch;
+- shared Actions menu and keyboard shortcuts for opening, closing, switching tabs, refreshing and searching;
+- modeless in-memory Git command journal (up to 500 records), current-tab/all-session filters, manual/background source, outcome and safe descriptions without raw argv or output;
 - clone a repository from a URL or local path into a new folder, then open it and list it in Recent;
 - create a new regular non-bare repository without an initial commit (Init Repository);
 - history of all local and remote-tracking branches, tags and `HEAD` in topological order, configurable load limit with loading of older history;
@@ -34,13 +38,14 @@ you perform the main everyday operations without a terminal.
 - local branch Merge with fast-forward support, merge commits and already-up-to-date reporting;
 - the Git operation window lists conflict types and paths and offers Mark as resolved, Continue, Skip or Abort when Git allows the action;
 - local branches: create, switch, rename, safe delete (`git branch --delete`, no `-D`), create a tracking branch from a remote-tracking branch;
-- Upstream: set/unset and Ahead/Behind display based on the last Fetch;
+- Upstream: set/unset and Ahead/Behind display based on available remote-tracking refs;
 - tags: lightweight/annotated, list, create, delete a local tag and one remote tag with confirmation, push one tag, explicit Fetch Tags option;
 - Stash: create tracked + untracked, list, view diff, Apply/Pop with `--index`, Drop with confirmation;
 - Git Identity: view Local/Global/Effective, edit Local and Global (Global with confirmation);
 - remotes: list, add, rename, change URL and delete (including Git 2.23; names starting with a dash are rejected); Fetch, Pull (fast-forward only) and Push (to upstream or the first Push with `--set-upstream`); tag Fetch is an explicit option of the existing Fetch;
-- settings via `QSettings`: recent repositories, window and panel size and position, per-repository graph position, commit load limit;
-- long operations run as background jobs, Git commands are executed without `shell=True`; the local Git log redacts secrets.
+- automatic Fetch only after explicit consent for a working copy and remote, at 5/15/30/60-minute intervals; tracking refs update, and errors pause it until resumed explicitly;
+- settings via `QSettings`: recent repositories and favorites, window and panel geometry, per-repository graph position, commit load limit, local refresh preferences and automatic Fetch consent (a destination fingerprint, not its raw URL);
+- long operations run as background jobs, Git commands execute without `shell=True`; only safe Git diagnostic metadata is written to disk, while the user journal stays in memory.
 
 Detailed usage is described in the [user guide](USER_GUIDE.en.md).
 
@@ -48,10 +53,10 @@ Detailed usage is described in the [user guide](USER_GUIDE.en.md).
 
 ### Ready-made build (portable folder)
 
-The **v0.6.0** portable build for Windows 10/11 x64 comes as a `.zip` archive.
+The **v0.7.0** portable build for Windows 10/11 x64 comes as a `.zip` archive.
 It requires Git 2.23+ in `PATH`.
 
-- open [release v0.6.0](https://github.com/mxim118/Git-visualizer/releases/tag/v0.6.0);
+- open [release v0.7.0](https://github.com/mxim118/Git-visualizer/releases/tag/v0.7.0);
 - download the portable ZIP from **Assets** and unpack it into any folder — it
   contains the `GitVisualizer` folder with `GitVisualizer.exe`;
 - run `GitVisualizer.exe`; to move it to another machine, copy the whole folder.
@@ -128,7 +133,13 @@ temporary directory". The onedir build does not unpack anything at startup. Star
 a normal Explorer window or terminal. To rebuild after changes, just repeat the same
 command; the `build\` and `dist\` directories are in `.gitignore`.
 
-## Known 0.6.0 limitations
+## Known 0.7.0 limitations
+
+- **Tabs exist only for the current session.** At most 12; closing a tab with a draft requires confirmation, and a tab with a running write cannot be closed. Closing a view never aborts an in-progress Git operation.
+- **Drag and drop opens local working-copy directories only**, not files, URLs, UNC or network folders. More than 12 items rejects the whole batch; no staging, cloning, initialization or copying occurs.
+- **Automatic refresh is local and guarded.** If external filters/fsmonitor, lazy fetching or uncertain storage cannot be ruled out, background reading stops with a reason; the explicit manual refresh remains available.
+- **Automatic Fetch is separate from manual Fetch.** It requires consent for the verified working copy and remote, a standard tracking refspec and proven local file transport or HTTPS without unverified helpers, credentials, proxy or redirects. SSH, GCM, private HTTPS requiring login, unusual config or a changed destination require manual Fetch or fresh consent. It never prunes or automatically obtains tags; FETCH_HEAD, the object store and tracking reflogs may change. Errors/timeouts do not trigger automatic retries.
+- **The journal is not a terminal or a system-wide Git audit.** It contains safe metadata only for commands launched by this application in the session; clearing it does not remove older diagnostic log files.
 
 - **Resolve conflicts in an external editor.** The app stages explicitly selected
   conflict paths and manages Merge, Revert, Cherry-pick and ordinary Rebase. Interactive rebases with editing, `--onto`, Bisect, `git am` and other multi-step sequences are outside the UI.
@@ -136,7 +147,7 @@ command; the `build\` and `dist\` directories are in `.gitignore`.
   destination left by Git is kept for inspection.
 - **Pull runs with `--ff-only` only.** If the branches have diverged, nothing changes;
   alternative actions (merge, rebase, force) are not offered.
-- **Ordinary Push is never forced.** The separate explicit-lease action requires an unambiguous upstream. There is no unconditional force or hidden Fetch. If the connection breaks, inspect the remote before retrying. Local branch deletion uses safe `git branch --delete` only.
+- **Ordinary Push is never forced.** The separate explicit-lease action requires an unambiguous upstream. There is no unconditional force or implicit Fetch within an explicit-lease push (the separate automatic Fetch requires consent). If the connection breaks, inspect the remote before retrying. Local branch deletion uses safe `git branch --delete` only.
 - **Reflog restores a reference to an available commit, not uncommitted files.** Pagination detects changes heuristically; recovery uses the full OID saved at selection. Hard Reset requires `HARD` and can remove obstructing untracked/ignored paths, but not submodule working trees.
 - Pre-write checks cannot lock out independent Git processes. Avoid modifying the same repository while a confirmed operation is running.
 - **Partial Stage/Unstage is whole-hunk only** (decision 50). Selecting individual lines,
@@ -168,7 +179,7 @@ command; the `build\` and `dist\` directories are in `.gitignore`.
 - **Commit and branch comparison** is limited to 10,000 files, and side-by-side diff
   to 20,000 displayed rows (including hunk headers). Binary, truncated or ambiguous diffs and pure renames/copies without
   hunks retain the unified view with a reason. No three-way merge-base comparison.
-- **Worktree and submodule management** are out of scope.
+- **Creating/removing worktrees and managing submodules** are out of scope. Existing linked worktrees can be opened in separate tabs.
 - **Bare repositories are not supported** — the application reports this and does not open
   them as workspaces. A bare repository can be a Clone source or a remote.
 - **Git 2.23.0 limitations.** Some history and search entries omit the expected
@@ -186,9 +197,7 @@ command; the `build\` and `dist\` directories are in `.gitignore`.
   custom icon. The single-file mode is not used because of the temporary-directory error
   on some machines (decision 38). Build settings are defined in
   `git_visualizer.spec` (decision 63).
-- **Authentication** is performed by Git's standard means; the application never asks for
-  or stores passwords, tokens or private keys. Real GCM/SSH authentication was not
-  re-checked separately; secret redaction in the local log is provided.
+- **Manual authentication** uses Git's standard means; the application never asks for or stores passwords, tokens or private keys. Real external GCM/SSH authentication was not re-checked, and they are not permitted for automatic Fetch. The new journal never stores raw secret data; inspect manual error details before sharing them.
 - **Visual GUI checks on a real screen/DPI were not performed.**
 
 ## Documentation
@@ -201,8 +210,8 @@ command; the `build\` and `dist\` directories are in `.gitignore`.
 - Development working documents (`docs/specs/v0.1.0/TECH_SPEC.md`,
   `docs/specs/v0.2.0/TECH_SPEC.md`, `docs/specs/v0.3.0/TECH_SPEC.md`,
   `docs/specs/v0.4.0/TECH_SPEC.md`, `docs/specs/v0.5.0/TECH_SPEC.md`,
-  `docs/specs/v0.6.0/TECH_SPEC.md`,
-  `docs/PROJECT_STATUS.md`, `docs/DECISIONS.md`, `docs/VERIFICATION.md`,
+  `docs/specs/v0.6.0/TECH_SPEC.md`, `docs/specs/v0.7.0/TECH_SPEC.md`,
+  `docs/specs/v0.7.0/MANUAL-CHECK.md`, `docs/PROJECT_STATUS.md`, `docs/DECISIONS.md`, `docs/VERIFICATION.md`,
   `docs/REFERENCE.md`) live in a separate `docs/` repository (decision 64): the `docs/`
   directory is excluded from the main repository and is not shipped.
 

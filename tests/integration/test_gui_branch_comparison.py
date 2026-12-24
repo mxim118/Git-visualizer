@@ -232,7 +232,7 @@ def test_close_replace_refresh_invalidates_pending(qt_app,app_settings,make_repo
     def slow(*args,**kw):
         calls.append(kw["refs"])
         if len(calls)==1:
-            started.set();gate.wait(8)
+            started.set();assert gate.wait(60)
             raise BranchPairUnavailable("stale query")
         return resolve(*args,**kw)
     monkeypatch.setattr(ctrl._branch_service,"resolve_branch_pair",slow)
@@ -255,7 +255,7 @@ def test_close_replace_refresh_invalidates_pending(qt_app,app_settings,make_repo
         # Refresh closes the branch view and invalidates a delayed reply.
         gate.clear();started.clear()
         def delayed(*args,**kw):
-            started.set();gate.wait(8)
+            started.set();assert gate.wait(60)
             return resolve(*args,**kw)
         monkeypatch.setattr(ctrl._branch_service,"resolve_branch_pair",delayed)
         overlay.repeat_button.click()

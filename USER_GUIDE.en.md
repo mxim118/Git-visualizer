@@ -2,7 +2,7 @@
 
 > Russian version: [USER_GUIDE.md](USER_GUIDE.md)
 
-This guide covers Git Visualizer **v0.6.0**. The [README](README.en.md#installation) explains how to use the portable build or run from source.
+This guide covers Git Visualizer **v0.7.0**. The [README](README.en.md#installation) explains how to use the portable build or run from source.
 
 > Note: the application interface is currently in Russian. Interface element names in this
 > guide are English translations of the Russian labels.
@@ -11,14 +11,15 @@ This guide covers Git Visualizer **v0.6.0**. The [README](README.en.md#installat
 
 - The application runs on Windows 10/11 x64. Git 2.23 or newer is required in `PATH`; Python
   is not needed for the ready-made build.
-- Download the portable Windows ZIP from **Assets** on the [v0.6.0 release page](https://github.com/mxim118/Git-visualizer/releases/tag/v0.6.0).
+- Download the portable Windows ZIP from **Assets** on the [v0.7.0 release page](https://github.com/mxim118/Git-visualizer/releases/tag/v0.7.0).
   Extract the archive and run `GitVisualizer.exe` from the `GitVisualizer` folder.
 - On startup the application checks Git. If Git is not found or its version is lower than
   2.23, the start screen shows a message offering to install or update Git
   (<https://git-scm.com/downloads>). The application does not close in that case.
-- The application never asks for or stores passwords and tokens: authentication is
-  performed by Git's standard means (SSH keys, Git Credential Manager, credential helpers).
-  Authentication against an external Git host requires separate verification.
+- The application never asks for or stores passwords and tokens. Manual network actions
+  use Git's standard authentication (SSH, Git Credential Manager, credential helpers).
+  [Automatic Fetch](#automatic-fetch) is separate, off by default, and restricted to
+  verified non-interactive transport.
 
 ### If you downloaded the whole repository
 
@@ -32,11 +33,11 @@ as described in the [README](README.en.md), section "Installation", then run
 2. Select the project folder in the standard dialog.
 3. If you select a nested folder inside a repository, the application finds and opens the
    repository root by itself.
-4. Previously opened repositories are available in the recent list on the start screen —
-   one click on an entry opens the repository again.
+4. Previously opened repositories are available in **"Recent repositories"** on the
+   start screen; double-click an entry or press Enter to reopen it.
 
-If the folder is not suitable, the application shows a clear message and stays on the start
-screen:
+If the folder is not suitable, the application shows a clear message. The already-open
+tab stays active; if no tabs are open, the start screen remains:
 
 - the folder is not found, or a file was selected instead of a folder;
 - there is no Git repository in the folder;
@@ -58,11 +59,63 @@ The dialog stays open while cloning is in progress. On success, the new working 
 opens and appears in Recent. If cloning times out, the dialog shows the destination. Check any partial directory before retrying with a
 new destination.
 
-To close the repository and return to the start screen, click **"Close"** in the top panel.
-The repository data is not changed by this.
+### Repository tabs
+
+- Opening the first repository creates a tab. Click **"+"** on the tab row or press
+  `Ctrl+O` to open another working copy. Select a tab to switch; its tooltip shows
+  the full path.
+- Each tab has independent graph view, selection, comparison point A, search, commit/Stash
+  drafts and owned dialogs. A result or operation confirmation is never transferred to
+  a different working copy by switching tabs.
+- Reopening the same physical repository, including from a nested folder or with different
+  path case, selects the existing tab. Linked worktrees of one common repository have
+  separate tabs; writes involving shared refs are serialized.
+- Up to **12** tabs can be open at once. Close one to open a new object past the limit;
+  activating an existing duplicate still works at the limit.
+- To close the active tab, click **"Close"** in the top panel, its tab close button,
+  or press `Ctrl+W`. The right neighbor is selected, or the left if there is no
+  right neighbor. Closing the last tab returns to the start screen; no files are deleted.
+  A nonempty draft requires confirmation, and a tab with a running write cannot be closed.
+  If an external Git operation is in progress, closing its view requires a warning and
+  does not abort the operation on disk.
+- Open tabs and unfinished drafts exist only in the current session; a new launch starts
+  on the start screen.
+
+### Favorite repositories
+
+Right-click a particular repository tab and select **"Add to favorites"** (also
+available for the active tab in the **"Actions"** menu). On the start screen select
+a row in **"Favorite repositories"** and click **"Open"**, press Enter, or double-click.
+Favorites (up to 50) persist across launches independently of Recent. Reopening the
+same verified object does not duplicate its favorite.
+
+A missing or unverifiable saved directory is marked **"Unavailable"** with a reason.
+The entry remains; opening a different physical repository at the old path requires
+explicit confirmation of replacement. Select **"Remove"** or Delete while the favorite
+list has focus, or **"Remove from favorites"** in the tab's menu. This does not delete
+files or the corresponding Recent entry and does not enable or transfer automatic Fetch
+consent.
+
+### Drag and drop folders
+
+Drag one or more folders from Explorer onto the start screen, tab row, or workspace
+background (for example, the top panel). An eligible external drag shows an
+**"Open repository"** hint. Drag interactions inside the graph and editors are not
+intercepted.
+
+Up to 12 input items per batch are accepted; exceeding this number rejects the
+**whole batch**. Local directories are inspected in order. A duplicate selects an
+existing tab, a new working copy opens if capacity remains, and the last successful
+remaining tab is active at the end. If none succeeds, the previous tab stays active.
+The bottom status line reports counts and reasons for skipped items; hover for the
+full summary. Files, URLs, UNC/network paths, bare repositories and plain text are
+not opened. Dropping never stages, clones, initializes or copies files.
 
 ## 3. Overview of the main window
 
+- **Actions menu:** open/close tabs, next/previous tab, local refresh, search, favorites,
+  settings and the Git command journal. Unavailable actions are disabled.
+- **Tab row:** open working copies, path tooltips, the "+" button and tab close buttons.
 - **Top panel:** application name, repository name (full path in the tooltip), current
   branch (or `detached HEAD`, or a "no commits" mark), the list of configured remotes,
   the **Fetch**, **Pull**, **Push** buttons, the **"Tags"** checkbox for Fetch Tags,
@@ -138,7 +191,7 @@ Review the direction and both full OIDs, then select **Перебазирова�
 
 ### Push with an explicit lease
 
-Right-click the **current local branch** and choose **Принудительно отправить с проверкой…**. This is separate from ordinary Push. It needs one unambiguous upstream, an existing tracking ref and a single push destination. For a fresh view, manually Fetch, review history, then open a **new preview**. This action never fetches for you.
+Right-click the **current local branch** and choose **Принудительно отправить с проверкой…**. This is separate from ordinary Push. It needs one unambiguous upstream, an existing tracking ref and a single push destination. For a fresh view, manually Fetch, review history, then open a **new preview**. This action never fetches for you. If the separate automatic Fetch is enabled, a changed tracking ref invalidates an old lease confirmation; the expected OID is never silently updated.
 
 Check the remote, destination branch, full source OID and expected remote OID (from the local tracking ref, not a live server query). Rewriting the branch can remove other people's commits from its history. Type the **exact destination branch name**, including case and slashes, then choose **Отправить с проверкой**. Changed HEAD, tracking ref or configuration invalidates the confirmation. On rejection review history; after a disconnect the outcome is unknown, so check the remote before considering a retry.
 
@@ -532,47 +585,128 @@ there is no automatic rollback.
   errors are shown with a clear message, and the full Git output is available in the
   tooltip or under "Details".
 
+### Automatic Fetch
+
+This is off by default. In the active tab open **"Actions" → "Settings…"**. Enable
+**"Automatically retrieve changes"** (Автоматически получать изменения), choose a
+configured remote and an interval of **5, 15, 30 or 60 minutes** (15 by default).
+Click **"Save"**, wait for the local destination check, and separately confirm the
+possible network access and tracking-ref changes. The switch is unavailable without
+a configured remote.
+
+The first run is after a full interval, only for an open, active, visible tab.
+Switching tabs or returning focus starts a fresh interval; missed intervals do not
+accumulate. A confirmation dialog, Git operation or busy write reservation defers
+the run. An already-running Fetch finishes for its original tab.
+
+Automatic Fetch only refreshes branch tracking refs in the selected remote's own
+namespace; Git may also update `FETCH_HEAD`, the object store and tracking reflogs.
+**It never pulls, pushes, prunes or automatically obtains tags**, and does not change
+local branches, the index or working files. A branch deleted on the remote is not
+automatically pruned; manual Fetch and the Tags option work as before.
+
+Only proven local file transport and verified non-interactive HTTPS without
+unverified helpers, proxies or redirects are allowed. SSH, GCM, private HTTPS
+requiring login, nonstandard mappings, network paths, hooks or other unproven
+config/storage result in a quiet **"Use manual Fetch"** status. Consent is saved
+for the verified physical working copy, selected remote and a safe fingerprint of
+its effective destination/configuration, not raw URLs or credentials. A changed
+directory, remote, URL or significant config requires new consent.
+
+A network error, authentication requirement or timeout pauses automatic Fetch
+without retrying or opening login windows. Inspect the result, use manual Fetch
+if necessary, then choose **"Resume" → "Save"** (Возобновить → Сохранить) in that
+tab's settings. A changed destination requires separate new confirmation. Uncheck
+the option and save to turn it off. After an ambiguous error, tracking refs are
+re-read; an atomic rollback is not promised.
+
 ## 15. Refreshing data and settings
 
-- **"Refresh"** in the top panel reloads the history, branches, refs, tags and remotes;
-  **"Refresh"** in the "Changes" panel reloads the working directory status.
-- **"Settings…"** on the start screen opens a dialog where you can change the commit load
-  limit (from 100 to 20 000, step 100; 3000 by default). The new value applies to
-  subsequent history loads. The same limit sets the page size added by the "Load more"
-  button.
-- The window size and position, the state of the panel splitters and the graph position
-  (zoom and center) are saved automatically and restored on the next launch. The graph
-  position is stored separately for each repository.
-- If the window is closed during a background operation (Fetch, Pull, Push, history
-  loading, etc.), the application first lets short operations finish without questions, and
-  for long ones offers **"Wait"** or **"Close without waiting"**. While waiting, an
-  indicator with a **"Don't wait"** button is shown: the window stays responsive, and the
-  settings (size, panels, graph position) are saved in any case.
-- The recent repository list is limited to 10 entries; a moved or deleted folder is removed
-  from the list with a message, and the application stays on the start screen.
+### Automatic local refresh
+
+In **"Actions" → "Settings…"** on the start screen or in a repository tab,
+**"Automatically refresh local state"** is on by default. This is not Fetch: it only
+reads local data. Working-file and Git metadata changes and focus return schedule a
+rate-limited refresh. The active tab also polls every 10 seconds even if a filesystem
+notification was missed; hidden/inactive tabs refresh on selection. The graph is
+rebuilt only when needed, and selections, point A, search, drafts and the selected
+Diff are preserved where possible.
+
+Use the top-panel **"Refresh"**, `F5`, or the Changes panel refresh for an explicit
+manual update. If a safe local read cannot be guaranteed (for example, an external
+fsmonitor/filter applies, or an older Git cannot guarantee no lazy fetching), an
+**"Automatic refresh unavailable"** status leaves the last known data visible.
+No hidden network access occurs. After inspecting your config, the old explicit
+manual refresh is still available; it does not bypass the guard on the new automatic
+reader.
+
+### Other settings
+
+- **"Settings…"** is available on the start screen and in active tabs. The commit load
+  limit is 100–20,000 (step 100; default 3000); the same amount is loaded by
+  "Load more". A new limit applies to subsequent history loads.
+- Window size/position, splitters and graph position (zoom and center) persist.
+  The graph position is stored per repository; tabs and drafts are not restored.
+- When closing the app during a Git write, let it actually finish and close again.
+  Drafts and active Git operations require warnings; closing the view never aborts
+  the operation on disk. Closing with background readers stops new cycles, waits for
+  tasks and ignores late results.
+- Recent is limited to 10 entries. Select a row and click **"Remove from recent"**
+  or Delete to remove only that list entry; files and favorites are unaffected. A
+  moved/deleted recent folder is removed with a message when opening fails, whereas
+  an unavailable favorite remains in its separate list.
 
 ## 16. Errors and technical details
 
 - A Git or file system error does not close the application: a short message with an
   explanation is shown and, if available, a **"Details"** button/section with the command,
   exit code, stdout and stderr.
-- After a failed operation the interface refreshes the state so that stale data is not
-  displayed.
+- After a failed manual operation the interface tries to reload the state. An
+  unverified automatic reader keeps the last snapshot with an error status; a failed
+  automatic Fetch does not retry transport.
 - If Git is not found or its version is lower than 2.23, the application shows
   installation/update instructions on the start screen.
-- Passwords, tokens and URLs with credentials are not shown in the UI and are redacted in
-  the local Git log.
+- Manual error "Details" may show Git arguments and output with known secret forms
+  redacted. Review technical details before sharing them; this is not the Git command
+  journal.
+
+### Git command journal
+
+Open **"Actions" → "Git command journal"** on the start screen or in the active tab.
+This modeless window has **"Current repository"** and **"All in session"** filters.
+It shows the time, duration, repository name and scope, safe operation description,
+manual/background source and outcome (exit code, timeout, not started, etc.).
+It only records commands launched by this application. Raw arguments, paths, URLs,
+stdout/stderr and secrets are not retained.
+
+The latest 500 records exist in memory only, newest first. 100 are displayed at a
+time; **"More"** adds the next page. **"Clear"** clears the session journal, not
+older diagnostic files; the user journal is discarded at app exit. The separate
+file diagnostic log includes only safe metadata (operation type, time/duration,
+outcome, code and error category), never raw arguments or output. Opening, scrolling,
+filtering or clearing the journal never invokes Git.
 
 ## 17. Keyboard shortcuts
 
-- `Ctrl+0` — "Fit graph".
-- `Esc` — close the diff panel, the search window, the comparison window, the file history
-  window, the commit message window, the tree, file viewer or a dialog.
-- Enter — expand/open a tree item, start a search or navigate to a selected result, open a selected diff.
+- `Ctrl+O` — choose a repository folder and open/activate its tab.
+- `Ctrl+W` — close the active tab, subject to normal checks.
+- `Ctrl+Tab` / `Ctrl+Shift+Tab` — next/previous tab.
+- `F5` — refresh the active tab's local state.
+- `Ctrl+F` — search commits in the active tab.
+- `Ctrl+0` — "Fit graph" when the graph has focus.
+- `Esc` — close the top diff, search, comparison, file history, commit message,
+  tree, file viewer, journal or dialog; it does not close the tab.
+- Enter — activate a recent/favorite row, expand/open a tree item, start search,
+  navigate to the selected result or open the selected diff.
+- Delete in Recent/Favorites — remove only the selected entry from that list.
+
+The main letter shortcuts support Latin and Russian keyboard layouts. They do not
+interfere with text editors or modal dialogs; disabled actions and held keys do not
+invoke Git repeatedly.
 
 ## 18. Limitations
 
-See [Known 0.6.0 limitations](README.en.md#known-060-limitations) for the full list.
+See [Known 0.7.0 limitations](README.en.md#known-070-limitations) for the full list.
 Pull uses fast-forward only. Partial Stage and Unstage operate on whole hunks. Resolve
 conflicts in an external editor. Manage an ordinary stopped rebase in the Git operation window; use Git for interactive rebases with editing, Bisect and other multi-step sequences.
 Windows display and DPI checks and external Git authentication are outside the automated

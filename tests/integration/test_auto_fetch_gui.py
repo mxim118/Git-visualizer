@@ -90,6 +90,12 @@ def test_actual_opt_in_full_interval_modal_busy_and_manual_races_with_tab_switch
     assert len(confirmations)==1 and "tracking refs" in confirmations[0][1]
     coordinator=win.auto_fetch_coordinator
     now=fake_clock(coordinator)
+    # This scenario advances a synthetic clock and explicitly invokes due
+    # callbacks. A real one-second Qt retry after a modal/reader would race
+    # the next manual action on a slow machine. Test the production checks
+    # with a controlled timer boundary; keep the post-Fetch refresh timer real.
+    coordinator.timer.stop()
+    monkeypatch.setattr(coordinator, "_arm", lambda *args, **kwargs: None)
     assert coordinator.schedule.delay()==300 and not fetch_entries(win)
     now[0]+=299
     coordinator._attempt()

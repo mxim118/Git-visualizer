@@ -106,6 +106,9 @@ def open_window(
         lambda: window.workspace_page.workspace_data is not None
         and window.workspace_page.graph_view.commit_count == expected,
     )
+    # The initial graph may be visible before status/stash reads complete.
+    # Leave those unrelated startup messages out of the search-status check.
+    wait_until(qt_app, lambda: not window.controller.active_task_names(), timeout=60)
     return window
 
 
