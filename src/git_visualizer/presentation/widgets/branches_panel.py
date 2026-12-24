@@ -231,11 +231,21 @@ class BranchesPanel(QWidget):
         branches: Iterable[Branch],
         remotes: Iterable[Remote] = (),
         tags: Iterable[Tag] = (),
+        *, preserve_selection: bool = False,
     ) -> None:
         """Заполняет панель; текущая ветка выделена, upstream — в подсказке.
 
         Теги показываются отдельной секцией «Теги»; пустая секция — «Тегов нет».
         """
+        selected = self.tree.currentItem() if preserve_selection else None
+        def key(item):
+            value = item.data(0, Qt.ItemDataRole.UserRole)
+            if isinstance(value, (Branch, Tag)):
+                return value.ref_name
+            return (item.parent().text(0), item.text(0)) if item.parent() else None
+        previous_key = key(selected) if selected is not None else None
+        expanded = {self.tree.topLevelItem(i).text(0): self.tree.topLevelItem(i).isExpanded()
+                    for i in range(self.tree.topLevelItemCount())} if preserve_selection else {}
         self.tree.clear()
         branches = tuple(branches)
         remotes = tuple(remotes)
@@ -271,6 +281,17 @@ class BranchesPanel(QWidget):
             (self._remote_item(remote) for remote in remotes),
         )
         self.tree.expandAll()
+        if preserve_selection:
+            for i in range(self.tree.topLevelItemCount()):
+                group = self.tree.topLevelItem(i)
+                group.setExpanded(expanded.get(group.text(0), True))
+            item = next((item for item in self._branch_items() if previous_key is not None and key(item) == previous_key), None)
+            if item is not None:
+                self.tree.setCurrentItem(item)
+            elif previous_key is not None:
+                self.tree.setToolTip('Выбранная ссылка недоступна')
+            else:
+                self.tree.setToolTip('')
         self._update_actions()
 
     def set_selected_commit(self, commit: Commit | None) -> None:

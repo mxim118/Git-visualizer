@@ -35,7 +35,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, Signal, QSignalBlocker
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -306,8 +306,9 @@ class ChangesPanel(QWidget):
         self.status_label.setText(_LOADING_TEXT)
         self.refresh_button.setEnabled(False)
 
-    def set_changes(self, changes: Sequence[ChangedFile]) -> None:
+    def set_changes(self, changes: Sequence[ChangedFile], *, preserve_selection: bool = False) -> None:
         """Заполняет списки; при отсутствии изменений показывает пустое состояние."""
+        prior = (self._selected_file, self._selected_files, self._selected_is_staged)
         self._changes = tuple(changes)
         self._unstaged_files = tuple(
             change for change in self._changes if _belongs_to_unstaged(change)
@@ -336,6 +337,22 @@ class ChangesPanel(QWidget):
             staged=True,
             text="Нет файлов в индексе",
         )
+        if preserve_selection and prior[0] is not None:
+            current, files, staged = prior
+            tree = self.staged_tree if staged else self.unstaged_tree
+            available = self._staged_files if staged else self._unstaged_files
+            selected = {f.path for f in files}
+            if any(f.path == current.path for f in available):
+                with QSignalBlocker(tree):
+                    for i, file in enumerate(available):
+                        item = tree.topLevelItem(i)
+                        if file.path == current.path:
+                            tree.setCurrentItem(item)
+                    for i, file in enumerate(available):
+                        tree.topLevelItem(i).setSelected(file.path in selected)
+                self._selected_file = next(f for f in available if f.path == current.path)
+                self._selected_files = tuple(f for f in available if f.path in selected)
+                self._selected_is_staged = staged
         self._update_group_titles(loaded=True)
         self._update_action_buttons()
         self.status_label.setText(_summary_text(self._unstaged_files, self._staged_files))

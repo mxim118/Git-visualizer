@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import (
     QDialog,
+    QCheckBox,
     QDialogButtonBox,
     QFormLayout,
     QLabel,
@@ -31,6 +32,7 @@ class SettingsDialog(QDialog):
         self,
         *,
         history_limit: int,
+        auto_refresh_enabled: bool = True,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -60,6 +62,11 @@ class SettingsDialog(QDialog):
         form = QFormLayout()
         form.addRow("Загружать коммитов:", self.history_limit_spin)
 
+        self.auto_refresh_check = QCheckBox('Обновлять локальное состояние автоматически', self)
+        self.auto_refresh_check.setObjectName('auto_refresh_enabled')
+        self.auto_refresh_check.setChecked(auto_refresh_enabled)
+        form.addRow(self.auto_refresh_check)
+
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save
             | QDialogButtonBox.StandardButton.Cancel,
@@ -77,6 +84,9 @@ class SettingsDialog(QDialog):
         layout.addWidget(hint)
         layout.addLayout(form)
         layout.addWidget(buttons)
+
+    def auto_refresh_enabled(self) -> bool:
+        return self.auto_refresh_check.isChecked()
 
     def history_limit(self) -> int:
         """Лимит, выбранный пользователем."""

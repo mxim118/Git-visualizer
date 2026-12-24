@@ -1380,6 +1380,7 @@ class GitRepository:
     def __init__(self, runner: GitRunner, path: Path) -> None:
         self._runner = runner
         self._path = path
+        self._local_refresh_reader = None
 
     @property
     def path(self) -> Path:
@@ -1428,6 +1429,23 @@ class GitRepository:
         """
         result = self._run(["rev-parse", "--show-toplevel"])
         return Path(result.stdout.removesuffix("\n"))
+
+    def local_refresh_view(self):
+        from git_visualizer.infrastructure.git.local_refresh_reader import LocalRefreshReader
+
+        view = GitRepository(self._runner, self._path)
+        view._local_refresh_reader = LocalRefreshReader(self._runner, self._path)
+        return view
+
+    def local_refresh_refs(self):
+        if self._local_refresh_reader is None:
+            raise RuntimeError("Not a guarded local view")
+        return self._local_refresh_reader.ref_evidence()
+
+    def finish_local_refresh(self) -> None:
+        if self._local_refresh_reader is None:
+            raise RuntimeError("Not a guarded local view")
+        self._local_refresh_reader.finish()
 
     def get_repository_location(self):
         from git_visualizer.infrastructure.git.repository_location import read_location
@@ -3214,6 +3232,8 @@ class GitRepository:
             kwargs["stdin_data"] = stdin_data
         if timeout is not None:
             kwargs["timeout"] = timeout
+        if self._local_refresh_reader is not None:
+            return self._local_refresh_reader.run(args, check=check, stdin_data=stdin_data)
         return self._runner.run(args, **kwargs)
 
 

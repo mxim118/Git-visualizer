@@ -276,7 +276,7 @@ class SearchOverlay(QWidget):
 
     # --- публичный интерфейс ---
 
-    def set_branches(self, branches: Sequence[Branch]) -> None:
+    def set_branches(self, branches: Sequence[Branch], *, preserve_missing: bool = False) -> None:
         selected = self.branch_combo.currentData()
         previous = self.branch_combo.blockSignals(True)
         self.branch_combo.clear()
@@ -287,6 +287,9 @@ class SearchOverlay(QWidget):
                 self.branch_combo.setItemData(self.branch_combo.count() - 1, branch.commit_hash,
                                               Qt.ItemDataRole.ToolTipRole)
         index = self.branch_combo.findData(selected) if selected is not None else 0
+        if preserve_missing and selected is not None and index < 0:
+            self.branch_combo.addItem(f'{selected} (недоступна)', selected)
+            index = self.branch_combo.count() - 1
         self.branch_combo.setCurrentIndex(max(0, index))
         self.branch_combo.blockSignals(previous)
         self._update_state()

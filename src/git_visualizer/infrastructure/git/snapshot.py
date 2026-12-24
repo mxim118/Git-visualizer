@@ -77,9 +77,10 @@ class LocalObjectReader:
         self.runner, self.path, self.timeout = runner, path, timeout
         self.prefix = self._guard()
 
-    def _raw(self, args, *, limit, check=True):
+    def _raw(self, args, *, limit, check=True, stdin_data=None):
+        options = {"stdin_data": stdin_data} if stdin_data is not None else {}
         return self.runner.run_bytes(args, cwd=self.path, timeout=self.timeout,
-                                     max_bytes=limit, check=check)
+                                     max_bytes=limit, check=check, **options)
 
     def _guard(self):
         support = self._raw(["--no-lazy-fetch", "--version"], limit=65536, check=False)
@@ -128,8 +129,8 @@ class LocalObjectReader:
             raise GitLocalReadUnavailable("Partial clone or uncertain alternative object storage")
         return prefix
 
-    def run(self, args, *, limit, check=True):
-        return self._raw([*self.prefix, *args], limit=limit, check=check)
+    def run(self, args, *, limit, check=True, stdin_data=None):
+        return self._raw([*self.prefix, *args], limit=limit, check=check, stdin_data=stdin_data)
 
     def list_tree(self, oid):
         result = self.run(tree_arguments(oid), limit=TREE_OUTPUT_BYTES)

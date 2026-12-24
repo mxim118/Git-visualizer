@@ -54,6 +54,7 @@ def test_identity_alias_linked_worktree_and_replacement(make_repo, git, tmp_path
 
 @pytest.fixture
 def window(qt_app, app_settings, monkeypatch):
+    app_settings.set_auto_refresh_enabled(False)
     win = build_main_window(app_settings)
     errors = []
     monkeypatch.setattr(RepositoryPane, "_show_error",

@@ -20,6 +20,7 @@ from git_visualizer.application.services.git_environment_service import (
     GitEnvironmentService,
 )
 from git_visualizer.application.services.graph_service import GraphService
+from git_visualizer.application.services.local_refresh_service import LocalRefreshService
 from git_visualizer.application.services.history_service import HistoryService
 from git_visualizer.application.services.snapshot_service import SnapshotService
 from git_visualizer.application.services.identity_service import IdentityService
@@ -54,6 +55,7 @@ def build_repository_controller(*, runner: GitRunner | None = None,
         branch_service=BranchService(git_repository_factory),
         tag_service=TagService(git_repository_factory),
         graph_service=GraphService(),
+        local_refresh_service=LocalRefreshService(git_repository_factory),
         diff_service=DiffService(git_repository_factory),
         changes_service=ChangesService(git_repository_factory),
         commit_service=CommitService(git_repository_factory),

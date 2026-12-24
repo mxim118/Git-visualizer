@@ -42,6 +42,7 @@ from git_visualizer.application.services.git_environment_service import (
     GitEnvironmentService,
 )
 from git_visualizer.application.services.graph_service import GraphService
+from git_visualizer.application.services.local_refresh_service import LocalRefreshService
 from git_visualizer.application.services.history_service import (
     DEFAULT_HISTORY_LIMIT,
     FileHistoryPage,
@@ -91,7 +92,7 @@ from git_visualizer.domain.models import (
     StashEntry,
     Tag,
 )
-from git_visualizer.infrastructure.git.git_errors import GitError
+from git_visualizer.infrastructure.git.git_errors import GitError, GitLocalReadUnavailable
 from git_visualizer.presentation.workers.task_runner import (
     ResourceKey, TaskFailure, TaskRunner, TaskRunnerScope,
 )
@@ -180,6 +181,9 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
 
     history_loading = Signal()
     repository_loaded = Signal(object)  # WorkspaceData
+    local_refresh_started = Signal()
+    local_refresh_applied = Signal(object)
+    local_refresh_failed = Signal(bool)
     load_failed = Signal(object)  # TaskFailure
 
     older_history_loading = Signal()
@@ -330,6 +334,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         identity_service: IdentityService,
         git_environment_service: GitEnvironmentService,
         snapshot_service: SnapshotService | None = None,
+        local_refresh_service: LocalRefreshService | None = None,
         history_limit: int = DEFAULT_HISTORY_LIMIT,
         task_runner: TaskRunner | TaskRunnerScope | None = None,
         parent: QObject | None = None,
@@ -342,6 +347,9 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         self._branch_service = branch_service
         self._tag_service = tag_service
         self._graph_service = graph_service
+        self._local_refresh_service = local_refresh_service
+        self._local_refs = None
+        self.local_refresh_applying = False
         self._diff_service = diff_service
         self._changes_service = changes_service
         self._commit_service = commit_service
@@ -646,6 +654,45 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
     def _handle_clone_failed(self, session: int, failure: TaskFailure) -> None:
         if session == self._session:
             self.clone_failed.emit(failure)
+
+    def request_local_refresh(self, diff_target, accept, on_finished) -> bool:
+        baseline, location, scope = self._workspace, self._location, self.task_scope
+        if (baseline is None or location is None or scope is None or self._local_refresh_service is None
+                or self.write_in_progress or scope.active_tasks()):
+            return False
+        key = self._write_key(baseline.repository)
+        if scope.is_running(key):
+            return False
+        session = self._session
+        def applied(result):
+            if session != self._session or self._workspace is not baseline or not accept():
+                return
+            self._repository = result.workspace.repository
+            self._workspace = result.workspace
+            self._local_refs = result.refs
+            self.local_refresh_applying = True
+            try:
+                self._apply_snapshot(result.snapshot)
+                self.local_refresh_applied.emit(result)
+            finally:
+                self.local_refresh_applying = False
+        def failed(failure):
+            if session == self._session and accept():
+                self.local_refresh_failed.emit(isinstance(failure.exception, GitLocalReadUnavailable))
+        refs, limit = self._local_refs, self._history_limit
+        def work():
+            result = self._local_refresh_service.collect(baseline, refs, diff_target, limit)
+            self._repository_service.verify_directories(location)
+            return result
+        task = scope.submit(work, name='local-refresh', key=ResourceKey(resources=key.resources,
+                                writing=False, validate=partial(self._repository_service.verify_directories, location)))
+        if task is None:
+            return False
+        task.succeeded.connect(applied)
+        task.failed.connect(failed)
+        task.finished.connect(on_finished)
+        self.local_refresh_started.emit()
+        return True
 
     def refresh(self) -> bool:
         """Запускает повторную загрузку истории и веток.
@@ -2938,6 +2985,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         if session != self._session:
             return
         self._workspace = data
+        self._local_refs = None
         self._rebase_workspace_unreadable = False
         self.repository_loaded.emit(data)
 
@@ -3118,11 +3166,13 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
             # (например, поздний mark-resolved) не должны применяться.
             self._operation_id += 1
             self._operation_kind = kind
+        previous = self._displayed_snapshot
         self._displayed_snapshot = snapshot
         self._changes = snapshot.changes
         self._operation_state = snapshot.state
         self.changes_loaded.emit(snapshot.changes)
-        self.operation_state_changed.emit(snapshot.state)
+        if not self.local_refresh_applying or previous is None or previous.state != snapshot.state or previous.changes != snapshot.changes:
+            self.operation_state_changed.emit(snapshot.state)
 
     def _handle_conflict_resolved(
         self,
@@ -3515,6 +3565,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
             return
         self._repository = data.repository
         self._workspace = data
+        self._local_refs = None
         self.repository_loaded.emit(data)
 
     def _handle_worktree_diff_loaded(

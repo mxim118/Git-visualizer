@@ -175,6 +175,12 @@ class AppSettings:
 
     # --- недавние репозитории ---
 
+    def auto_refresh_enabled(self) -> bool:
+        return self._settings.value('autoRefresh/enabled', True, type=bool)
+
+    def set_auto_refresh_enabled(self, enabled: bool) -> None:
+        self._settings.setValue('autoRefresh/enabled', bool(enabled))
+
     def recent_repositories(self) -> tuple[str, ...]:
         """Недавние репозитории по последнему использованию (не больше лимита)."""
         return _read_paths(

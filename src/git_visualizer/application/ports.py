@@ -11,6 +11,7 @@ from typing import Protocol
 from git_visualizer.domain.enums import IdentityField, IdentityScope
 from git_visualizer.domain.models.discard import DiscardState
 from git_visualizer.domain.models.repository_location import RepositoryLocation
+from git_visualizer.domain.models.local_refresh import LocalRefs
 from git_visualizer.domain.models.reflog import ReflogEntry
 from git_visualizer.domain.models.snapshot import TreeEntry, BlameLine
 from git_visualizer.domain.models.reset import ResetMode
@@ -43,6 +44,12 @@ class GitRepositoryPort(Protocol):
     def get_toplevel(self) -> Path: ...
 
     def get_repository_location(self) -> RepositoryLocation: ...
+
+    def local_refresh_view(self) -> 'GitRepositoryPort': ...
+
+    def local_refresh_refs(self) -> LocalRefs: ...
+
+    def finish_local_refresh(self) -> None: ...
 
     def init_repository(self, target_path: Path) -> None: ...
 

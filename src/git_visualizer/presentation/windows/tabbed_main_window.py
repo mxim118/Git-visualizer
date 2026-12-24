@@ -15,6 +15,7 @@ from git_visualizer.presentation.controllers.repository_controller import Reposi
 from git_visualizer.presentation.settings import AppSettings
 from git_visualizer.presentation.windows.main_window import MainWindow as RepositoryPane
 from git_visualizer.presentation.workers.task_runner import TaskRunner
+from git_visualizer.presentation.workers.auto_refresh import LocalRefreshCoordinator
 
 
 MAX_OPEN_TABS = 12
@@ -87,7 +88,11 @@ class TabbedMainWindow(QMainWindow):
         self._cleanup_timer = QTimer(self)
         self._cleanup_timer.setInterval(100)
         self._cleanup_timer.timeout.connect(self._collect_retired)
+        self.refresh_coordinator = LocalRefreshCoordinator(self, settings.auto_refresh_enabled())
         self._show_start()
+
+    def request_local_refresh(self, pane, fallback=None):
+        return self.refresh_coordinator.manual(pane, fallback)
 
     @property
     def panes(self) -> tuple[RepositoryPane, ...]:
@@ -173,6 +178,7 @@ class TabbedMainWindow(QMainWindow):
         self.setWindowTitle("Git Visualizer")
         self.sync_recents()
         pane.activate_tab()
+        self.refresh_coordinator.activate(None)
 
     def choose_repository(self) -> None:
         if self._pending_open or self._closing_requested:
@@ -296,6 +302,7 @@ class TabbedMainWindow(QMainWindow):
         self.setWindowTitle(f"Git Visualizer — {repo.name}")
         if previous is not pane:
             pane.activate_tab()
+        self.refresh_coordinator.activate(pane)
 
     def request_close_tab(self, index: int) -> None:
         if 0 <= index < len(self._tabs):
@@ -408,6 +415,7 @@ class TabbedMainWindow(QMainWindow):
             self._settings.set_body_splitter_state(body_state)
         self._settings.sync()
         self._closing_requested = True
+        self.refresh_coordinator.close()
         self.tab_row.setEnabled(False)
         self.pages.setEnabled(False)
         for pane in owners:

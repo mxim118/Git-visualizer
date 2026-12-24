@@ -448,6 +448,9 @@ class MainWindow(QMainWindow):
         # Какой worktree diff открыт: (путь, секция). Нужен, чтобы результат
         # фоновой операции не подменял diff другого файла, выбранного позже.
         self._open_worktree_diff: tuple[str, bool] | None = None
+        self._last_worktree_diff = None
+        self._auto_refresh_unavailable = False
+        self._auto_refresh_failed = False
         # Текущая операция с индексом: "stage-file"/"unstage-file"/"stage-all"/
         # "unstage-all"/"discard-file"/"stage-hunk"/"unstage-hunk". Нужна для
         # заголовка ошибки и статусной строки.
@@ -995,6 +998,8 @@ class MainWindow(QMainWindow):
         self._controller.clone_failed.connect(self._on_clone_failed)
         self._controller.history_loading.connect(self._on_history_loading)
         self._controller.repository_loaded.connect(self._on_workspace_loaded)
+        self._controller.local_refresh_applied.connect(self._on_local_refresh_applied)
+        self._controller.local_refresh_failed.connect(self._on_local_refresh_failed)
         self._controller.load_failed.connect(self._on_load_failed)
         self._controller.older_history_loading.connect(
             self._on_older_history_loading
@@ -1271,10 +1276,16 @@ class MainWindow(QMainWindow):
 
     def _open_settings_dialog(self) -> None:
         """Открывает диалог настроек; изменения применяются и сохраняются."""
-        dialog = SettingsDialog(history_limit=self._settings.history_limit(), parent=self)
+        dialog = SettingsDialog(history_limit=self._settings.history_limit(), parent=self,
+                                auto_refresh_enabled=self._settings.auto_refresh_enabled())
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         self._apply_history_limit(dialog.history_limit())
+        enabled = dialog.auto_refresh_enabled()
+        self._settings.set_auto_refresh_enabled(enabled)
+        self._settings.sync()
+        if self._tab_host is not None:
+            self._tab_host.refresh_coordinator.set_enabled(enabled)
 
     def _apply_history_limit(self, limit: int) -> None:
         """Сохраняет лимит загрузки коммитов и передаёт его контроллеру."""
@@ -1672,6 +1683,8 @@ class MainWindow(QMainWindow):
     def _refresh_history(self) -> None:
         if self._controller.repository is None:
             return
+        if self._tab_host is not None and self._tab_host.request_local_refresh(self, self._controller.refresh):
+            return
         if not self._controller.refresh():
             self.statusBar().showMessage("История уже загружается…")
 
@@ -1684,6 +1697,8 @@ class MainWindow(QMainWindow):
     def _refresh_changes(self) -> None:
         """Ручное обновление состояния рабочей директории (кнопка панели Changes)."""
         if self._controller.repository is None:
+            return
+        if self._tab_host is not None and self._tab_host.request_local_refresh(self, self._controller.load_changes):
             return
         if not self._controller.load_changes():
             self.statusBar().showMessage("Изменения уже загружаются…")
@@ -1915,6 +1930,71 @@ class MainWindow(QMainWindow):
         self.workspace_page.graph_view.set_revert_disabled_reason("Загрузка истории…")
         self.workspace_page.set_busy(True)
         self.statusBar().showMessage("Загрузка истории…")
+
+    def _on_local_refresh_failed(self, unavailable: bool) -> None:
+        self._auto_refresh_unavailable = unavailable
+        self._auto_refresh_failed = True
+        message = ('Автообновление недоступно: безопасная локальная конфигурация не подтверждена. '
+                   'Можно обновить вручную.' if unavailable else 'Не удалось обновить')
+        self.statusBar().showMessage(message)
+        self.workspace_page.changes_panel.status_label.setText(message + ' (последние данные)')
+
+    def _on_local_refresh_applied(self, result) -> None:
+        previously_unavailable = self._auto_refresh_failed
+        self._auto_refresh_unavailable = False
+        self._auto_refresh_failed = False
+        data = result.workspace
+        page = self.workspace_page
+        previous = page.workspace_data
+        selection = page.selected_commit_hash
+        if previous != data:
+            graph = page.graph_view
+            view = graph.view_state()
+            self._workspace_update_in_progress = True
+            try:
+                page.set_workspace_data(data, preserve_selection=True,
+                                        rebuild_graph=result.graph_changed, local_refresh=True)
+                if previous is None or previous.branches != data.branches:
+                    self.search_overlay.set_branches(data.branches, preserve_missing=True)
+                if result.graph_changed:
+                    if view is not None:
+                        graph.restore_view_state(view)
+                    if self._compare_base_hash:
+                        page.set_compare_base(self._compare_base_hash)
+                if self._remote_settings_dialog is not None:
+                    self._remote_settings_dialog.set_remotes(data.remotes)
+            finally:
+                self._workspace_update_in_progress = False
+        panel = page.changes_panel
+        if panel.stash_entries != result.stashes:
+            prior_stash = panel.selected_stash_entry
+            panel.set_stash_entries(result.stashes)
+            if prior_stash is not None and panel.selected_stash_entry is None:
+                panel.set_stash_status('Выбранная запись Stash недоступна')
+        self._update_stash_context()
+        if result.diff_target is not None and self._open_worktree_diff == result.diff_target:
+            if result.diff is None or not panel.selected_file:
+                self.partial_stage.clear()
+                path, staged = result.diff_target
+                self.diff_overlay.show_worktree_error(ChangedFile(path=path), staged,
+                                                      'Выбранное изменение недоступно')
+                self._open_worktree_diff = None
+                self._last_worktree_diff = None
+                self.statusBar().showMessage('Выбранное изменение недоступно')
+            elif result.diff != self._last_worktree_diff:
+                self._on_worktree_diff_loaded(*result.diff_target, result.diff)
+        if self.commit_overlay.amend_head not in (None, data.repository.head_commit):
+            self.commit_overlay.set_amend_blocked(True)
+        reason = None
+        if not data.repository.head_commit:
+            reason = RevertUnavailableError('no_head')
+        elif not data.repository.current_branch:
+            reason = RevertUnavailableError('detached_head')
+        self._on_revert_availability_changed(reason)
+        if selection and not any(c.hash == selection for c in data.commits):
+            self.statusBar().showMessage('Выбранный коммит недоступен в загруженной истории')
+        elif previously_unavailable:
+            self.statusBar().showMessage('Локальные данные обновлены')
 
     def _on_workspace_loaded(self, data: WorkspaceData) -> None:
         # Положение графа до перезагрузки: сохраняем его, чтобы обновление истории
@@ -2736,6 +2816,12 @@ class MainWindow(QMainWindow):
 
     def _on_changes_loaded(self, changes: tuple[ChangedFile, ...]) -> None:
         panel = self.workspace_page.changes_panel
+        if self._controller.local_refresh_applying:
+            if tuple(changes) != panel.changes or self._auto_refresh_failed:
+                panel.set_changes(changes, preserve_selection=True)
+            self._update_stash_context()
+            self.commit_overlay.update_staged_count(len(panel.staged_files))
+            return
         panel.set_changes(changes)
         self._update_stash_context()
         self.commit_overlay.update_staged_count(len(panel.staged_files))
@@ -3443,6 +3529,8 @@ class MainWindow(QMainWindow):
 
     def _on_stash_selection_changed(self) -> None:
         """Выбрана другая запись: открытый diff Stash относится к прежней."""
+        if self._controller.local_refresh_applying:
+            return
         if self._diff_overlay_kind == "stash":
             self._hide_diff_overlay()
 
@@ -5148,6 +5236,7 @@ class MainWindow(QMainWindow):
             return
         self._diff_overlay_kind = "worktree"
         self._open_worktree_diff = (path, staged)
+        self._last_worktree_diff = diff
         self.diff_overlay.show_worktree_diff(changed_file, staged, diff)
         self.partial_stage.show_diff(changed_file, staged, diff)
         self._apply_pending_partial_message()

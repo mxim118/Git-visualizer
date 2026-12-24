@@ -118,12 +118,14 @@ class GitRunner:
     def run_bytes(
         self, args: Sequence[str], *, cwd=None, timeout: float = DEFAULT_TIMEOUT_SECONDS,
         check: bool = True, max_bytes: int, read_only: bool = True,
+        stdin_data: bytes | None = None,
     ) -> GitBytesResult:
         """Bounded raw output through the same process runner and timeout machinery."""
         if type(max_bytes) is not int or max_bytes < 0:
             raise ValueError("Invalid byte output limit")
+        options = {"stdin_data": stdin_data} if stdin_data is not None else {}
         return self.run(args, cwd=cwd, timeout=timeout, check=check,
-                        _byte_limit=max_bytes, _read_only=read_only)
+                        _byte_limit=max_bytes, _read_only=read_only, **options)
 
     def run(
         self,
@@ -282,6 +284,14 @@ class GitRunner:
     def _run_process(
         command: list[str], *, timeout: float | None, input: bytes | None = None, **kwargs: Any
     ) -> subprocess.CompletedProcess[bytes]:
+        if input is not None and kwargs.get('_output_limit') is not None:
+            # Bounded output uses wait/poll rather than communicate. Feed raw
+            # NUL-delimited input through a closed, seekable temporary stream.
+            with TemporaryFile() as source:
+                source.write(input)
+                source.seek(0)
+                kwargs['stdin'] = source
+                return GitRunner._run_process(command, timeout=timeout, **kwargs)
         limit = kwargs.pop("_output_limit", None)
         if input is not None:
             kwargs["stdin"] = subprocess.PIPE

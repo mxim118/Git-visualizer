@@ -341,7 +341,8 @@ class WorkspacePage(QWidget):
         self.top_bar.set_repository(repository)
 
     def set_workspace_data(
-        self, data: WorkspaceData, *, preserve_selection: bool = False
+        self, data: WorkspaceData, *, preserve_selection: bool = False,
+        rebuild_graph: bool = True, local_refresh: bool = False
     ) -> None:
         """Отображает загруженные историю, граф, ветки и remote.
 
@@ -354,16 +355,17 @@ class WorkspacePage(QWidget):
             self._selected_commit_hash if preserve_selection else None
         )
         selected_file = self._selected_file if preserve_selection else None
+        previous = self._data
         self._data = data
         self._commits_by_hash = {commit.hash: commit for commit in data.commits}
         self._selected_commit_hash = (
-            selected_hash if selected_hash in self._commits_by_hash else None
+            selected_hash if selected_hash in self._commits_by_hash or local_refresh else None
         )
         if self._selected_commit_hash is None:
             selected_file = None
         self._selected_file = selected_file
         selected_commit = (
-            self._commits_by_hash[self._selected_commit_hash]
+            self._commits_by_hash.get(self._selected_commit_hash)
             if self._selected_commit_hash is not None
             else None
         )
@@ -372,19 +374,19 @@ class WorkspacePage(QWidget):
         self.graph_view.set_amend_head(data.repository.head_commit)
         self.top_bar.set_remotes(data.remotes)
         self._update_top_bar_tracking(data)
-        self.graph_view.set_graph(
-            data.layout,
-            commits=data.commits,
-            ref_labels=data.ref_labels,
-        )
-        if self._selected_commit_hash is not None:
-            # set_graph пересоздаёт узлы, поэтому выделение возвращается отдельно.
-            self.graph_view.select_commit(self._selected_commit_hash)
-        self.branches_panel.set_branches(data.branches, data.remotes, data.tags)
+        if rebuild_graph:
+            self.graph_view.set_graph(
+                data.layout, commits=data.commits, ref_labels=data.ref_labels,
+            )
+            if selected_commit is not None:
+                self.graph_view.select_commit(self._selected_commit_hash)
+        if not local_refresh or previous is None or (previous.branches, previous.remotes, previous.tags) != (data.branches, data.remotes, data.tags):
+            self.branches_panel.set_branches(data.branches, data.remotes, data.tags,
+                                            preserve_selection=local_refresh)
         self.branches_panel.set_selected_commit(selected_commit)
         self.details_panel.set_search_enabled(True)
 
-        if selected_commit is None:
+        if selected_commit is None and not (local_refresh and selected_hash):
             if data.commits:
                 self.details_panel.clear()
             else:
