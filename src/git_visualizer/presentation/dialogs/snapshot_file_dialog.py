@@ -4,8 +4,8 @@ import html
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
 from PySide6.QtGui import QFontDatabase, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QDialog, QHBoxLayout, QLabel, QPlainTextEdit,
-    QPushButton, QStackedWidget, QTableView, QVBoxLayout,
+    QAbstractItemView, QApplication, QDialog, QGridLayout, QLabel, QPlainTextEdit,
+    QPushButton, QSizePolicy, QStackedWidget, QTableView, QVBoxLayout, QWidget,
 )
 
 from git_visualizer.domain.models.snapshot import MAX_BLAME_LINES, MAX_BLOB_BYTES, MAX_SNAPSHOT_LINES, display_git_name
@@ -84,6 +84,42 @@ class SnapshotLineModel(QAbstractTableModel):
         return None
 
 
+class _SnapshotActions(QWidget):
+    """Wrap controls within the current width rather than growing the dialog."""
+
+    def __init__(self, buttons):
+        super().__init__()
+        self._grid = QGridLayout(self)
+        self._grid.setContentsMargins(0, 0, 0, 0)
+        self._buttons = buttons
+        self._columns = 0
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
+        for button in buttons:
+            button.setAutoDefault(False)
+        self.reflow()
+
+    def reflow(self):
+        widths = [button.sizeHint().width() for button in self._buttons]
+        spacing = self._grid.horizontalSpacing()
+        # A QGridLayout shares column widths between rows.
+        for columns in range(len(widths), 0, -1):
+            required = sum(max(widths[i::columns]) for i in range(columns))
+            if required + (columns - 1) * spacing <= self.width() or columns == 1:
+                break
+        if columns == self._columns:
+            return
+        self._columns = columns
+        for button in self._buttons:
+            self._grid.removeWidget(button)
+        for i, button in enumerate(self._buttons):
+            self._grid.addWidget(button, *divmod(i, columns))
+        self.updateGeometry()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.reflow()
+
+
 class SnapshotFileDialog(QDialog):
     show_on_graph_requested = Signal(int, str)
     reveal_cancelled = Signal(int)
@@ -95,7 +131,6 @@ class SnapshotFileDialog(QDialog):
         self._reveal_oid = None
         self.setWindowTitle("Файл в коммите")
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.resize(930, 560)
         layout = QVBoxLayout(self)
         self.heading = QLabel(f"{target.commit_oid}\n{display_git_name(b'/'.join(target.components))}")
         self.heading.setTextFormat(Qt.TextFormat.PlainText)
@@ -132,16 +167,14 @@ class SnapshotFileDialog(QDialog):
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
-        buttons = QHBoxLayout()
-        layout.addLayout(buttons)
         self.blame_button = QPushButton("Кто изменил строки")
         self.reveal_button = QPushButton("Показать на графе")
         self.copy_button = QPushButton("Копировать текст")
         self.retry_button = QPushButton("Повторить чтение")
         self.dismiss = QPushButton("Закрыть")
-        for button in (self.blame_button, self.reveal_button, self.copy_button, self.retry_button, self.dismiss):
-            button.setAutoDefault(False)
-            buttons.addWidget(button)
+        self.actions = _SnapshotActions((self.blame_button, self.reveal_button,
+                                         self.copy_button, self.retry_button, self.dismiss))
+        layout.addWidget(self.actions)
         self.blame_button.clicked.connect(self._toggle_blame)
         self.reveal_button.clicked.connect(self._request_reveal)
         self.table.selectionModel().currentChanged.connect(self._selection_changed)
@@ -160,7 +193,17 @@ class SnapshotFileDialog(QDialog):
         self._buttons()
 
     def start(self):
+        # Size in logical pixels and include native frame margins after showing.
+        self.resize(930, 560)
         self.show()
+        area = self.screen().availableGeometry()
+        frame = self.frameGeometry()
+        if not area.contains(frame):
+            self.resize(min(self.width(), area.width() - (frame.width() - self.width())),
+                        min(self.height(), area.height() - (frame.height() - self.height())))
+            frame = self.frameGeometry()
+            self.move(max(area.left(), min(frame.left(), area.right() - frame.width() + 1)),
+                      max(area.top(), min(frame.top(), area.bottom() - frame.height() + 1)))
         self.controller.request_snapshot_file(self.view)
 
     def _matches(self, view, target):
@@ -176,6 +219,7 @@ class SnapshotFileDialog(QDialog):
             "Отменить Blame" if self.blame_loading else "Кто изменил строки"))
         self.blame_button.setToolTip("" if allowed else (
             f"Лимит Blame — {MAX_BLAME_LINES} строк." if text else "Требуется непустой текст обычного файла."))
+        self.actions.reflow()
         self.reveal_button.setEnabled(self._selected_blame() is not None and self._reveal_oid is None)
         self.reveal_button.setToolTip("" if self.reveal_button.isEnabled() else "Выберите строку Blame.")
 
@@ -264,11 +308,7 @@ class SnapshotFileDialog(QDialog):
         width = max(self.table.fontMetrics().horizontalAdvance("М"), 8)
         text_width = min(1_000_000, max(700, width*self.result.max_columns+40))
         if rows:
-            screen = self.screen()
-            if screen is not None:
-                available = screen.availableGeometry().width() - 70
-                if available > self.width():
-                    self.resize(min(1350, available), self.height())
+            # Metadata widens the scrollable table, never the outer window.
             self.table.setColumnWidth(0, min(330, (max(len(line.oid) for line in rows)+10)*width))
             self.table.setColumnWidth(1, 120)
             self.table.setColumnWidth(2, 210)

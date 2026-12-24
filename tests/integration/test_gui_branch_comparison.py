@@ -176,6 +176,54 @@ def test_deleted_ref_error_then_repeat(qt_app,app_settings,make_repo,git,monkeyp
         w.close()
 
 
+def test_restored_ref_then_close_returns_to_start(qt_app,app_settings,make_repo,git,monkeypatch):
+    path,_,b,_=prepare(make_repo,git)
+    w,ctrl=open_window(qt_app,app_settings,path)
+    def click_visible(button):
+        where=button.mapTo(w,button.rect().center())
+        assert w.childAt(where) is button and button.isEnabled()
+        QTest.mouseClick(button,Qt.MouseButton.LeftButton)
+    started,release=threading.Event(),threading.Event()
+    try:
+        menu_compare(w,RA,RB)
+        overlay=w.comparison_overlay
+        wait_until(qt_app,lambda:overlay.comparison is not None)
+        git(path,"update-ref","-d",RB)
+        overlay.repeat_button.click()
+        wait_until(qt_app,lambda:not overlay.is_loading and overlay.comparison is None)
+        assert overlay.status_label.text() and overlay.repeat_button.isEnabled()
+        git(path,"update-ref",RB,b)
+        overlay.repeat_button.click()
+        wait_until(qt_app,lambda:overlay.comparison is not None and b in overlay.target_label.text())
+
+        # Close a completed comparison, and then one with a late read in flight.
+        assert overlay.close_button.text()=="Закрыть сравнение"
+        click_visible(overlay.close_button)
+        assert overlay.isHidden() and w.stack.currentWidget() is w.workspace_page
+        close_repo=w.workspace_page.top_bar.close_button
+        click_visible(close_repo)
+        assert ctrl.repository is None and w.stack.currentWidget() is w.start_screen
+
+        ctrl.open_repository(str(path))
+        wait_until(qt_app,lambda:ctrl.workspace is not None and not w.workspace_page.branches_panel._busy)
+        real=ctrl._branch_service.resolve_branch_pair
+        def delayed(*args,**kwargs):
+            started.set()
+            assert release.wait(8)
+            return real(*args,**kwargs)
+        monkeypatch.setattr(ctrl._branch_service,"resolve_branch_pair",delayed)
+        menu_compare(w,RA,RB)
+        wait_until(qt_app,started.is_set)
+        click_visible(overlay.close_button)
+        click_visible(close_repo)
+        release.set()
+        wait_until(qt_app,lambda:not ctrl.active_task_names())
+        assert overlay.isHidden() and w.stack.currentWidget() is w.start_screen and ctrl.repository is None
+    finally:
+        release.set()
+        w.close()
+
+
 def test_close_replace_refresh_invalidates_pending(qt_app,app_settings,make_repo,git,monkeypatch):
     path,a,b,c=prepare(make_repo,git);w,ctrl=open_window(qt_app,app_settings,path)
     gate=threading.Event();started=threading.Event()

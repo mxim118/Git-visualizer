@@ -195,6 +195,25 @@ def test_reset_cancels_pending_graph_reveal_and_stale_error(qt_app,app_settings,
         gate.set();w.close()
 
 
+def test_reverse_dates_rejected_on_submit_without_git_search(qt_app,app_settings,make_repo,git,monkeypatch):
+    w,c=open_window(qt_app,app_settings,make_repo(commits=1))
+    commands=[]
+    monkeypatch.setattr(c._history_service,"search_commits",lambda *a,**kw:commands.append(kw))
+    try:
+        overlay=filters(w)
+        overlay.from_check.setChecked(True)
+        overlay.to_check.setChecked(True)
+        overlay.from_date.setDate(QDate(2026,1,11))
+        overlay.to_date.setDate(QDate(2026,1,5))
+        assert overlay.search_button.isEnabled()
+        QTest.mouseClick(overlay.search_button,Qt.MouseButton.LeftButton)
+        wait_until(qt_app,lambda:"Недопустимый диапазон дат" in overlay.status_label.text())
+        assert not commands and not overlay.is_loading and overlay.result_count==0
+        assert overlay.search_button.isEnabled()
+    finally:
+        w.close()
+
+
 def test_filter_controls_keyboard_reopen_and_pcre_limit(qt_app,app_settings,make_repo,git,monkeypatch):
     path=make_repo(commits=1)
     w,c=open_window(qt_app,app_settings,path,limit=1)

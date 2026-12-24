@@ -88,7 +88,8 @@ class ComparisonOverlay(QWidget):
         self.title_label.setObjectName("comparison_overlay_title")
         self.title_label.setStyleSheet("font-weight: 600; font-size: 14px;")
 
-        self.close_button = QPushButton("Закрыть", self.card)
+        self.close_button = QPushButton("Закрыть сравнение", self.card)
+        self.close_button.setToolTip("Вернуться в рабочую область, не закрывая репозиторий")
         self.close_button.setObjectName("comparison_overlay_close")
         self.close_button.clicked.connect(self._close)
 

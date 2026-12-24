@@ -193,7 +193,8 @@ parent in a shallow repository is not treated as a root.
    following paths on disk or opening the submodule.
 4. For nonempty regular text up to 10,000 lines, click **"Who changed the lines"
    (Кто изменил строки)**. Each row shows attributed commit OID, author and
-   author date. Select a row → **"Show on graph"**. The app loads more local
+   author date. The window stays the same size and position; scroll the table
+   horizontally to see columns that do not fit. Select a row → **"Show on graph"**. The app loads more local
    history as needed and selects the commit; if unavailable, the viewer remains
    open with an explanation. **"Return to text"** retains the row without rereading
    the file. Boundary/shallow indicates the available-history boundary, not proof
@@ -266,6 +267,8 @@ repository is closed or changed.
    If a branch moves while the comparison is open, its file diffs continue
    using the fixed OIDs. **"Repeat comparison"** resolves both tips again.
    If a ref has disappeared, refresh the branch list and choose a current ref.
+   **"Close comparison" (Закрыть сравнение)** returns to the branches panel. To return
+   to the start screen, click **"Close" (Закрыть)** in the repository toolbar.
 4. At most 10,000 files, no partial result; binary counts are dashes. The operation
    does not checkout, fetch, merge or write to the repository.
 

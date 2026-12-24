@@ -179,6 +179,41 @@ def test_timeout_cancel_late_response_and_unavailable_reveal_keeps_text(qt_app,a
     finally:
         w.close()
 
+def test_blame_and_text_preserve_frame_at_right_edge(qt_app,app_settings,make_repo,git):
+    path,_,head=prepare(make_repo,git)
+    w,_,d=show(qt_app,app_settings,path,head)
+    try:
+        # Start inside the available work area near its right edge, not at x=0.
+        area=d.screen().availableGeometry()
+        assert area.contains(d.frameGeometry())
+        d.resize(max(d.minimumSizeHint().width(),min(680,area.width()-110)),min(400,area.height()-30))
+        qt_app.processEvents()
+        margin=5
+        d.move(area.right()-d.frameGeometry().width()-margin+1,area.top()+margin)
+        qt_app.processEvents()
+        original=d.frameGeometry()
+        assert area.contains(original), (area,original)
+        d.table.selectRow(1)
+        for _ in range(2):
+            d.blame_button.click()
+            wait_until(qt_app,lambda:bool(d.model.blame))
+            assert d.frameGeometry()==original and d.table.currentIndex().row()==1
+            buttons=(d.blame_button,d.reveal_button,d.copy_button,d.retry_button,d.dismiss)
+            for button in buttons:
+                assert d.actions.rect().contains(button.geometry())
+                assert button.width()>=button.minimumSizeHint().width()
+            bar=d.table.horizontalScrollBar()
+            assert bar.maximum()>0
+            bar.setValue(bar.maximum())
+            assert d.table.columnAt(d.table.viewport().width()-1)==4
+            d.blame_button.click()
+            qt_app.processEvents()
+            assert not d.model.blame and d.frameGeometry()==original
+            assert d.table.currentIndex().row()==1 and bar.value()==0
+    finally:
+        w.close()
+
+
 def test_blame_disabled_for_too_many_lines_and_binary(qt_app,app_settings,make_repo,git):
     path=make_repo(commits=0)
     (path/"sample[ab].txt").write_bytes(b"x\n"*10001)
