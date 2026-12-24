@@ -38,6 +38,7 @@ from git_visualizer.application.errors import (
 )
 from git_visualizer.application.ports import GitRepositoryFactory
 from git_visualizer.domain.models import Remote, Repository
+from git_visualizer.domain.models.favorite_repository import FavoriteRepository
 from git_visualizer.domain.models.repository_location import OpenedRepository, RepositoryLocation
 from git_visualizer.infrastructure.git.git_errors import (
     GitCommandError,
@@ -171,6 +172,17 @@ class RepositoryService:
                 raise ValueError("Repository metadata pointer changed")
         except (OSError, RuntimeError, ValueError, UnicodeError) as error:
             raise RepositoryLocationChangedError("Repository metadata changed", path=expected.worktree.path) from error
+
+    def favorite_unavailable_reason(self, entry: FavoriteRepository) -> str | None:
+        if not entry.openable_path or entry.location is None:
+            return 'Идентичность сохранённой рабочей копии не подтверждена.'
+        try:
+            if not entry.location.worktree.path.is_dir():
+                return 'Сохранённая папка недоступна.'
+            self.verify_directories(entry.location)
+        except (RepositoryLocationChangedError, OSError, RuntimeError, ValueError):
+            return 'Рабочая копия или её Git-каталог изменились.'
+        return None
 
     def init_repository(
         self, path: str | os.PathLike[str], *, confirmed: bool = False

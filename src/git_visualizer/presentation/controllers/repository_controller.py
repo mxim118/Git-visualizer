@@ -70,6 +70,7 @@ from git_visualizer.application.services.tag_service import TagService
 from git_visualizer.domain.enums import IdentityScope
 from git_visualizer.domain.models.discard import DiscardPlan
 from git_visualizer.domain.models.repository_location import OpenedRepository, RepositoryLocation
+from git_visualizer.domain.models.favorite_repository import FavoriteRepository
 from git_visualizer.domain.models.git_journal import GitCommandSource
 from git_visualizer.domain.models.branch import BranchTip, validate_branch_pair
 from git_visualizer.domain.models.comparison import BranchComparison
@@ -432,6 +433,25 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
             self.task_scope.set_read_guard(
                 partial(self._repository_service.verify_directories, location) if location else None
             )
+
+    def verify_opened_directories(self, location: RepositoryLocation) -> bool:
+        try:
+            self._repository_service.verify_directories(location)
+        except (RepositoryLocationChangedError, OSError, RuntimeError, ValueError):
+            return False
+        return True
+
+    def check_favorite_locations(self, entries: tuple[FavoriteRepository, ...], *, on_checked, on_failed) -> bool:
+        def work():
+            # Filesystem identity/pointer checks only; no Git commands on startup.
+            return tuple((entry, self._repository_service.favorite_unavailable_reason(entry)) for entry in entries)
+        task = self._runner.submit(work, name='favorites-check', key='favorites-check',
+                                   journal_source=GitCommandSource.BACKGROUND)
+        if task is None:
+            return False
+        task.succeeded.connect(on_checked)
+        task.failed.connect(on_failed)
+        return True
 
     def probe_repository(self, path: str, *, on_opened, on_failed) -> bool:
         """Validate a candidate without changing the owner of the active view."""

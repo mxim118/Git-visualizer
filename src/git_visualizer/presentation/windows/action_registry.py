@@ -14,6 +14,7 @@ _ACTIONS = (
     ("previous", "Предыдущая вкладка", "Ctrl+Shift+Tab"),
     ("refresh", "Обновить локальное состояние", "F5"),
     ("search", "Поиск коммитов", "Ctrl+F"),
+    ("favorite", "Добавить в избранное", ""),
     ("settings", "Настройки…", ""),
     ("journal", "Журнал Git-команд", ""),
 )
@@ -124,6 +125,8 @@ class ActionRegistry(QObject):
         self.actions["open"].setEnabled(bool(ready and self.host.can_choose_repository()))
         self.actions["settings"].setEnabled(bool(ready))
         self.actions["journal"].setEnabled(bool(ready))
+        self.actions['favorite'].setText(self.host.favorite_action_text(pane))
+        self.actions['favorite'].setEnabled(bool(opened and self.host.can_toggle_favorite(pane)))
         self.actions["close"].setEnabled(bool(
             opened and self.host.can_close_pane(pane)
             and pane.workspace_page.top_bar.close_button.isEnabled()))
@@ -158,6 +161,8 @@ class ActionRegistry(QObject):
                 pane._open_settings_dialog()
             elif name == "journal":
                 self.host.open_git_journal()
+            elif name == 'favorite':
+                self.host.toggle_favorite(pane)
         finally:
             self._dispatching = False
             self.sync()

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, Signal, QSignalBlocker
+from PySide6.QtGui import QAction, QKeySequence, QColor, QBrush
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFrame,
     QGridLayout,
+    QHBoxLayout,
     QLabel,
     QListWidget,
     QListWidgetItem,
@@ -20,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from git_visualizer import __version__
 from git_visualizer.application.services.git_environment_service import GitEnvironment
+from git_visualizer.domain.models.favorite_repository import FavoriteRepository
 from git_visualizer.presentation.error_texts import GIT_INSTALL_URL
 
 _NEUTRAL_COLOR = "#475569"
@@ -52,6 +55,9 @@ class StartScreen(QWidget):
     create_repository_requested = Signal()
     clone_repository_requested = Signal()
     recent_repository_requested = Signal(str)
+    recent_remove_requested = Signal(str)
+    favorite_repository_requested = Signal(object)
+    favorite_remove_requested = Signal(object)
     settings_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -110,6 +116,7 @@ class StartScreen(QWidget):
         hint.setStyleSheet("color: #64748b;")
 
         self.recent_section = self._make_recent_section(card)
+        self.favorite_section = self._make_favorite_section(card)
 
         self.git_status_label = QLabel("Проверка Git…")
         self.git_status_label.setObjectName("git_status_label")
@@ -144,7 +151,11 @@ class StartScreen(QWidget):
         card_layout.addSpacing(8)
         card_layout.addLayout(buttons)
         card_layout.addWidget(hint)
-        card_layout.addWidget(self.recent_section)
+        lists = QHBoxLayout()
+        lists.setSpacing(12)
+        lists.addWidget(self.recent_section, 1)
+        lists.addWidget(self.favorite_section, 1)
+        card_layout.addLayout(lists)
         card_layout.addWidget(self.git_status_label)
         card_layout.addWidget(self.version_label)
 
@@ -164,6 +175,9 @@ class StartScreen(QWidget):
         # Global settings do not depend on repository/Git readiness.
         # Пока репозиторий открывается, повторный выбор из списка не нужен.
         self.recent_list.setEnabled(enabled)
+        self.favorite_list.setEnabled(enabled)
+        self._update_recent_actions()
+        self._update_favorite_actions()
 
     def set_recent_repositories(self, paths: Sequence[str]) -> None:
         """Показывает недавние репозитории; пустой список скрывает блок.
@@ -173,12 +187,19 @@ class StartScreen(QWidget):
         перед открытием: перемещённый репозиторий не должен ломать старт.
         """
         items = [path for path in paths if path.strip()]
+        previous = self.recent_list.currentItem()
+        selected = previous.data(Qt.ItemDataRole.UserRole) if previous is not None else None
         self.recent_list.clear()
         for path in items:
             item = QListWidgetItem(path)
             item.setToolTip(f"Открыть репозиторий: {path}")
             item.setData(Qt.ItemDataRole.UserRole, path)
             self.recent_list.addItem(item)
+            if path == selected:
+                self.recent_list.setCurrentItem(item)
+        if items and self.recent_list.currentItem() is None:
+            self.recent_list.setCurrentRow(0)
+        self._update_recent_actions()
         if not items:
             self.recent_section.hide()
         else:
@@ -206,13 +227,20 @@ class StartScreen(QWidget):
 
         self.recent_list = QListWidget(section)
         self.recent_list.setObjectName("recent_repositories_list")
-        self.recent_list.setFixedWidth(_CONTENT_WIDTH)
+        self.recent_list.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.recent_list.setSelectionMode(
             QAbstractItemView.SelectionMode.SingleSelection
         )
         self.recent_list.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         self.recent_list.setAlternatingRowColors(True)
         self.recent_list.itemActivated.connect(self._on_recent_item_activated)
+        self.recent_remove_button = QPushButton('Убрать из недавних', section)
+        self.recent_remove_button.setObjectName('recent_remove_button')
+        self.recent_remove_button.setToolTip('Убрать выбранную запись из недавних (Delete); файлы не удаляются')
+        self.recent_remove_button.setEnabled(False)
+        self.recent_remove_button.clicked.connect(self._remove_recent)
+        self.recent_remove_action = self._delete_action(self.recent_list, self._remove_recent)
+        self.recent_list.currentItemChanged.connect(lambda *_: self._update_recent_actions())
 
         hint = QLabel("Двойной щелчок открывает репозиторий", section)
         hint.setObjectName("recent_hint")
@@ -224,6 +252,7 @@ class StartScreen(QWidget):
         layout.setSpacing(6)
         layout.addWidget(title)
         layout.addWidget(self.recent_list)
+        layout.addWidget(self.recent_remove_button)
         layout.addWidget(hint)
         section.hide()
         return section
@@ -241,6 +270,127 @@ class StartScreen(QWidget):
         path = item.data(Qt.ItemDataRole.UserRole)
         if isinstance(path, str) and path.strip():
             self.recent_repository_requested.emit(path)
+
+    @staticmethod
+    def _delete_action(widget, callback):
+        action = QAction('Убрать запись из списка', widget)
+        action.setShortcut(QKeySequence(Qt.Key.Key_Delete))
+        action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        action.setAutoRepeat(False)
+        action.triggered.connect(callback)
+        action.setEnabled(False)
+        widget.addAction(action)
+        return action
+
+    def _update_recent_actions(self):
+        ready = self.recent_list.isEnabled() and self.recent_list.currentItem() is not None
+        self.recent_remove_button.setEnabled(ready)
+        self.recent_remove_action.setEnabled(ready)
+
+    def _remove_recent(self):
+        item = self.recent_list.currentItem()
+        if self.recent_list.isEnabled() and item is not None:
+            path = item.data(Qt.ItemDataRole.UserRole)
+            if isinstance(path, str):
+                self.recent_remove_requested.emit(path)
+
+    def _make_favorite_section(self, parent):
+        section = QWidget(parent)
+        section.setObjectName('favorite_section')
+        title = QLabel('Избранные репозитории', section)
+        title.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        title.setStyleSheet('font-weight: 600;')
+        self.favorite_empty = QLabel('Добавьте репозиторий через меню вкладки.', section)
+        self.favorite_empty.setObjectName('favorite_empty')
+        self.favorite_empty.setWordWrap(True)
+        self.favorite_empty.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        self.favorite_empty.setStyleSheet('color: #64748b;')
+        self.favorite_list = QListWidget(section)
+        self.favorite_list.setObjectName('favorite_repositories_list')
+        self.favorite_list.setAccessibleName('Избранные репозитории')
+        self.favorite_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.favorite_list.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.favorite_list.setAlternatingRowColors(True)
+        self.favorite_list.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.favorite_list.itemActivated.connect(self._on_favorite_activated)
+        self.favorite_list.hide()
+        self.favorite_open_button = QPushButton('Открыть', section)
+        self.favorite_open_button.setObjectName('favorite_open_button')
+        self.favorite_open_button.setToolTip('Проверить и открыть (Enter / двойной щелчок)')
+        self.favorite_open_button.clicked.connect(lambda: self._on_favorite_activated(self.favorite_list.currentItem()))
+        self.favorite_remove_button = QPushButton('Убрать', section)
+        self.favorite_remove_button.setObjectName('favorite_remove_button')
+        self.favorite_remove_button.setToolTip('Убрать из избранных (Delete); файлы не удаляются')
+        self.favorite_remove_button.clicked.connect(self._remove_favorite)
+        self.favorite_remove_action = self._delete_action(self.favorite_list, self._remove_favorite)
+        self.favorite_list.currentItemChanged.connect(lambda *_: self._update_favorite_actions())
+        row = QHBoxLayout()
+        row.addWidget(self.favorite_open_button)
+        row.addWidget(self.favorite_remove_button)
+        layout = QVBoxLayout(section)
+        layout.setContentsMargins(0,0,0,0)
+        layout.setSpacing(6)
+        layout.addWidget(title)
+        layout.addWidget(self.favorite_empty)
+        layout.addWidget(self.favorite_list)
+        layout.addLayout(row)
+        layout.addStretch(1)
+        self._update_favorite_actions()
+        return section
+
+    def set_favorite_repositories(self, entries: Sequence[FavoriteRepository], unavailable=None):
+        unavailable = unavailable or {}
+        current = self.favorite_list.currentItem()
+        selected = current.data(Qt.ItemDataRole.UserRole) if current is not None else None
+        with QSignalBlocker(self.favorite_list):
+            self.favorite_list.clear()
+            for entry in entries:
+                reason = unavailable.get(entry)
+                if entry.location is None or not entry.openable_path:
+                    reason = reason or 'Идентичность не подтверждена.'
+                path = ''.join(char if char.isprintable() else '�' for char in entry.path)
+                item = QListWidgetItem(('Недоступно — ' if reason else '') + path)
+                item.setData(Qt.ItemDataRole.UserRole, entry)
+                item.setToolTip(path + chr(10) + reason if reason else f'Проверить и открыть: {path}')
+                if reason:
+                    item.setForeground(QBrush(QColor(_WARNING_COLOR)))
+                self.favorite_list.addItem(item)
+                if entry == selected:
+                    self.favorite_list.setCurrentItem(item)
+            if entries and self.favorite_list.currentItem() is None:
+                self.favorite_list.setCurrentRow(0)
+        if entries:
+            row_height = self.favorite_list.sizeHintForRow(0)
+            if row_height <= 0:
+                row_height = self.favorite_list.fontMetrics().height() + 8
+            self.favorite_list.setFixedHeight(min(len(entries), _MAX_RECENT_VISIBLE_ROWS) * row_height + self.favorite_list.frameWidth() * 2 + 4)
+        self.favorite_empty.setVisible(not entries)
+        self.favorite_list.setVisible(bool(entries))
+        self._update_favorite_actions()
+        self._update_status_height()
+
+    @property
+    def favorite_repositories(self) -> tuple[FavoriteRepository, ...]:
+        return tuple(self.favorite_list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.favorite_list.count()))
+
+    def _update_favorite_actions(self):
+        ready = self.favorite_list.isEnabled() and self.favorite_list.currentItem() is not None
+        self.favorite_open_button.setEnabled(ready)
+        self.favorite_remove_button.setEnabled(ready)
+        self.favorite_remove_action.setEnabled(ready)
+
+    def _on_favorite_activated(self, item):
+        if self.favorite_list.isEnabled() and item is not None:
+            entry = item.data(Qt.ItemDataRole.UserRole)
+            if isinstance(entry, FavoriteRepository):
+                self.favorite_repository_requested.emit(entry)
+
+    def _remove_favorite(self):
+        item = self.favorite_list.currentItem()
+        if self.favorite_list.isEnabled() and item is not None:
+            entry = item.data(Qt.ItemDataRole.UserRole)
+            if isinstance(entry, FavoriteRepository):
+                self.favorite_remove_requested.emit(entry)
 
     def show_git_checking(self) -> None:
         self._set_git_status("Проверка Git…", _NEUTRAL_COLOR)

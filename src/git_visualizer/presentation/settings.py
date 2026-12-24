@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import os
 from collections.abc import Iterable, Sequence
@@ -23,6 +24,10 @@ from collections.abc import Iterable, Sequence
 from PySide6.QtCore import QByteArray, QSettings
 
 from git_visualizer.application.services.history_service import DEFAULT_HISTORY_LIMIT
+from git_visualizer.domain.models.favorite_repository import (
+    FavoriteRepository, FavoriteMutation, MAX_FAVORITE_REPOSITORIES,
+)
+from git_visualizer.domain.models.repository_location import RepositoryLocation
 from git_visualizer.presentation.widgets.graph_view import (
     MAX_ZOOM,
     MIN_ZOOM,
@@ -41,6 +46,7 @@ HISTORY_LIMIT_STEP = 100
 # группами по репозиториям (см. ``GRAPH_VIEW_GROUP``): тест проверяет, что ничего
 # другого приложение не сохраняет и учётных данных там нет.
 _KEY_RECENT_REPOSITORIES = "recent/repositories"
+_KEY_FAVORITES = "favorites/repositories_v1"
 _KEY_WINDOW_GEOMETRY = "window/geometry"
 _KEY_MAIN_SPLITTER_STATE = "window/main_splitter_state"
 _KEY_BODY_SPLITTER_STATE = "window/body_splitter_state"
@@ -48,6 +54,7 @@ _KEY_HISTORY_LIMIT = "history/limit"
 
 SETTINGS_KEYS = (
     _KEY_RECENT_REPOSITORIES,
+    _KEY_FAVORITES,
     _KEY_WINDOW_GEOMETRY,
     _KEY_MAIN_SPLITTER_STATE,
     _KEY_BODY_SPLITTER_STATE,
@@ -180,6 +187,85 @@ class AppSettings:
 
     def set_auto_refresh_enabled(self, enabled: bool) -> None:
         self._settings.setValue('autoRefresh/enabled', bool(enabled))
+
+    def favorite_repositories(self) -> tuple[FavoriteRepository, ...]:
+        raw = self._settings.value(_KEY_FAVORITES)
+        if not isinstance(raw, str):
+            return ()
+        try:
+            entries = json.loads(raw)
+        except (ValueError, TypeError):
+            return ()
+        if not isinstance(entries, list):
+            return ()
+        result, keys, paths = [], set(), set()
+        for value in entries:
+            favorite = FavoriteRepository.decode(value)
+            if favorite is None:
+                continue
+            path_key = normalize_path_key(favorite.path)
+            if path_key in paths or (favorite.tab_key is not None and favorite.tab_key in keys):
+                continue
+            result.append(favorite)
+            paths.add(path_key)
+            if favorite.tab_key is not None:
+                keys.add(favorite.tab_key)
+            if len(result) >= MAX_FAVORITE_REPOSITORIES:
+                break
+        return tuple(result)
+
+    def _save_favorites(self, entries: Sequence[FavoriteRepository]) -> None:
+        self._settings.setValue(_KEY_FAVORITES, json.dumps([entry.encode() for entry in entries], ensure_ascii=True))
+
+    def favorite_for_path(self, path: str) -> FavoriteRepository | None:
+        key = normalize_path_key(path)
+        return next((entry for entry in self.favorite_repositories() if normalize_path_key(entry.path) == key), None)
+
+    def favorite_for_location(self, location: RepositoryLocation) -> FavoriteRepository | None:
+        return next((entry for entry in self.favorite_repositories() if entry.matches(location)), None)
+
+    def favorite_conflict(self, location: RepositoryLocation) -> FavoriteRepository | None:
+        path_key = normalize_path_key(str(location.worktree.path))
+        return next((entry for entry in self.favorite_repositories()
+                     if not entry.matches(location) and (entry.tab_key == location.tab_key or
+                           normalize_path_key(entry.path) == path_key)), None)
+
+    def add_favorite(self, location: RepositoryLocation) -> FavoriteMutation:
+        entries = self.favorite_repositories()
+        if any(entry.matches(location) for entry in entries):
+            return FavoriteMutation.EXISTS
+        if self.favorite_conflict(location) is not None:
+            return FavoriteMutation.CONFLICT
+        if len(entries) >= MAX_FAVORITE_REPOSITORIES:
+            return FavoriteMutation.LIMIT
+        self._save_favorites((*entries, FavoriteRepository.from_location(location)))
+        return FavoriteMutation.ADDED
+
+    def remove_favorite(self, entry: FavoriteRepository) -> FavoriteMutation:
+        entries = self.favorite_repositories()
+        if entry not in entries:
+            return FavoriteMutation.STALE
+        self._save_favorites(tuple(item for item in entries if item != entry))
+        return FavoriteMutation.REMOVED
+
+    def replace_favorite(self, previous: FavoriteRepository, location: RepositoryLocation) -> FavoriteMutation:
+        # New identity requires explicit confirmation by the caller; the
+        # same verified physical object may refresh its canonical path.
+        entries = list(self.favorite_repositories())
+        if previous not in entries:
+            return FavoriteMutation.STALE
+        candidate = FavoriteRepository.from_location(location)
+        path_key = normalize_path_key(candidate.path)
+        others = [entry for entry in entries if entry != previous]
+        if any(entry.matches(location) for entry in others):
+            # Never duplicate an already-favorited same physical object.
+            self._save_favorites(others)
+            return FavoriteMutation.REPLACED
+        if any(entry.tab_key == location.tab_key or normalize_path_key(entry.path) == path_key for entry in others):
+            return FavoriteMutation.CONFLICT
+        entries[entries.index(previous)] = candidate
+        self._save_favorites(entries)
+        return FavoriteMutation.REPLACED
 
     def recent_repositories(self) -> tuple[str, ...]:
         """Недавние репозитории по последнему использованию (не больше лимита)."""

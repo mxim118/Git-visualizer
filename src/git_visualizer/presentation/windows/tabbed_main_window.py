@@ -5,12 +5,15 @@ from collections.abc import Callable
 
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer
 from PySide6.QtWidgets import (
-    QApplication, QFileDialog, QHBoxLayout, QMainWindow, QMessageBox,
+    QApplication, QFileDialog, QHBoxLayout, QMainWindow, QMessageBox, QMenu,
     QPushButton, QSizePolicy, QStackedWidget, QTabBar, QVBoxLayout, QWidget,
 )
 
 from git_visualizer.application.errors import NotAGitRepositoryError
 from git_visualizer.domain.models.repository_location import OpenedRepository
+from git_visualizer.domain.models.favorite_repository import (
+    FavoriteRepository, FavoriteMutation, MAX_FAVORITE_REPOSITORIES,
+)
 from git_visualizer.domain.models.git_journal import GitCommandJournal
 from git_visualizer.presentation.dialogs.git_journal_dialog import GitJournalDialog
 from git_visualizer.presentation.controllers.repository_controller import RepositoryController
@@ -45,6 +48,9 @@ class TabbedMainWindow(QMainWindow):
         self.runner = runner
         self.git_journal = journal if journal is not None else GitCommandJournal()
         self._journal_dialog = None
+        self._favorite_unavailable = {}
+        self._favorite_revision = 0
+        self._favorite_scan = None
         self._tabs: list[RepositoryPane] = []
         self._start_pane: RepositoryPane | None = None
         self._active: RepositoryPane | None = None
@@ -91,6 +97,8 @@ class TabbedMainWindow(QMainWindow):
         self.setCentralWidget(central)
         self.tab_bar.currentChanged.connect(self._activate)
         self.tab_bar.tabCloseRequested.connect(self.request_close_tab)
+        self.tab_bar.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tab_bar.customContextMenuRequested.connect(self._tab_context_menu)
         self.plus_button.clicked.connect(self.choose_repository)
         self._cleanup_timer = QTimer(self)
         self._cleanup_timer.setInterval(100)
@@ -175,6 +183,128 @@ class TabbedMainWindow(QMainWindow):
             if pane is not None:
                 pane.start_screen.set_recent_repositories(paths)
 
+    def sync_favorites(self, *, check=False) -> None:
+        entries = self._settings.favorite_repositories()
+        self._favorite_unavailable = {entry: reason for entry, reason in self._favorite_unavailable.items() if entry in entries}
+        for pane in [*self._tabs, self._start_pane]:
+            if pane is not None:
+                pane.start_screen.set_favorite_repositories(entries, self._favorite_unavailable)
+        self.action_registry.sync()
+        if (check and entries and self._active is self._start_pane and not self._closing_requested
+                and self._favorite_scan is None):
+            scan = (entries, self._favorite_revision)
+            self._favorite_scan = scan
+            def checked(results):
+                if self._favorite_scan != scan:
+                    return
+                self._favorite_scan = None
+                if self._closing_requested:
+                    return
+                current = self._settings.favorite_repositories()
+                if scan[1] == self._favorite_revision:
+                    for entry, reason in results:
+                        if entry in current:
+                            if reason:
+                                self._favorite_unavailable[entry] = reason
+                            else:
+                                self._favorite_unavailable.pop(entry, None)
+                self.sync_favorites(check=current != entries)
+            def failed(_failure):
+                checked(tuple((entry, 'Не удалось проверить сохранённую идентичность.') for entry in entries))
+            if not self._probe.check_favorite_locations(entries, on_checked=checked, on_failed=failed):
+                self._favorite_scan = None
+
+    def _mark_favorite_unavailable(self, entry, reason, *, notify=False):
+        if entry in self._settings.favorite_repositories():
+            self._favorite_unavailable[entry] = reason
+            self._favorite_revision += 1
+            self.sync_favorites()
+        if self._active is not None:
+            self._active.statusBar().showMessage('Избранное недоступно: ' + reason)
+            if notify:
+                self._active._show_notice('Избранное недоступно', reason + chr(10) + 'Запись оставлена в избранном. Можно убрать её или повторно открыть после восстановления папки; новый объект потребует подтверждения.')
+
+    def remove_favorite(self, entry: FavoriteRepository) -> None:
+        if self._settings.remove_favorite(entry) is FavoriteMutation.REMOVED:
+            self._settings.sync()
+            self._favorite_revision += 1
+            self.sync_favorites()
+            if self._active is not None:
+                self._active.statusBar().showMessage('Запись убрана из избранного. Файлы не изменены.')
+
+    def can_toggle_favorite(self, pane) -> bool:
+        return (pane in self._tabs and pane.controller.location is not None
+                and not self._closing_requested and pane not in self._pending_closes)
+
+    def favorite_action_text(self, pane) -> str:
+        location = pane.controller.location if pane is not None else None
+        if location is not None and self._settings.favorite_for_location(location) is not None:
+            return 'Убрать из избранного'
+        return 'Добавить в избранное'
+
+    def _confirm_new_favorite(self, previous, location) -> bool:
+        return self._confirm('Подтвердить новый объект',
+            f'Сохранённая рабочая копия больше не подтверждается: {previous.path}' + chr(10)*2 +
+            f'Новый объект: {location.worktree.path}' + chr(10) +
+            'Заменить запись избранного на эту рабочую копию? Прежнее состояние не будет перенесено.')
+
+    def _replace_confirmed_favorite(self, previous, location) -> bool:
+        if not self._probe.verify_opened_directories(location):
+            self._mark_favorite_unavailable(previous, 'Папка или Git-каталог изменились после проверки.', notify=True)
+            return False
+        result = self._settings.replace_favorite(previous, location)
+        if result is not FavoriteMutation.REPLACED:
+            self._mark_favorite_unavailable(previous, 'Запись избранного изменилась или новый путь неоднозначен.', notify=True)
+            return False
+        if not previous.matches(location):
+            # Old visual state is path-keyed in settings; explicitly discard
+            # it for a confirmed different object before the new pane opens.
+            self._settings.set_graph_view_state(previous.path, None)
+            self._settings.set_graph_view_state(str(location.worktree.path), None)
+        self._settings.sync()
+        self._favorite_revision += 1
+        self.sync_favorites()
+        return True
+
+    def toggle_favorite(self, pane) -> None:
+        if not self.can_toggle_favorite(pane):
+            return
+        location = pane.controller.location
+        existing = self._settings.favorite_for_location(location)
+        if existing is not None:
+            self.remove_favorite(existing)
+            return
+        if not pane.controller.verify_opened_directories(location):
+            self._active.statusBar().showMessage('Нельзя добавить в избранное: фактическая рабочая копия изменилась.')
+            return
+        result = self._settings.add_favorite(location)
+        if result is FavoriteMutation.CONFLICT:
+            previous = self._settings.favorite_conflict(location)
+            if previous is not None and self._confirm_new_favorite(previous, location):
+                self._replace_confirmed_favorite(previous, location)
+            return
+        if result is FavoriteMutation.LIMIT:
+            self._active.statusBar().showMessage(f'Достигнут лимит избранного: {MAX_FAVORITE_REPOSITORIES}. Сначала уберите одну запись.')
+            return
+        if result is FavoriteMutation.ADDED:
+            self._settings.sync()
+            self._favorite_revision += 1
+            self.sync_favorites()
+            self._active.statusBar().showMessage('Репозиторий добавлен в избранное.')
+
+    def _tab_context_menu(self, pos):
+        index = self.tab_bar.tabAt(pos)
+        if index < 0 and self.tab_bar.hasFocus():
+            index = self.tab_bar.currentIndex()
+        if not 0 <= index < len(self._tabs):
+            return
+        pane = self._tabs[index]
+        menu = QMenu(self.tab_bar)
+        action = menu.addAction(self.favorite_action_text(pane))
+        action.setEnabled(self.can_toggle_favorite(pane))
+        action.triggered.connect(lambda: self.toggle_favorite(pane))
+        menu.exec(self.tab_bar.mapToGlobal(pos))
+
     def apply_history_limit(self, limit: int) -> None:
         for pane in [*self._tabs, self._start_pane]:
             if pane is not None:
@@ -187,6 +317,7 @@ class TabbedMainWindow(QMainWindow):
         )
         self.pages.addWidget(pane)
         self.action_registry.configure_pane(pane)
+        pane.start_screen.set_favorite_repositories(self._settings.favorite_repositories(), self._favorite_unavailable)
         pane.controller.repository_opened.connect(
             lambda _repo, owner=pane: self._register_opened(owner)
         )
@@ -210,6 +341,7 @@ class TabbedMainWindow(QMainWindow):
         self.tab_row.hide()
         self.setWindowTitle("Git Visualizer")
         self.sync_recents()
+        self.sync_favorites(check=True)
         pane.activate_tab()
         self.refresh_coordinator.activate(None)
         self.action_registry.sync()
@@ -238,13 +370,25 @@ class TabbedMainWindow(QMainWindow):
         if path:
             self.request_open(path)
 
-    def request_open(self, path: str) -> bool:
+    def request_open_favorite(self, entry: FavoriteRepository) -> bool:
+        if entry not in self._settings.favorite_repositories():
+            self.sync_favorites()
+            return False
+        if not entry.openable_path:
+            self._mark_favorite_unavailable(entry, 'Сохранённый путь неоднозначен.', notify=True)
+            return False
+        return self.request_open(entry.path, favorite=entry)
+
+    def request_open(self, path: str, *, favorite: FavoriteRepository | None = None) -> bool:
         """The shared open entry, also for the future multi-directory drop."""
         if self._pending_open or self._closing_requested:
             return False
         if self._start_pane and self._start_pane.controller.write_in_progress:
             self._active.statusBar().showMessage("Дождитесь открытия создаваемого репозитория.")
             return False
+        # An explicitly saved path must not bypass its identity guard by
+        # being opened from Recents or the normal folder picker instead.
+        favorite = favorite or self._settings.favorite_for_path(path)
         self._pending_open = True
         self.plus_button.setEnabled(False)
         self.action_registry.sync()
@@ -252,7 +396,8 @@ class TabbedMainWindow(QMainWindow):
             self._start_pane.start_screen.set_open_enabled(False)
         self._active.statusBar().showMessage(f"Проверка репозитория: {path}…")
         if not self._probe.probe_repository(
-            path, on_opened=self._candidate_ready, on_failed=self._candidate_failed
+            path, on_opened=lambda result: self._candidate_ready(result, favorite=favorite),
+            on_failed=lambda failure: self._candidate_failed(failure, favorite=favorite)
         ):
             self._finish_open()
             return False
@@ -265,30 +410,62 @@ class TabbedMainWindow(QMainWindow):
             self._start_pane.start_screen.set_open_enabled(True)
         self.action_registry.sync()
 
-    def _candidate_ready(self, result: OpenedRepository) -> None:
+    def _candidate_ready(self, result: OpenedRepository, *, favorite: FavoriteRepository | None = None) -> None:
         self._finish_open()
         if self._closing_requested:
             return
+        favorite = favorite or self._settings.favorite_for_path(str(result.location.worktree.path))
+        if favorite is not None and favorite not in self._settings.favorite_repositories():
+            self.sync_favorites()
+            return
+        existing_index = None
         for index, pane in enumerate(self._tabs):
             old = pane.controller.location
-            if old and old.tab_key == result.location.tab_key:
-                self._select(index)
-                pane.statusBar().showMessage("Репозиторий уже открыт.")
+            if old == result.location:
+                existing_index = index
+                break
+            if old and (old.worktree.path == result.location.worktree.path or old.tab_key == result.location.tab_key):
+                message = 'Рабочая копия по этому пути изменилась. Закройте прежнюю вкладку.'
+                if favorite is not None:
+                    self._mark_favorite_unavailable(favorite, message)
+                else:
+                    self._active.statusBar().showMessage(message)
                 return
-            if old and old.worktree.path == result.location.worktree.path:
-                self._active.statusBar().showMessage(
-                    "Рабочая копия по этому пути изменилась. Закройте прежнюю вкладку."
-                )
+        if existing_index is None and len(self._tabs) >= MAX_OPEN_TABS:
+            self._active.statusBar().showMessage(f'Достигнут предел: {MAX_OPEN_TABS} открытых вкладок.')
+            return
+        if favorite is not None:
+            if not favorite.matches(result.location):
+                self._mark_favorite_unavailable(favorite, 'Сохранённая и фактическая идентичность отличаются.')
+                if not self._confirm_new_favorite(favorite, result.location):
+                    return
+                if not self._replace_confirmed_favorite(favorite, result.location):
+                    return
+            elif not self._probe.verify_opened_directories(result.location):
+                self._mark_favorite_unavailable(favorite, 'Папка или Git-каталог изменились после проверки.', notify=True)
                 return
-        if len(self._tabs) >= MAX_OPEN_TABS:
-            self._active.statusBar().showMessage(f"Достигнут предел: {MAX_OPEN_TABS} открытых вкладок.")
+            elif favorite.location != result.location:
+                # Same verified physical identity reached via a changed alias;
+                # update canonical metadata, not a new-object consent.
+                if not self._replace_confirmed_favorite(favorite, result.location):
+                    return
+            else:
+                self._favorite_unavailable.pop(favorite, None)
+                self._favorite_revision += 1
+                self.sync_favorites()
+        if existing_index is not None:
+            self._select(existing_index)
+            self._tabs[existing_index].statusBar().showMessage('Репозиторий уже открыт.')
             return
         pane = self._get_start() if not self._tabs else self._new_pane(check_git=False)
         pane.controller.adopt_repository(result)
 
-    def _candidate_failed(self, failure) -> None:
+    def _candidate_failed(self, failure, *, favorite: FavoriteRepository | None = None) -> None:
         self._finish_open()
         if self._closing_requested:
+            return
+        if favorite is not None:
+            self._mark_favorite_unavailable(favorite, 'Не удалось подтвердить Git-репозиторий по сохранённому пути.', notify=True)
             return
         pane = self._active
         pane.statusBar().showMessage("Не удалось открыть репозиторий.")

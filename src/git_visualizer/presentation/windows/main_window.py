@@ -787,6 +787,9 @@ class MainWindow(QMainWindow):
         self.start_screen.recent_repository_requested.connect(
             self._open_recent_repository
         )
+        self.start_screen.recent_remove_requested.connect(self._forget_recent_repository)
+        self.start_screen.favorite_repository_requested.connect(self._open_favorite_repository)
+        self.start_screen.favorite_remove_requested.connect(self._remove_favorite_repository)
         self.start_screen.settings_requested.connect(self._open_settings_dialog)
         self.workspace_page.refresh_requested.connect(self._refresh_history)
         self.workspace_page.close_repository_requested.connect(self._close_repository)
@@ -1234,6 +1237,14 @@ class MainWindow(QMainWindow):
             self._tab_host.begin_init(path, confirmed=confirmed)
         else:
             self._controller.init_repository(path, confirmed=confirmed)
+
+    def _open_favorite_repository(self, entry) -> None:
+        if self._tab_host is not None:
+            self._tab_host.request_open_favorite(entry)
+
+    def _remove_favorite_repository(self, entry) -> None:
+        if self._tab_host is not None:
+            self._tab_host.remove_favorite(entry)
 
     def _open_recent_repository(self, path: str) -> None:
         """Открывает репозиторий из списка недавних, проверяя, что папка на месте.
