@@ -7,6 +7,7 @@
 """
 
 from git_visualizer.domain.enums import FileChangeType
+from git_visualizer.domain.models.branch import BranchTip
 from git_visualizer.domain.models import (
     ChangedFile,
     Commit,
@@ -61,8 +62,10 @@ def comparison_overlay_title() -> str:
     return "Сравнение коммитов A → B"
 
 
-def comparison_commit_text(role: str, commit: Commit) -> str:
+def comparison_commit_text(role: str, commit: Commit | BranchTip) -> str:
     """Строка о коммите в заголовке: роль (A/B), короткий hash и subject."""
+    if isinstance(commit, BranchTip):
+        return f"{role}: {commit.ref_name} — {commit.hash}"
     return f"{role}: {commit.short_hash} — {commit.subject}"
 
 
@@ -83,17 +86,21 @@ def comparison_binary_text(compared: ComparedFile) -> str:
 
 
 def comparison_diff_title(
-    base: Commit, target: Commit, file_change: FileChange
+    base: Commit | BranchTip, target: Commit | BranchTip, file_change: FileChange
 ) -> str:
     """Заголовок diff сравнения: путь и направление A → B."""
+    if isinstance(base, BranchTip) and isinstance(target, BranchTip):
+        return f"{display_path(file_change)} — A ({base.ref_name}, {base.short_hash}) → B ({target.ref_name}, {target.short_hash})"
     return (
         f"{display_path(file_change)} — "
         f"A ({base.short_hash}) → B ({target.short_hash})"
     )
 
 
-def comparison_diff_base_text(base: Commit, target: Commit) -> str:
+def comparison_diff_base_text(base: Commit | BranchTip, target: Commit | BranchTip) -> str:
     """База сравнения A/B: A — основа, B — цель; без формулировок о родителе."""
+    if isinstance(base, BranchTip) and isinstance(target, BranchTip):
+        return f"A → B: {base.ref_name} ({base.hash}) → {target.ref_name} ({target.hash}). OID зафиксированы."
     return (
         f"A → B: показано изменение файла от {base.short_hash} "
         f"к {target.short_hash}."

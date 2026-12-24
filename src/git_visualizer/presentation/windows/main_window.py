@@ -61,6 +61,9 @@ from git_visualizer.application.services.remote_service import (
 )
 from git_visualizer.domain.enums import IdentityScope
 from git_visualizer.domain.models.discard import DiscardPlan
+from git_visualizer.domain.models.branch import BranchTip, validate_branch_pair
+from git_visualizer.domain.models.comparison import BranchComparison
+from git_visualizer.infrastructure.git.git_errors import GitTimeoutError
 from git_visualizer.domain.models import (
     Branch,
     ChangedFile,
@@ -426,8 +429,9 @@ class MainWindow(QMainWindow):
         # Точка сравнения A и открытое сравнение A/B. Состояние живёт только в
         # текущем открытом репозитории и сбрасывается при его закрытии/смене.
         self._compare_base_hash: str | None = None
-        self._comparison_base: Commit | None = None
-        self._comparison_target: Commit | None = None
+        self._comparison_base: Commit | BranchTip | None = None
+        self._comparison_target: Commit | BranchTip | None = None
+        self._branch_comparison_refs: tuple[str, str] | None = None
         self._comparison_file: ComparedFile | None = None
         # Какая секция открыла панель: "commit" или "worktree".
         self._diff_overlay_kind: str | None = None
@@ -798,6 +802,7 @@ class MainWindow(QMainWindow):
         self.workspace_page.branch_lease_requested.connect(lambda ref: self._open_branch_review(ref, "lease_push"))
         self.workspace_page.branches_panel.rebase_reason = self._controller.rebase_reason
         self.workspace_page.branch_rebase_requested.connect(self._open_branch_rebase)
+        self.workspace_page.branch_comparison_requested.connect(self._on_branch_comparison_requested)
         self.workspace_page.branch_merge_requested.connect(
             self._write_action(self._on_branch_merge_requested)
         )
@@ -852,6 +857,7 @@ class MainWindow(QMainWindow):
         self.comparison_overlay.file_diff_requested.connect(
             self._on_comparison_file_requested
         )
+        self.comparison_overlay.repeat_branch_requested.connect(self._on_branch_comparison_requested)
         self.file_history_overlay.close_requested.connect(
             self._close_file_history_overlay
         )
@@ -933,6 +939,8 @@ class MainWindow(QMainWindow):
         self._controller.comparison_loading.connect(self._on_comparison_loading)
         self._controller.comparison_loaded.connect(self._on_comparison_loaded)
         self._controller.comparison_failed.connect(self._on_comparison_failed)
+        self._controller.branch_comparison_loaded.connect(self._on_branch_comparison_loaded)
+        self._controller.branch_comparison_failed.connect(self._on_branch_comparison_failed)
         self._controller.comparison_diff_loading.connect(
             self._on_comparison_diff_loading
         )
@@ -1797,6 +1805,8 @@ class MainWindow(QMainWindow):
     # --- загрузка истории ---
 
     def _on_history_loading(self) -> None:
+        if self._branch_comparison_refs is not None:
+            self._close_comparison_overlay()
         self.workspace_page.graph_view.set_revert_disabled_reason("Загрузка истории…")
         self.workspace_page.set_busy(True)
         self.statusBar().showMessage("Загрузка истории…")
@@ -2102,6 +2112,15 @@ class MainWindow(QMainWindow):
         if kind == "file-history" and not self.file_history_overlay.isHidden():
             # Закрытие diff возвращает к списку истории файла.
             self.file_history_overlay.raise_()
+        if kind == "comparison" and not self.comparison_overlay.isHidden():
+            self.comparison_overlay.raise_()
+            comparison = self.comparison_overlay.comparison
+            def refocus_comparison():
+                if (not self.comparison_overlay.isHidden() and self.diff_overlay.isHidden()
+                        and self.comparison_overlay.comparison is comparison):
+                    self.comparison_overlay.files_tree.setFocus()
+            refocus_comparison()
+            QTimer.singleShot(0, refocus_comparison)
 
     def _hide_diff_overlay(self) -> None:
         self._controller.cancel_historical_diff()
@@ -2166,6 +2185,43 @@ class MainWindow(QMainWindow):
         self._close_comparison_overlay()
         self.statusBar().showMessage("Точка сравнения A сброшена.")
 
+    def _on_branch_comparison_requested(self, refs: tuple[str, str]) -> None:
+        """Branch comparison has its own fixed endpoints; never touches graph A."""
+        try:
+            validate_branch_pair(refs)
+        except ValueError:
+            self.statusBar().showMessage("Выберите две разные ветки с коммитами.")
+            return
+        if (self._branch_comparison_refs == refs and not self.comparison_overlay.isHidden()
+                and self.comparison_overlay.is_loading):
+            return
+        self._hide_diff_overlay()
+        self._branch_comparison_refs = refs
+        self._comparison_base = self._comparison_target = None
+        self._comparison_file = None
+        self.comparison_overlay.show_branch_loading(refs)
+        self.statusBar().showMessage("Сравнение вершин веток…")
+        if not self._controller.compare_branches(refs):
+            self.comparison_overlay.show_branch_error(refs, "Не удалось запустить сравнение веток.")
+
+    def _on_branch_comparison_loaded(self, refs, result: BranchComparison) -> None:
+        if self._branch_comparison_refs != refs or self.comparison_overlay.isHidden():
+            return
+        self._comparison_base, self._comparison_target = result.base, result.target
+        self.comparison_overlay.show_comparison(result.base, result.target, result.comparison)
+        self.statusBar().showMessage("Различий нет" if not result.comparison.files
+                                     else format_comparison_summary(result.comparison.summary))
+
+    def _on_branch_comparison_failed(self, refs, failure: TaskFailure) -> None:
+        if self._branch_comparison_refs != refs or self.comparison_overlay.isHidden():
+            return
+        self._comparison_base = self._comparison_target = None
+        reason = ("Превышено время ожидания Git. Повторите сравнение."
+                  if isinstance(failure.exception, GitTimeoutError) else user_message(failure.exception))
+        message = "Не удалось сравнить ветки. " + reason
+        self.comparison_overlay.show_branch_error(refs, message)
+        self.statusBar().showMessage(message)
+
     def _on_compare_with_base_requested(self, commit_hash: str) -> None:
         """Запускает сравнение A → B для узла, выбранного в контекстном меню."""
         base_hash = self._compare_base_hash
@@ -2189,6 +2245,7 @@ class MainWindow(QMainWindow):
             return
 
         self._hide_diff_overlay()
+        self._branch_comparison_refs = None
         self._comparison_base = base
         self._comparison_target = target
         self._comparison_file = None
@@ -2296,15 +2353,14 @@ class MainWindow(QMainWindow):
         failure: TaskFailure,
     ) -> None:
         context = self._current_comparison_file(base_hash, target_hash, path)
-        if context is not None:
-            base, target, compared = context
-            self._diff_overlay_kind = "comparison"
-            self.diff_overlay.show_comparison_error(
-                base,
-                target,
-                compared.change,
-                "Не удалось загрузить diff файла. " + user_message(failure.exception),
-            )
+        if context is None:
+            return
+        base, target, compared = context
+        self._diff_overlay_kind = "comparison"
+        self.diff_overlay.show_comparison_error(
+            base, target, compared.change,
+            "Не удалось загрузить diff файла. " + user_message(failure.exception),
+        )
         self._show_error("Не удалось загрузить diff", failure.exception)
 
     def _is_current_comparison(self, base_hash: str, target_hash: str) -> bool:
@@ -2321,7 +2377,7 @@ class MainWindow(QMainWindow):
 
     def _current_comparison_file(
         self, base_hash: str, target_hash: str, path: str
-    ) -> tuple[Commit, Commit, ComparedFile] | None:
+    ) -> tuple[Commit | BranchTip, Commit | BranchTip, ComparedFile] | None:
         if not self._is_current_comparison(base_hash, target_hash):
             return None
         compared = self._comparison_file
@@ -2338,12 +2394,24 @@ class MainWindow(QMainWindow):
 
     def _close_comparison_overlay(self) -> None:
         """Закрывает окно сравнения; точка A при этом сохраняется."""
-        self.comparison_overlay.hide_overlay()
+        was_branch = self._branch_comparison_refs is not None
+        self._controller.cancel_comparison()
+        if was_branch:
+            self.comparison_overlay.reset()
+        else:
+            self.comparison_overlay.hide_overlay()
+        self._branch_comparison_refs = None
         self._comparison_base = None
         self._comparison_target = None
         self._comparison_file = None
         if self._diff_overlay_kind == "comparison":
             self._hide_diff_overlay()
+        if was_branch:
+            def refocus_branches():
+                if self.comparison_overlay.isHidden() and self.diff_overlay.isHidden() and self.workspace_page.isVisible():
+                    self.workspace_page.branches_panel.tree.setFocus()
+            refocus_branches()
+            QTimer.singleShot(0, refocus_branches)
 
     def _reset_comparison_state(self) -> None:
         """Сбрасывает точку A и сравнение при закрытии/смене репозитория."""

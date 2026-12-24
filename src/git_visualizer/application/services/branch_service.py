@@ -50,6 +50,8 @@ from git_visualizer.domain.models import (
     Tag,
 )
 from git_visualizer.domain.models.reflog import validate_recovery_target
+from git_visualizer.domain.models.branch import validate_branch_pair
+from git_visualizer.domain.models.snapshot import require_oid
 from git_visualizer.domain.models.commit import is_full_commit_hash
 from git_visualizer.infrastructure.git.git_errors import GitCommandError, GitError
 
@@ -102,6 +104,18 @@ class BranchService:
             )
             branches = (unborn, *branches)
         return branches
+
+    def resolve_branch_pair(
+        self, repository: Repository, *, refs: tuple[str, str], timeout: float
+    ) -> tuple[str, str]:
+        validate_branch_pair(refs)
+        git = self._git_repository_factory(repository.path)
+        pair = git.resolve_branch_pair(refs=refs, timeout=timeout)
+        if not isinstance(pair, tuple) or len(pair) != 2:
+            raise ValueError("Invalid resolved branch pair")
+        for oid in pair:
+            require_oid(oid)
+        return pair
 
     def prepare_rebase(self, repository: Repository, onto_ref: str) -> RebasePreview:
         prefix = "refs/heads/"

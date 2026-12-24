@@ -9,6 +9,7 @@
 from dataclasses import dataclass
 
 from git_visualizer.domain.models.changed_file import FileChange
+from git_visualizer.domain.models.branch import BranchTip, validate_branch_pair
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -74,3 +75,14 @@ class CommitComparison:
 
     files: tuple[ComparedFile, ...]
     summary: DiffSummary
+
+
+@dataclass(frozen=True, kw_only=True)
+class BranchComparison:
+    """Names and both OIDs remain fixed for this result and each of its files."""
+    base: BranchTip
+    target: BranchTip
+    comparison: CommitComparison
+
+    def __post_init__(self):
+        validate_branch_pair((self.base.ref_name, self.target.ref_name))

@@ -858,6 +858,7 @@ def test_remote_branch_item_points_to_context_menu_action(qt_app) -> None:
             actions = [action for action in menu.actions() if not action.isSeparator()]
             assert actions == [
                 panel.track_branch_action,
+                panel.compare_branches_action,
                 panel.delete_branch_action,
             ]
         finally:
@@ -875,6 +876,7 @@ def test_local_branch_context_menu_offers_branch_actions(qt_app) -> None:
             actions = [action for action in menu.actions() if not action.isSeparator()]
             assert actions == [
                 panel.switch_branch_action,
+                panel.compare_branches_action,
                 panel.merge_branch_action,
                 panel.rebase_action,
                 panel.upstream_action,

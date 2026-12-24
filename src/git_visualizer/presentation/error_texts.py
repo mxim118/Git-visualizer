@@ -59,6 +59,8 @@ from git_visualizer.infrastructure.git.git_errors import (
     GitTimeoutError,
     GitLocalReadUnavailable,
     HistoricalParentUnavailable,
+    BranchPairUnavailable,
+    GitReadLimitError,
 )
 from git_visualizer.presentation.operation_texts import (
     operation_kind_text,
@@ -350,6 +352,14 @@ def user_message(error: BaseException) -> str:
         )
     if isinstance(error, GitLaunchError):
         return _GIT_LAUNCH_TEXT
+    if isinstance(error, BranchPairUnavailable):
+        return "Одна из выбранных веток исчезла, стала символической ссылкой или её вершина недоступна локально. Обновите список веток и выберите их заново."
+    if isinstance(error, GitReadLimitError):
+        if error.unit == "files":
+            return f"Изменено более {error.limit:,} файлов. Сравнение не показано, чтобы не выдавать неполный результат.".replace(",", " ")
+        if error.unit == "bytes":
+            return f"Результат Git превышает предел {error.limit:,} байт; неполные данные не показаны.".replace(",", " ")
+        return f"Результат Git превышает предел {error.limit}; неполные данные не показаны."
     if isinstance(error, HistoricalParentUnavailable):
         return "Первый родитель коммита недоступен локально (например, shallow-репозиторий). Diff нельзя заменить сравнением с пустым деревом."
     if isinstance(error, GitLocalReadUnavailable):

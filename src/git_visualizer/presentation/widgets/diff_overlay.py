@@ -25,6 +25,7 @@ from git_visualizer.domain.models import (
     FileChange,
     StashEntry,
 )
+from git_visualizer.domain.models.branch import BranchTip
 from git_visualizer.presentation.comparison_texts import (
     change_label,
     comparison_diff_base_text,
@@ -208,7 +209,7 @@ class DiffOverlay(QWidget):
     # --- сравнение коммитов A/B ---
 
     def show_comparison_loading(
-        self, base: Commit, target: Commit, file_change: FileChange
+        self, base: Commit | BranchTip, target: Commit | BranchTip, file_change: FileChange
     ) -> None:
         """Открывает панель для файла сравнения A/B, пока diff загружается."""
         self._show(
@@ -219,8 +220,8 @@ class DiffOverlay(QWidget):
 
     def show_comparison_diff(
         self,
-        base: Commit,
-        target: Commit,
+        base: Commit | BranchTip,
+        target: Commit | BranchTip,
         file_change: FileChange,
         diff: Diff,
     ) -> None:
@@ -239,8 +240,8 @@ class DiffOverlay(QWidget):
 
     def show_comparison_error(
         self,
-        base: Commit,
-        target: Commit,
+        base: Commit | BranchTip,
+        target: Commit | BranchTip,
         file_change: FileChange,
         message: str,
     ) -> None:
@@ -292,6 +293,7 @@ class DiffOverlay(QWidget):
     def hide_overlay(self) -> None:
         """Скрывает панель, не сообщая о закрытии (смена коммита/репозитория)."""
         self.hide()
+        self.diff_view.release_historical()
 
     def _show(self, message: str, *, title: str, base_text: str) -> None:
         self._open()
@@ -304,7 +306,7 @@ class DiffOverlay(QWidget):
         self.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _close(self) -> None:
-        self.hide()
+        self.hide_overlay()
         self.close_requested.emit()
 
     def _fit_parent(self) -> None:

@@ -258,7 +258,8 @@ class GitRunner:
             returncode=completed.returncode,
             stdout=_decode(completed.stdout),
             stderr=_decode(completed.stderr),
-            raw_stdout=completed.stdout if isinstance(completed.stdout, bytes) and "--name-status" in command else None,
+            raw_stdout=(completed.stdout if isinstance(completed.stdout, bytes)
+                        and ("--name-status" in command or "for-each-ref" in command) else None),
         )
         log_git_call(
             command[1:],

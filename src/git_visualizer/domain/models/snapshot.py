@@ -62,6 +62,22 @@ def validate_snapshot_path(parts: tuple[bytes, ...]) -> tuple[str, ...]:
     return names
 
 
+def validate_historical_change_paths(change) -> None:
+    """Verify exact Git path identity and components for either side of a diff."""
+    if not change.path:
+        raise ValueError("Требуется путь файла в коммите.")
+    for path, raw in ((change.path, change.raw_path), (change.old_path, change.raw_old_path)):
+        if path is None:
+            continue
+        try:
+            encoded = path.encode("utf-8", errors="strict")
+        except UnicodeError:
+            raise ValueError("Путь файла не представим в UTF-8.") from None
+        if raw is not None and raw != encoded or raw is None and "\ufffd" in path:
+            raise ValueError("Исходные байты имени файла недоступны; путь нельзя подменять.")
+        validate_snapshot_path(tuple(encoded.split(b"/")))
+
+
 def snapshot_change_path(change) -> tuple[bytes, ...]:
     if change.change_type is FileChangeType.DELETED:
         raise ValueError("Файл удалён в выбранном коммите.")

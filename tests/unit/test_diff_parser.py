@@ -232,7 +232,7 @@ def local_diff_reader(monkeypatch):
                 result = self.runner.run(args, cwd=self.path, timeout=self.timeout)
             else:
                 result = self.runner.run(args, cwd=self.path)
-            return SimpleNamespace(stdout=result.stdout.encode("utf-8"), returncode=result.returncode)
+            return SimpleNamespace(stdout=result.stdout.encode("utf-8"), returncode=result.returncode, command=result.command)
     monkeypatch.setattr("git_visualizer.infrastructure.git.git_repository.LocalObjectReader", Reader)
 
 
@@ -826,7 +826,7 @@ def git_result(output: str) -> GitResult:
     )
 
 
-def test_repository_combines_name_status_and_numstat_by_index() -> None:
+def test_repository_combines_name_status_and_numstat_by_index(local_diff_reader) -> None:
     runner = QueuedRunner(
         [
             git_result("R100\0old.txt\0new.txt\0M\0plain.txt\0"),
@@ -855,7 +855,7 @@ def test_repository_combines_name_status_and_numstat_by_index() -> None:
     assert runner.calls[1][0][3:5] == ["--find-renames", "--find-copies-harder"]
 
 
-def test_repository_rejects_mismatched_comparison_row_counts() -> None:
+def test_repository_rejects_mismatched_comparison_row_counts(local_diff_reader) -> None:
     runner = QueuedRunner(
         [
             git_result("M\0one.txt\0M\0two.txt\0"),

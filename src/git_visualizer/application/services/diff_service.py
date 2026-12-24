@@ -9,6 +9,9 @@ Application, а не в виджетах.
 
 from git_visualizer.application.services.side_by_side import prepare_side_by_side
 from git_visualizer.application.ports import GitRepositoryFactory
+from git_visualizer.domain.models.branch import BranchTip, validate_branch_pair
+from git_visualizer.domain.models.snapshot import validate_historical_change_paths
+from git_visualizer.domain.models.comparison import BranchComparison
 from git_visualizer.domain.models import (
     Commit,
     CommitComparison,
@@ -96,8 +99,8 @@ class DiffService:
 
         :raises GitError: ошибка запуска или выполнения Git (пробрасывается без изменений).
         """
+        validate_historical_change_paths(file_change)
         git = self._git_repository_factory(repository.path)
-        _validate_historical_paths(file_change)
         diff = git.get_commit_file_diff(
             commit_hash=commit.hash,
             parent_hash=_first_parent(commit),
@@ -127,19 +130,30 @@ class DiffService:
         :raises GitOutputParseError: вывод Git не удалось разобрать.
         """
         _require_different_commits(base, target)
+        return self._compare_oids(repository, base.hash, target.hash, timeout=timeout)
+
+    def compare_branch_tips(
+        self, repository: Repository, base: BranchTip, target: BranchTip,
+        *, timeout: float = DEFAULT_COMPARISON_TIMEOUT_SECONDS,
+    ) -> BranchComparison:
+        validate_branch_pair((base.ref_name, target.ref_name))
+        # Different refs can legitimately identify the same object. The
+        # graph's old same-commit prohibition remains strictly unchanged.
+        comparison = (CommitComparison(files=(), summary=_summarize(()))
+                      if base.hash == target.hash
+                      else self._compare_oids(repository, base.hash, target.hash, timeout=timeout))
+        return BranchComparison(base=base, target=target, comparison=comparison)
+
+    def _compare_oids(self, repository: Repository, base_hash: str, target_hash: str, *, timeout: float):
         git = self._git_repository_factory(repository.path)
-        files = git.get_commit_comparison_files(
-            base_hash=base.hash,
-            target_hash=target.hash,
-            timeout=timeout,
-        )
+        files = git.get_commit_comparison_files(base_hash=base_hash, target_hash=target_hash, timeout=timeout)
         return CommitComparison(files=files, summary=_summarize(files))
 
     def get_comparison_diff(
         self,
         repository: Repository,
-        base: Commit,
-        target: Commit,
+        base: Commit | BranchTip,
+        target: Commit | BranchTip,
         file_change: FileChange,
         *,
         timeout: float = DEFAULT_COMPARISON_TIMEOUT_SECONDS,
@@ -153,8 +167,8 @@ class DiffService:
         :raises GitError: ошибка запуска или выполнения Git (пробрасывается).
         """
         _require_different_commits(base, target)
+        validate_historical_change_paths(file_change)
         git = self._git_repository_factory(repository.path)
-        _validate_historical_paths(file_change)
         diff = git.get_commit_comparison_diff(
             base_hash=base.hash,
             target_hash=target.hash,
@@ -166,16 +180,7 @@ class DiffService:
         return prepare_side_by_side(diff, file_change, target.hash)
 
 
-def _validate_historical_paths(change: FileChange) -> None:
-    for path, raw in ((change.path, change.raw_path), (change.old_path, change.raw_old_path)):
-        if path is None:
-            continue
-        if not path or "\0" in path or (raw is not None and raw != path.encode("utf-8")) or (
-                raw is None and "\ufffd" in path):
-            raise ValueError("Исходные байты имени файла недоступны; путь нельзя подменять.")
-
-
-def _require_different_commits(base: Commit, target: Commit) -> None:
+def _require_different_commits(base: Commit | BranchTip, target: Commit | BranchTip) -> None:
     """Сравнение коммита с самим собой запрещено и в Application (ТЗ §39.3 п. 3)."""
     if base.hash == target.hash:
         raise ValueError("Cannot compare a commit with itself")

@@ -34,7 +34,7 @@ from git_visualizer.application.services.changes_service import (
     PartialStageResult,
 )
 from git_visualizer.application.services.commit_service import AmendPreview, CommitService
-from git_visualizer.application.services.diff_service import DiffService
+from git_visualizer.application.services.diff_service import DiffService, DEFAULT_COMPARISON_TIMEOUT_SECONDS
 from git_visualizer.application.services.git_environment_service import (
     GitEnvironmentService,
 )
@@ -65,6 +65,8 @@ from git_visualizer.application.services.remote_service import (
 from git_visualizer.application.services.tag_service import TagService
 from git_visualizer.domain.enums import IdentityScope
 from git_visualizer.domain.models.discard import DiscardPlan
+from git_visualizer.domain.models.branch import BranchTip, validate_branch_pair
+from git_visualizer.domain.models.comparison import BranchComparison
 from git_visualizer.domain.models.operation import REASON_AMBIGUOUS_MARKERS
 from git_visualizer.domain.models import (
     Branch,
@@ -199,6 +201,8 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
     comparison_loading = Signal(str, str)  # base hash, target hash
     comparison_loaded = Signal(str, str, object)  # base, target, CommitComparison
     comparison_failed = Signal(str, str, object)  # base, target, TaskFailure
+    branch_comparison_loaded = Signal(object, object)  # refs, BranchComparison
+    branch_comparison_failed = Signal(object, object)  # refs, TaskFailure
 
     comparison_diff_loading = Signal(str, str, str)  # base, target, path
     comparison_diff_loaded = Signal(str, str, str, object)  # base, target, path, Diff
@@ -362,6 +366,8 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         # Идентификатор сравнения: новое сравнение (или сброс точки A) отменяет
         # результаты прежнего, включая diff файла.
         self._comparison_id = 0
+        self._branch_comparison_ticket = None
+        self._branch_comparison_result = None
         # Идентификатор истории файла: новый стартовый коммит/путь отменяет
         # результаты прежней истории и её diff (FR-HIST-10).
         self._file_history_id = 0
@@ -459,6 +465,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         self.close_snapshot_file(self._snapshot_file_view)
         self._snapshot_file_sources(None)
         self.recovery_read_failed = False
+        self.cancel_comparison()
         self._session += 1
         self._repository = None
         self._workspace = None
@@ -793,6 +800,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         self.close_snapshot_file(self._snapshot_file_view)
         self._snapshot_file_sources(None)
         self.recovery_read_failed = False
+        self.cancel_comparison()
         self._session += 1
         self._repository = None
         self._workspace = None
@@ -960,6 +968,73 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
             valid=lambda: request_id == self._file_history_id,
         )
 
+    def cancel_comparison(self):
+        self._comparison_id += 1
+        self._branch_comparison_ticket = None
+        self._branch_comparison_result = None
+
+    def compare_branches(self, refs: tuple[str, str]) -> bool:
+        repository = self._repository
+        if repository is None:
+            return False
+        try:
+            validate_branch_pair(refs)
+        except ValueError:
+            return False
+        workspace = self._workspace
+        if workspace is None:
+            return False
+        candidates = {branch.ref_name for branch in workspace.branches
+                      if branch.is_comparable}
+        if not all(ref in candidates for ref in refs):
+            return False
+        session = self._session
+        ticket = self._branch_comparison_ticket
+        if ticket is not None and ticket[0] == session and ticket[2] == refs:
+            return False
+        self.cancel_comparison()
+        number = self._comparison_id
+        ticket = (session, number, refs)
+        self._branch_comparison_ticket = ticket
+        key = f"branch_comparison:{session}:{id(self)}"
+
+        def current():
+            return (self._session == session and self._comparison_id == number
+                    and self._branch_comparison_ticket == ticket)
+
+        def publish(result, error=False):
+            if not current():
+                return
+            self._branch_comparison_ticket = None
+            if error:
+                self.branch_comparison_failed.emit(refs, result)
+            else:
+                self._branch_comparison_result = (session, number, result)
+                self.branch_comparison_loaded.emit(refs, result)
+
+        def start():
+            if not current():
+                return
+            task = self._runner.submit(partial(self._compare_branches, repository, refs),
+                                       name="branch-comparison", key=key)
+            if task is None:
+                active = self._runner.active_task(key)
+                if active is not None:
+                    active.finished.connect(lambda: QTimer.singleShot(0, start))
+                return
+            task.succeeded.connect(publish)
+            task.failed.connect(lambda failure: publish(failure, True))
+        start()
+        return True
+
+    def _compare_branches(self, repository: Repository, refs: tuple[str, str]) -> BranchComparison:
+        timeout = DEFAULT_COMPARISON_TIMEOUT_SECONDS
+        a, b = self._branch_service.resolve_branch_pair(repository, refs=refs, timeout=timeout)
+        return self._diff_service.compare_branch_tips(
+            repository, BranchTip(ref_name=refs[0], hash=a), BranchTip(ref_name=refs[1], hash=b),
+            timeout=timeout,
+        )
+
     def compare_commits(self, base_hash: str, target_hash: str) -> bool:
         """Запускает фоновое сравнение двух коммитов (FR-DIFF-09).
 
@@ -980,7 +1055,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         if base_hash == target_hash:
             return False
 
-        self._comparison_id += 1
+        self.cancel_comparison()
         comparison_id = self._comparison_id
         session = self._session
         task = self._runner.submit(
@@ -1013,11 +1088,21 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
 
     def load_comparison_diff(self, base_hash: str, target_hash: str, file_change: FileChange) -> bool:
         repository = self._repository
-        base = self._find_commit(base_hash)
-        target = self._find_commit(target_hash)
-        if repository is None or base is None or target is None or base_hash == target_hash:
-            return False
         comparison_id = self._comparison_id
+        if repository is None or base_hash == target_hash:
+            return False
+        fixed = self._branch_comparison_result
+        if fixed is not None and fixed[:2] == (self._session, comparison_id):
+            result = fixed[2]
+            base, target = result.base, result.target
+            if (base.hash != base_hash or target.hash != target_hash
+                    or not any(file.change is file_change for file in result.comparison.files)):
+                return False
+        else:
+            base = self._find_commit(base_hash)
+            target = self._find_commit(target_hash)
+            if base is None or target is None:
+                return False
         args = (base_hash, target_hash, file_change.path)
         return self._request_historical_diff(
             name="comparison-file-diff",
@@ -2530,6 +2615,8 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         )
         if task is None:
             return False
+        if self._branch_comparison_ticket is not None or self._branch_comparison_result is not None:
+            self.cancel_comparison()
         self.history_loading.emit()
         task.succeeded.connect(partial(self._handle_workspace_loaded, session))
         task.failed.connect(partial(self._handle_load_failed, session))
@@ -2734,8 +2821,8 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
     def _comparison_file_diff(
         self,
         repository: Repository,
-        base: Commit,
-        target: Commit,
+        base: Commit | BranchTip,
+        target: Commit | BranchTip,
         file_change: FileChange,
     ) -> Diff:
         """Worker-функция diff файла сравнения; без обращения к Qt-виджетам."""
@@ -3186,6 +3273,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
             return False
         # Новая сессия отбрасывает результаты прежних фоновых задач: они относятся
         # к устаревшему HEAD (например, открытый diff старого коммита).
+        self.cancel_comparison()
         self._session += 1
         session = self._session
         self._branch_review_ticket = self._recovery_ticket = self._reset_preview = None

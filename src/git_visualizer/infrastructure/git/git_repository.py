@@ -56,6 +56,11 @@ from git_visualizer.domain.models.lease import LeasePreview, LeasePushOutcome
 from git_visualizer.domain.models.reflog import ReflogEntry, validate_recovery_target
 from git_visualizer.infrastructure.git.reflog import parse_reflog, read_arguments
 from git_visualizer.infrastructure.git.snapshot import LocalObjectReader
+from git_visualizer.infrastructure.git.branch_comparison import (
+    COMPARISON_OUTPUT_BYTES, REF_PAIR_ARGUMENTS, parse_comparison_names,
+    reconcile_comparison_counts, resolve_ref_pair,
+)
+from git_visualizer.domain.models.branch import validate_branch_pair
 from git_visualizer.infrastructure.git.blame import BLAME_OUTPUT_BYTES, blame_arguments, parse_blame
 from git_visualizer.domain.models.snapshot import BlameLine, TreeEntry, require_oid
 from git_visualizer.infrastructure.git.git_errors import ReflogCommitUnavailableError
@@ -76,6 +81,7 @@ from git_visualizer.infrastructure.git.git_errors import (
     GitOutputParseError,
     GitReadLimitError,
     HistoricalParentUnavailable,
+    BranchPairUnavailable,
 )
 from git_visualizer.infrastructure.git.git_parser import (
     BRANCH_FORMAT,
@@ -91,7 +97,6 @@ from git_visualizer.infrastructure.git.git_parser import (
     parse_file_history,
     parse_history,
     parse_name_status,
-    parse_numstat,
     parse_remotes,
     parse_rev_list_parents,
     parse_stashes,
@@ -1602,7 +1607,20 @@ class GitRepository:
         :raises GitOutputParseError: вывод Git не соответствует ожидаемому формату.
         """
         result = self._run(["for-each-ref", f"--format={BRANCH_FORMAT}", *BRANCH_PATTERNS])
-        return parse_branches(result.stdout, command=result.command)
+        return parse_branches(result.stdout, command=result.command, raw_output=getattr(result, "raw_stdout", None))
+
+    def resolve_branch_pair(self, *, refs: tuple[str, str], timeout: float) -> tuple[str, str]:
+        validate_branch_pair(refs)
+        reader = LocalObjectReader(self._runner, self._path, timeout)
+        result = reader.run(REF_PAIR_ARGUMENTS, limit=COMPARISON_OUTPUT_BYTES)
+        pair = resolve_ref_pair(result.stdout, refs, command=result.command)
+        # Refs/remotes can be malformed or point to objects other than commits.
+        # Verify the exact fixed OIDs locally, including an identical-tip pair.
+        for oid in dict.fromkeys(pair):
+            obj = reader.run(["cat-file", "-t", oid], limit=128, check=False)
+            if obj.returncode != 0 or obj.stdout != b"commit\n":
+                raise BranchPairUnavailable("Selected tip is not an available commit", command=obj.command)
+        return pair
 
     def get_tags(self) -> tuple[Tag, ...]:
         """Локальные теги (``git --no-optional-locks for-each-ref refs/tags``).
@@ -2347,49 +2365,16 @@ class GitRepository:
     def get_commit_comparison_files(
         self, *, base_hash: str, target_hash: str, timeout: float
     ) -> tuple[ComparedFile, ...]:
-        """Файлы, изменившиеся при переходе от дерева A (``base``) к B (``target``).
-
-        Выполняются два вызова с одинаковыми ``--find-renames`` и
-        ``--find-copies-harder``: ``--name-status -z`` и ``--numstat -z``. Git
-        выдаёт записи в одном порядке, поэтому они сопоставляются по индексу.
-        Число записей обязано совпасть: иначе это ``GitOutputParseError``, а не
-        молчаливое расхождение путей и статистики.
-
-        Пустой кортеж — деревья совпадают. Для бинарного файла ``additions`` и
-        ``deletions`` — ``None``, а не нули.
-
-        :param timeout: таймаут каждого вызова; передаётся в ``GitRunner`` явно.
-        :raises GitCommandError: команда Git завершилась с ошибкой.
-        :raises GitTimeoutError: сравнение не уложилось в ``timeout``.
-        :raises GitOutputParseError: вывод не разобран или число записей разошлось.
-        """
-        names_result = self._run(
-            build_commit_comparison_files_arguments(
-                base_hash=base_hash, target_hash=target_hash
-            ),
-            timeout=timeout,
-        )
-        changes = parse_name_status(
-            names_result.stdout, command=names_result.command,
-            raw_output=getattr(names_result, "raw_stdout", None),
-        )
-        counts_result = self._run(
-            build_commit_comparison_numstat_arguments(
-                base_hash=base_hash, target_hash=target_hash
-            ),
-            timeout=timeout,
-        )
-        counts = parse_numstat(counts_result.stdout, command=counts_result.command)
-        if len(changes) != len(counts):
-            raise GitOutputParseError(
-                "Cannot compare git diff --name-status and --numstat output: "
-                f"{len(changes)} file(s) vs {len(counts)} row(s)",
-                command=counts_result.command,
-            )
-        return tuple(
-            ComparedFile(change=change, additions=additions, deletions=deletions)
-            for change, (additions, deletions) in zip(changes, counts)
-        )
+        """Direct comparison by fixed OIDs, verified against both raw protocols."""
+        require_oid(base_hash)
+        require_oid(target_hash)
+        reader = LocalObjectReader(self._runner, self._path, timeout)
+        names = reader.run(build_commit_comparison_files_arguments(
+            base_hash=base_hash, target_hash=target_hash), limit=COMPARISON_OUTPUT_BYTES)
+        changes = parse_comparison_names(names.stdout, command=names.command)
+        counts = reader.run(build_commit_comparison_numstat_arguments(
+            base_hash=base_hash, target_hash=target_hash), limit=COMPARISON_OUTPUT_BYTES)
+        return reconcile_comparison_counts(changes, counts.stdout, command=counts.command)
 
     def get_commit_comparison_diff(
         self,

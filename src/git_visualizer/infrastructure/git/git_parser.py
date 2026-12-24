@@ -279,7 +279,7 @@ _REMOTE_PREFIX = "refs/remotes/"
 _CURRENT_MARKER = "*"
 
 
-def parse_branches(output: str, *, command: Sequence[str] = ()) -> tuple[Branch, ...]:
+def parse_branches(output: str, *, command: Sequence[str] = (), raw_output: bytes | None = None) -> tuple[Branch, ...]:
     """Разбирает вывод ``git for-each-ref --format=<BRANCH_FORMAT> refs/heads refs/remotes``.
 
     Порядок — как у Git (по полному имени: сначала локальные ветки, затем remote-tracking).
@@ -292,15 +292,23 @@ def parse_branches(output: str, *, command: Sequence[str] = ()) -> tuple[Branch,
     lines = output.split("\n")
     if lines and lines[-1] == "":
         lines.pop()
+    raw_lines = None
+    if raw_output is not None:
+        if raw_output.decode("utf-8", errors="replace") != output:
+            raise GitOutputParseError("Branch ref raw output mismatch", command=command)
+        raw_lines = raw_output.split(b"\n")
+        if raw_lines and not raw_lines[-1]:
+            raw_lines.pop()
     branches: list[Branch] = []
     for index, line in enumerate(lines):
-        branch = _parse_branch_line(line.removesuffix("\r"), index, command)
+        raw_ref = raw_lines[index].split(b"\0", 1)[0] if raw_lines is not None else None
+        branch = _parse_branch_line(line.removesuffix("\r"), index, command, raw_ref=raw_ref)
         if branch is not None:
             branches.append(branch)
     return tuple(branches)
 
 
-def _parse_branch_line(line: str, index: int, command: Sequence[str]) -> Branch | None:
+def _parse_branch_line(line: str, index: int, command: Sequence[str], *, raw_ref: bytes | None = None) -> Branch | None:
     def fail(problem: str) -> GitOutputParseError:
         return GitOutputParseError(
             f"Cannot parse git for-each-ref record #{index}: {problem}", command=command
@@ -331,6 +339,7 @@ def _parse_branch_line(line: str, index: int, command: Sequence[str]) -> Branch 
         is_current=(not is_remote and head_marker == _CURRENT_MARKER),
         commit_hash=object_name,
         upstream=None if is_remote else parse_upstream(upstream),
+        raw_ref_name=raw_ref,
     )
 
 
@@ -816,9 +825,9 @@ def parse_numstat(
     """Разбирает ``git diff --numstat -z`` в счётчики добавленных/удалённых строк.
 
     Порядок записей — как у Git. Возвращается по паре ``(additions, deletions)``
-    на запись; для бинарного файла обе части — ``None``. Пути нужны только для
-    проверки грамматики: сопоставление со списком ``--name-status`` выполняется
-    по индексу в ``GitRepository.get_commit_comparison_files``.
+    на запись; для бинарного файла обе части — ``None``. Пути нужны только для этой
+    совместимой низкоуровневой функции. С R060-05 сравнение деревьев использует
+    строгий raw-разбор и сверку путей в branch_comparison, а не эту проекцию.
 
     :raises GitOutputParseError: у записи нет трёх полей, счётчик не является
         числом или ``-``, либо у rename/copy не хватает двух путей.

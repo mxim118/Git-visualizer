@@ -102,6 +102,7 @@ class WorkspacePage(QWidget):
     branch_switch_requested = Signal(str)  # имя локальной ветки
     branch_lease_requested = Signal(str)
     branch_rebase_requested = Signal(str)
+    branch_comparison_requested = Signal(object)
     branch_merge_requested = Signal(str)  # полный refs/heads/<name>
     branch_track_requested = Signal(str, str)  # remote-tracking ветка, локальное имя
     branch_set_upstream_requested = Signal(str, str)  # локальная ветка, upstream
@@ -284,6 +285,7 @@ class WorkspacePage(QWidget):
         )
         self.branches_panel.lease_requested.connect(self.branch_lease_requested)
         self.branches_panel.rebase_requested.connect(self.branch_rebase_requested)
+        self.branches_panel.compare_branches_requested.connect(self.branch_comparison_requested)
         self.branches_panel.merge_branch_requested.connect(
             self.branch_merge_requested
         )

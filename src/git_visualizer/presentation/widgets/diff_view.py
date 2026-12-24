@@ -210,6 +210,8 @@ class DiffView(QWidget):
 
     def show_diff(self, diff: Diff, *, title: str, base_text: str) -> None:
         """Показывает готовый diff; бинарный и пустой текст — сообщением."""
+        if self._last_diff is not None and self._last_diff.side_by_side is not None:
+            self.editor.clear()
         self._last_diff = diff
         self._reset_side()
         pair = diff.side_by_side
@@ -238,6 +240,8 @@ class DiffView(QWidget):
         self, message: str, *, title: str = "", base_text: str = ""
     ) -> None:
         """Показывает сообщение вместо текста (загрузка, ошибка, пустое состояние)."""
+        if self._last_diff is not None and self._last_diff.side_by_side is not None:
+            self.editor.clear()
         self._last_diff = None
         self._reset_side()
         self.header_label.setText(title)
@@ -271,6 +275,10 @@ class DiffView(QWidget):
                 self.stack.setCurrentWidget(self.editor)
             self.side_button.setChecked(False)
             self.unified_button.setChecked(True)
+
+    def release_historical(self):
+        if self._last_diff is not None and self._last_diff.side_by_side is not None:
+            self.clear()
 
     def clear(self, message: str = "Выберите файл, чтобы увидеть diff.") -> None:
         self.show_message(message)

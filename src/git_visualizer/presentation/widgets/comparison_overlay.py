@@ -9,7 +9,9 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+import html
+
+from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -25,6 +27,8 @@ from PySide6.QtWidgets import (
 )
 
 from git_visualizer.domain.models import Commit, CommitComparison, ComparedFile
+from git_visualizer.domain.models.branch import BranchTip
+from git_visualizer.domain.models.snapshot import validate_historical_change_paths
 from git_visualizer.presentation.comparison_texts import (
     change_label,
     comparison_binary_text,
@@ -50,6 +54,7 @@ class ComparisonOverlay(QWidget):
     """Окно сравнения A/B: заголовок с коммитами, сводка и список файлов."""
 
     close_requested = Signal()
+    repeat_branch_requested = Signal(object)
     file_diff_requested = Signal(object)  # ComparedFile
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -61,8 +66,9 @@ class ComparisonOverlay(QWidget):
         )
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
-        self._base: Commit | None = None
-        self._target: Commit | None = None
+        self._base: Commit | BranchTip | None = None
+        self._target: Commit | BranchTip | None = None
+        self._branch_refs = None
         self._comparison: CommitComparison | None = None
         self._loading = False
 
@@ -95,11 +101,13 @@ class ComparisonOverlay(QWidget):
 
         self.base_label = QLabel(self.card)
         self.base_label.setObjectName("comparison_base_label")
+        self.base_label.setTextFormat(Qt.TextFormat.PlainText)
         self.base_label.setWordWrap(True)
         self.base_label.setStyleSheet("color: #334155;")
 
         self.target_label = QLabel(self.card)
         self.target_label.setObjectName("comparison_target_label")
+        self.target_label.setTextFormat(Qt.TextFormat.PlainText)
         self.target_label.setWordWrap(True)
         self.target_label.setStyleSheet("color: #334155;")
 
@@ -110,6 +118,7 @@ class ComparisonOverlay(QWidget):
 
         self.status_label = QLabel(self.card)
         self.status_label.setObjectName("comparison_status")
+        self.status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.status_label.setWordWrap(True)
         self.status_label.setStyleSheet(f"color: {_INFO_COLOR};")
         self.status_label.hide()
@@ -126,8 +135,9 @@ class ComparisonOverlay(QWidget):
         self.files_tree.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows
         )
+        self.files_tree.installEventFilter(self)
         self.files_tree.itemSelectionChanged.connect(self._update_state)
-        self.files_tree.itemDoubleClicked.connect(
+        self.files_tree.itemActivated.connect(
             lambda _item, _column: self._request_file_diff()
         )
         header_view = self.files_tree.header()
@@ -143,10 +153,15 @@ class ComparisonOverlay(QWidget):
         self.open_diff_button.setObjectName("comparison_open_diff")
         self.open_diff_button.clicked.connect(self._request_file_diff)
 
+        self.repeat_button = QPushButton("Повторить сравнение", self.card)
+        self.repeat_button.setObjectName("branch_comparison_repeat")
+        self.repeat_button.clicked.connect(self._repeat_branch)
+        self.repeat_button.hide()
         buttons = QHBoxLayout()
         buttons.setContentsMargins(0, 0, 0, 0)
         buttons.setSpacing(8)
         buttons.addWidget(self.open_diff_button)
+        buttons.addWidget(self.repeat_button)
         buttons.addStretch(1)
 
         card_layout = QVBoxLayout(self.card)
@@ -183,7 +198,42 @@ class ComparisonOverlay(QWidget):
 
     # --- публичный интерфейс ---
 
-    def show_loading(self, base: Commit, target: Commit) -> None:
+    def show_branch_loading(self, refs):
+        self._set_branch_refs(refs)
+        self._base = self._target = None
+        self._loading = True
+        self._comparison = None
+        self.files_tree.clear()
+        self.summary_label.clear()
+        self._set_status("Загрузка вершин и сравнение веток…", error=False)
+        self._open()
+        self._update_state()
+
+    def show_branch_error(self, refs, message):
+        self._set_branch_refs(refs)
+        self._base = self._target = None
+        self._loading = False
+        self._comparison = None
+        self.files_tree.clear()
+        self.summary_label.clear()
+        self._set_status(message, error=True)
+        self._open()
+        self._update_state()
+        self.repeat_button.setFocus()
+
+    def _set_branch_refs(self, refs):
+        self._branch_refs = refs
+        self.title_label.setText("Сравнение вершин веток A → B")
+        self.base_label.setText("A (base): " + refs[0])
+        self.base_label.setToolTip("")
+        self.target_label.setText("B (target): " + refs[1])
+        self.target_label.setToolTip("")
+
+    def _repeat_branch(self):
+        if self._branch_refs is not None and not self._loading:
+            self.repeat_branch_requested.emit(self._branch_refs)
+
+    def show_loading(self, base: Commit | BranchTip, target: Commit | BranchTip) -> None:
         """Открывает окно и показывает, что сравнение выполняется."""
         self._set_commits(base, target)
         self._loading = True
@@ -196,23 +246,34 @@ class ComparisonOverlay(QWidget):
 
     def show_comparison(
         self,
-        base: Commit,
-        target: Commit,
+        base: Commit | BranchTip,
+        target: Commit | BranchTip,
         comparison: CommitComparison,
     ) -> None:
         """Показывает готовый список файлов и сводку; пустой список — «Изменений нет»."""
         self._set_commits(base, target)
         self._loading = False
         self._comparison = comparison
-        self.files_tree.clear()
-        for compared in comparison.files:
-            self._append_row(compared)
-        self.summary_label.setText(format_comparison_summary(comparison.summary))
+        # A valid comparison can contain 10,000 rows, batch the widget update.
+        self.files_tree.setUpdatesEnabled(False)
+        previous = self.files_tree.blockSignals(True)
+        try:
+            self.files_tree.clear()
+            self.files_tree.addTopLevelItems([self._comparison_row(compared) for compared in comparison.files])
+        finally:
+            self.files_tree.blockSignals(previous)
+            self.files_tree.setUpdatesEnabled(True)
+        self.summary_label.setText("Различий нет" if self._branch_refs is not None and not comparison.files
+                                   else format_comparison_summary(comparison.summary))
         self._set_status("", error=False, visible=False)
         self._open()
         self._update_state()
+        if comparison.files:
+            self.files_tree.setFocus()
+        elif self._branch_refs is not None:
+            self.repeat_button.setFocus()
 
-    def show_error(self, base: Commit, target: Commit, message: str) -> None:
+    def show_error(self, base: Commit | BranchTip, target: Commit | BranchTip, message: str) -> None:
         """Показывает ошибку сравнения, не оставляя прежний список."""
         self._set_commits(base, target)
         self._loading = False
@@ -231,6 +292,8 @@ class ComparisonOverlay(QWidget):
         """Сбрасывает состояние; вызывается при смене/закрытии репозитория."""
         self._base = None
         self._target = None
+        self._branch_refs = None
+        self.repeat_button.hide()
         self._comparison = None
         self._loading = False
         self.files_tree.clear()
@@ -241,11 +304,11 @@ class ComparisonOverlay(QWidget):
         self.hide()
 
     @property
-    def base_commit(self) -> Commit | None:
+    def base_commit(self) -> Commit | BranchTip | None:
         return self._base
 
     @property
-    def target_commit(self) -> Commit | None:
+    def target_commit(self) -> Commit | BranchTip | None:
         return self._target
 
     @property
@@ -270,15 +333,20 @@ class ComparisonOverlay(QWidget):
 
     # --- внутренняя реализация ---
 
-    def _set_commits(self, base: Commit, target: Commit) -> None:
+    def _set_commits(self, base: Commit | BranchTip, target: Commit | BranchTip) -> None:
         self._base = base
         self._target = target
+        if isinstance(base, BranchTip) and isinstance(target, BranchTip):
+            self._set_branch_refs((base.ref_name, target.ref_name))
+        else:
+            self._branch_refs = None
+            self.title_label.setText(comparison_overlay_title())
         self.base_label.setText(comparison_commit_text("A (base)", base))
         self.base_label.setToolTip(base.hash)
         self.target_label.setText(comparison_commit_text("B (target)", target))
         self.target_label.setToolTip(target.hash)
 
-    def _append_row(self, compared: ComparedFile) -> None:
+    def _comparison_row(self, compared: ComparedFile) -> QTreeWidgetItem:
         additions, deletions = comparison_counts_text(compared)
         item = QTreeWidgetItem(
             [
@@ -290,8 +358,8 @@ class ComparisonOverlay(QWidget):
             ]
         )
         item.setData(_FILE_COLUMN, Qt.ItemDataRole.UserRole, compared)
-        item.setToolTip(_FILE_COLUMN, compared.change.path)
-        self.files_tree.addTopLevelItem(item)
+        item.setToolTip(_FILE_COLUMN, '<pre>' + html.escape(display_path(compared.change)) + '</pre>')
+        return item
 
     def _set_status(
         self, message: str, *, error: bool, visible: bool = True
@@ -304,12 +372,27 @@ class ComparisonOverlay(QWidget):
 
     def _update_state(self) -> None:
         selected = self.selected_file
-        self.open_diff_button.setEnabled(selected is not None and not self._loading)
-        self.open_diff_button.setToolTip(
-            "Открыть diff выбранного файла от A к B."
-            if selected is not None and not self._loading
-            else "Выберите файл в списке."
-        )
+        self.repeat_button.setVisible(self._branch_refs is not None)
+        self.repeat_button.setEnabled(self._branch_refs is not None and not self._loading)
+        reason = "Выберите файл в списке."
+        addressable = False
+        if selected is not None:
+            try:
+                validate_historical_change_paths(selected.change)
+            except ValueError as exc:
+                reason = str(exc)
+            else:
+                addressable = True
+                reason = "Открыть diff выбранного файла от A к B."
+        self.open_diff_button.setEnabled(addressable and not self._loading)
+        self.open_diff_button.setToolTip(reason)
+
+    def eventFilter(self, watched, event):  # noqa: N802 (Qt API)
+        if (watched is self.files_tree and event.type() == QEvent.Type.KeyPress
+                and event.key() == Qt.Key.Key_Escape):
+            self._close()
+            return True
+        return super().eventFilter(watched, event)
 
     def _request_file_diff(self) -> None:
         if not self.open_diff_button.isEnabled():

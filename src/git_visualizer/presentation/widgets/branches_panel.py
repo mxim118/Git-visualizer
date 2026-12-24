@@ -47,6 +47,7 @@ from PySide6.QtWidgets import (
 )
 
 from git_visualizer.domain.models import Branch, Commit, Remote, Tag
+from git_visualizer.presentation.dialogs.branch_comparison_dialog import BranchComparisonDialog
 from git_visualizer.presentation.dialogs.create_branch_dialog import (
     CreateBranchDialog,
 )
@@ -98,6 +99,7 @@ class BranchesPanel(QWidget):
     switch_branch_requested = Signal(str)  # имя локальной ветки
     lease_requested = Signal(str)
     rebase_requested = Signal(str)
+    compare_branches_requested = Signal(object)  # tuple of full refs
     merge_branch_requested = Signal(str)  # полный refs/heads/<name>
     track_branch_requested = Signal(str, str)  # remote-tracking ветка, локальное имя
     set_upstream_requested = Signal(str, str)  # локальная ветка, upstream
@@ -157,6 +159,10 @@ class BranchesPanel(QWidget):
         self.rebase_action = QAction("Перебазировать текущую на эту…", self)
         self.rebase_action.setObjectName("branches_rebase_action")
         self.rebase_action.triggered.connect(self._request_rebase)
+
+        self.compare_branches_action = QAction("Сравнить ветки…", self)
+        self.compare_branches_action.setObjectName("branches_compare_action")
+        self.compare_branches_action.triggered.connect(self._request_compare_branches)
 
         self.merge_branch_action = QAction("Слить в текущую ветку", self)
         self.merge_branch_action.setObjectName("branches_merge_action")
@@ -467,6 +473,12 @@ class BranchesPanel(QWidget):
             and not branch.is_remote
             and not branch.is_current
         )
+        eligible = self._comparison_refs()
+        compare_allowed = bool(ready and branch and branch.is_comparable and branch.ref_name in eligible and len(eligible) >= 2)
+        self.compare_branches_action.setEnabled(compare_allowed)
+        self.compare_branches_action.setToolTip(
+            "Сравнить вершины двух веток без изменения репозитория." if compare_allowed else
+            "Нужны две доступные локальные или remote-tracking ветки с коммитами.")
         self.switch_branch_action.setEnabled(can_switch)
         self.merge_branch_action.setEnabled(
             can_switch
@@ -749,6 +761,8 @@ class BranchesPanel(QWidget):
         menu = QMenu(self.tree)
         menu.setObjectName("branches_local_context_menu")
         menu.addAction(self.switch_branch_action)
+        menu.addAction(self.compare_branches_action)
+        menu.setToolTipsVisible(True)
         branch = self.selected_branch
         if branch is not None and not branch.is_remote and not branch.is_current:
             menu.addAction(self.merge_branch_action)
@@ -776,6 +790,8 @@ class BranchesPanel(QWidget):
         menu = QMenu(self.tree)
         menu.setObjectName("branches_remote_context_menu")
         menu.addAction(self.track_branch_action)
+        menu.addAction(self.compare_branches_action)
+        menu.setToolTipsVisible(True)
         menu.addSeparator()
         menu.addAction(self.delete_branch_action)
         return menu
@@ -854,6 +870,25 @@ class BranchesPanel(QWidget):
         if (branch and branch.is_current and not branch.is_remote and branch.upstream and branch.commit_hash
                 and self._loaded and not self._busy and not self.lease_reason()):
             self.lease_requested.emit(branch.ref_name)
+
+    def _comparison_refs(self):
+        return tuple(branch.ref_name for branch in self._branches
+                     if branch.is_comparable)
+
+    def _create_branch_comparison_dialog(self, base_ref):
+        return BranchComparisonDialog(base_ref, self._comparison_refs(), parent=self)
+
+    def _request_compare_branches(self, _checked=False):
+        branch = self.selected_branch
+        if branch is None or not branch.is_comparable or not self.compare_branches_action.isEnabled():
+            return
+        branches = self._branches
+        dialog = self._create_branch_comparison_dialog(branch.ref_name)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            refs = dialog.refs
+            if self._loaded and self._branches is branches and all(ref in self._comparison_refs() for ref in refs):
+                self.compare_branches_requested.emit(refs)
+        dialog.deleteLater()
 
     def _request_rebase(self, _checked=False):
         branch = self.selected_branch

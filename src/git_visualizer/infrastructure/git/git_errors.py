@@ -371,6 +371,10 @@ class GitReadLimitError(GitError):
         super().__init__(f"Git output exceeds {limit} {unit}", command=command)
 
 
+class BranchPairUnavailable(GitError):
+    """One of the selected full refs is missing, symbolic or not a local commit."""
+
+
 class HistoricalParentUnavailable(GitError):
     """The first recorded parent is unavailable locally, not an empty tree."""
 
