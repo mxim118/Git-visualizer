@@ -17,7 +17,7 @@ from git_visualizer.infrastructure.git.git_repository import (
     GitRepository,
     build_commit_files_arguments,
 )
-from git_visualizer.infrastructure.git.git_runner import GitResult
+from git_visualizer.infrastructure.git.git_runner import GitBytesResult, GitResult
 
 SEP = "\x1fabc123\x1f"
 H1, H2, H3 = "1" * 40, "2" * 40, "3" * 40
@@ -26,9 +26,11 @@ H1, H2, H3 = "1" * 40, "2" * 40, "3" * 40
 class FakeRunner:
     """Подменяет ``GitRunner``: отдаёт заранее заданные ответы по очереди."""
 
-    def __init__(self, *outputs: str) -> None:
+    def __init__(self, *outputs: str, raw_outputs=()) -> None:
         self.outputs = list(outputs)
+        self.raw_outputs = list(raw_outputs)
         self.calls: list[tuple[list[str], float | None]] = []
+        self.raw_calls: list[tuple[list[str], float | None, int, bool]] = []
 
     def run(self, args, *, cwd, check=True, timeout=None, stdin_data=None) -> GitResult:
         self.calls.append((list(args), timeout))
@@ -39,6 +41,16 @@ class FakeRunner:
             stdout=stdout,
             stderr="",
         )
+
+    def run_bytes(self, args, *, cwd, timeout=None, max_bytes, check=True) -> GitBytesResult:
+        self.calls.append((list(args), timeout))
+        self.raw_calls.append((list(args), timeout, max_bytes, check))
+        assert self.raw_outputs, "unexpected local object read"
+        code, stdout, stderr = self.raw_outputs.pop(0)
+        assert len(stdout) <= max_bytes
+        assert code == 0 or not check
+        return GitBytesResult(command=("git", *args), returncode=code,
+                              stdout=stdout, stderr=stderr)
 
 
 def record(**overrides: str) -> str:
@@ -180,8 +192,18 @@ def test_fallback_for_a_root_commit_uses_the_empty_tree(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     output = log_output(entry(record(hash=H1, parents=""), None))
-    files_output = "A\0file.txt\0"
-    runner = FakeRunner(output, files_output)
+    (tmp_path / ".git" / "objects").mkdir(parents=True)
+    # A missing log parent is not proof of a root (shallow history). The
+    # fallback must inspect the physical commit through the local-read guard.
+    physical_root = (f"tree {H2}\nauthor Ann <ann@example.com> 1700000000 +0000\n"
+                     "committer Carl <carl@example.com> 1700000000 +0000\n\nroot\n").encode()
+    runner = FakeRunner(output, raw_outputs=(
+        (0, b"git version 2.56.1.windows.1\n", ""),
+        (1, b"", ""),  # no partial-clone config
+        (0, b".git/objects\n", ""),
+        (0, physical_root, ""),
+        (0, b"A\0file.txt\0", ""),
+    ))
     repository = make_repository(monkeypatch, runner, tmp_path)
 
     entries = repository.get_file_history(
@@ -189,9 +211,16 @@ def test_fallback_for_a_root_commit_uses_the_empty_tree(
     )
 
     assert entries[0].change_type is FileChangeType.ADDED
-    assert runner.calls[1][0] == build_commit_files_arguments(
+    assert entries[0].path == "file.txt"
+    assert not runner.raw_outputs and len(runner.calls) == 6
+    args = [call[0] for call in runner.raw_calls]
+    assert args[0] == ["--no-lazy-fetch", "--version"]
+    assert args[1][:4] == ["config", "--null", "--name-only", "--get-regexp"]
+    assert args[2] == ["rev-parse", "--git-path", "objects"]
+    assert args[3] == ["--no-lazy-fetch", "cat-file", "-p", H1]
+    assert args[4] == ["--no-lazy-fetch", *build_commit_files_arguments(
         commit_hash=H1, parent_hash=None
-    )
+    )]
 
 
 def test_get_file_history_validates_arguments_before_running_git(

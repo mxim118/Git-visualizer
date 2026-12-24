@@ -2,7 +2,7 @@
 
 > Russian version: [USER_GUIDE.md](USER_GUIDE.md)
 
-This guide covers Git Visualizer **v0.5.0**. The [README](README.en.md#installation) explains how to use the portable build or run from source.
+This guide covers Git Visualizer **v0.6.0**. The [README](README.en.md#installation) explains how to use the portable build or run from source.
 
 > Note: the application interface is currently in Russian. Interface element names in this
 > guide are English translations of the Russian labels.
@@ -11,7 +11,7 @@ This guide covers Git Visualizer **v0.5.0**. The [README](README.en.md#installat
 
 - The application runs on Windows 10/11 x64. Git 2.23 or newer is required in `PATH`; Python
   is not needed for the ready-made build.
-- Download the portable Windows ZIP from **Assets** on the [v0.5.0 release page](https://github.com/mxim118/Git-visualizer/releases/tag/v0.5.0).
+- Download the portable Windows ZIP from **Assets** on the [v0.6.0 release page](https://github.com/mxim118/Git-visualizer/releases/tag/v0.6.0).
   Extract the archive and run `GitVisualizer.exe` from the `GitVisualizer` folder.
 - On startup the application checks Git. If Git is not found or its version is lower than
   2.23, the start screen shows a message offering to install or update Git
@@ -162,28 +162,78 @@ compared with (for a merge — the first parent). Added and removed lines are hi
 different colors. For a binary file a message is shown that a text diff is unavailable; a
 too large diff is truncated with a message about it.
 
+### Side-by-side historical diff
+
+In a historical diff, click **"Side by side" (Рядом)**. The left side is the
+base (first parent, empty tree for a real root, or comparison point A); the right
+side is the selected result or B. Headers state paths and OIDs. Line numbers are
+independent, additions and deletions aligned in blocks, with signs and colors.
+Vertical scrolling is synchronized; horizontal scrolling is independent.
+**"Unified" (Единый)** returns to the original text. Switching does not run Git
+again. Working-tree diff and Partial Stage retain unified mode. Binary, pure
+rename/copy without text hunks, ambiguous or truncated diffs and over 20,000
+row pairs disable side-by-side with an explanation. A missing physical first
+parent in a shallow repository is not treated as a root.
+
+### Commit tree, file and Blame
+
+1. Right-click a graph commit → **"Commit tree…" (Дерево коммита…)**. The window
+   is pinned to its OID; changing graph selection does not change the snapshot.
+   Expand a folder to load its immediate children. Re-expanding uses saved data;
+   lists are displayed in batches of 200, with at most 10,000 children per level.
+2. Select a regular file and click **"Open"** (or Enter). Unchanged files are
+   present too. From a changed-file context menu choose **"Open file in commit"
+   (Открыть файл в коммите)**; renames/copies use the new path, and a deleted
+   path is unavailable in this snapshot.
+3. The file window shows OID, path, line numbers and UTF-8 content. **"Copy text"**
+   copies all available text; you can also select rows and press Ctrl+C. Content cannot be
+   edited or executed. Files up to 2 MiB and 50,000 LF lines are supported;
+   larger, binary, invalid encoding or unavailable objects show a reason.
+   Symlinks show link-object text only; gitlinks show the submodule OID, without
+   following paths on disk or opening the submodule.
+4. For nonempty regular text up to 10,000 lines, click **"Who changed the lines"
+   (Кто изменил строки)**. Each row shows attributed commit OID, author and
+   author date. Select a row → **"Show on graph"**. The app loads more local
+   history as needed and selects the commit; if unavailable, the viewer remains
+   open with an explanation. **"Return to text"** retains the row without rereading
+   the file. Boundary/shallow indicates the available-history boundary, not proof
+   of original authorship.
+5. Esc closes the file viewer and preserves the parent tree selection. If reading
+   fails, click **"Retry reading"**; the tree also has a Refresh button.
+
+These actions read Git snapshot objects only. They never switch branches, modify
+HEAD, the index, files or settings, fetch or substitute a working file for an
+unavailable object. Partial clone/promisor reads are refused if installed Git
+cannot guarantee no lazy fetching.
+
 ## 6. Commit search
 
 The **"Search commits"** button is at the top of the right panel, above the commit details.
 It opens a non-modal search window over the workspace; `Esc` closes it.
 
-- The search covers the full commit message (subject and body) across all available local
-  and remote-tracking branch, tag and `HEAD` history, not only the loaded graph. Internal
-  stash commits are not searched.
-- The query is a literal substring, case-insensitive. Regular expressions and wildcards are
-  not supported; leading and trailing spaces are trimmed and inner spaces are kept. An empty
-  query, line breaks and a length over 256 characters are rejected before Git runs.
-- Results are paginated by 100; **"Load more"** adds the next page. If the match is in the
-  body, a matching fragment is shown in the result row.
-- **"Show on graph"** closes the window and navigates to the commit. If the commit is older
-  than the loaded history, the application loads pages sequentially, shows progress in the
-  status bar and does not duplicate pages. A new search, a new navigation or a repository
-  change cancels the previous navigation.
-- The last query is kept until the repository changes and is restored when the window is
-  reopened.
-- Cyrillic in the other case is found on the minimum Git 2.23 as well: for non-ASCII queries
-  the application uses a PCRE literal, so case-insensitivity does not depend on the
-  `--fixed-strings` limitation in Git 2.23.
+- For a basic search enter a literal substring of the full message (subject/body)
+  and click **"Find" (Найти)** or press Enter. Click **"Filters" (Фильтры)** to add
+  author name/email, **"From" / "To"** dates (committer time, computer's local
+  timezone, inclusive days) and one local or remote-tracking branch. Any nonempty
+  combination is allowed; conditions are ANDed. Author and committer dates may
+  differ; unusual commit chronology can cause Git's lower date bound to omit ancestors.
+- Without a selected branch, search covers accessible history of local and
+  remote-tracking branches, tags and `HEAD`, not only the loaded graph; internal
+  stash commits are excluded. With a branch, the full tip OID is fixed for the
+  query, and subsequent pages use that OID even if the ref moves. The active
+  query tooltip shows the OID.
+- Message and author are case-insensitive literal substrings. User regular
+  expressions and wildcards are not supported; surrounding spaces are trimmed.
+  NUL, CR, LF, over 256 characters per field and reversed dates are rejected.
+  Non-ASCII text uses PCRE literals on both Git versions; Git without PCRE support
+  shows a reason, rather than approximate results.
+- Results are paginated by 100. **"Load more"** adds the next page. **"Show on graph"**
+  (or Enter on a result) loads more history and selects the commit. A new search,
+  reset, Refresh or repository change cancels pending navigation.
+- **"Reset" (Сбросить)** clears filters, results and the pending query. Main-window
+  **"Refresh"** clears results; run a new search against the updated refs. Fields
+  are preserved when closing and reopening the overlay within the session.
+
 
 ## 7. Comparing two commits
 
@@ -202,6 +252,22 @@ This compares two selected trees rather than computing a merge-base: it shows ex
 difference between A and B in the A → B direction. An empty result means the trees are
 identical. Point A is not persisted between repository sessions and is reset when the
 repository is closed or changed.
+
+### Comparing branch tips
+
+1. Right-click a local or remote-tracking branch in the left panel → **"Compare
+   branches…" (Сравнить ветки…)**. This branch is A; choose B by its full
+   `refs/heads/…` or `refs/remotes/…` name. Symbolic aliases such as `origin/HEAD`
+   are excluded. Click **"Swap A and B"** if needed.
+2. Click **"Compare"**. The overlay displays both names and fixed OIDs, summary
+   and changed files. This is a direct A → B comparison, not from merge-base.
+   Identical tips show "No differences". Global graph point A is unchanged.
+3. Select a file → **"Open diff"** → **"Side by side"** or **"Unified"**.
+   If a branch moves while the comparison is open, its file diffs continue
+   using the fixed OIDs. **"Repeat comparison"** resolves both tips again.
+   If a ref has disappeared, refresh the branch list and choose a current ref.
+4. At most 10,000 files, no partial result; binary counts are dashes. The operation
+   does not checkout, fetch, merge or write to the repository.
 
 ## 8. File history
 
@@ -498,11 +564,12 @@ there is no automatic rollback.
 
 - `Ctrl+0` — "Fit graph".
 - `Esc` — close the diff panel, the search window, the comparison window, the file history
-  window, the commit message window or a dialog.
+  window, the commit message window, the tree, file viewer or a dialog.
+- Enter — expand/open a tree item, start a search or navigate to a selected result, open a selected diff.
 
 ## 18. Limitations
 
-See [Known 0.5.0 limitations](README.en.md#known-050-limitations) for the full list.
+See [Known 0.6.0 limitations](README.en.md#known-060-limitations) for the full list.
 Pull uses fast-forward only. Partial Stage and Unstage operate on whole hunks. Resolve
 conflicts in an external editor. Manage an ordinary stopped rebase in the Git operation window; use Git for interactive rebases with editing, Bisect and other multi-step sequences.
 Windows display and DPI checks and external Git authentication are outside the automated

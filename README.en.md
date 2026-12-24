@@ -9,9 +9,9 @@ The application opens a local Git repository and shows the history of all local 
 remote-tracking branches, commit details, diffs and the working directory state, and lets
 you perform the main everyday operations without a terminal.
 
-> [Download the v0.5.0 portable build for Windows x64 (ZIP)](https://github.com/mxim118/Git-visualizer/releases/tag/v0.5.0)
+> [Download the v0.6.0 portable build for Windows x64 (ZIP)](https://github.com/mxim118/Git-visualizer/releases/tag/v0.6.0)
 
-**New in v0.5.0:** the [HEAD reflog](USER_GUIDE.en.md#head-reflog) lets you find a commit no longer visible in the graph and create a branch at it without switching branches. [Reset the current branch](USER_GUIDE.en.md#reset-the-current-branch) offers Soft, Mixed and a separately confirmed Hard mode. [Rebase the current branch](USER_GUIDE.en.md#rebase-the-current-branch) onto another local branch without publishing it. The Git operation window lets you continue, skip a step, or abort a stopped ordinary rebase. [Force Push with Lease](USER_GUIDE.en.md#push-with-an-explicit-lease) uses the upstream OID you explicitly confirm.
+**New in v0.6.0:** [commit tree, historical file viewer and Git Blame](USER_GUIDE.en.md#commit-tree-file-and-blame) let you inspect snapshots without checkout. Historical diffs support a [side-by-side view](USER_GUIDE.en.md#side-by-side-historical-diff); you can [compare branch tips](USER_GUIDE.en.md#comparing-branch-tips) without changing global point A and combine [search filters](USER_GUIDE.en.md#6-commit-search) for message, author, dates and one branch. The new read operations do not change Git state or fetch missing objects.
 
 ## Features
 
@@ -21,12 +21,16 @@ you perform the main everyday operations without a terminal.
 - history of all local and remote-tracking branches, tags and `HEAD` in topological order, configurable load limit with loading of older history;
 - interactive graph: root, regular and merge commits, local/remote branch and tag labels, current branch highlight, wheel zoom, panning, "Fit graph"; large histories are built in chunks without blocking the window;
 - commit details (full and short hash, author, dates, message, refs) and a list of changed files with statuses;
-- commit search by literal substring, case-insensitive, across all available local/remote branch, tag and `HEAD` history, with pagination and "show on graph" navigation;
+- case-insensitive literal commit search; combine message, author (name or email), local committer-date range and a branch with a fixed tip, with 100 results per page and navigation to the graph;
+- historical commit tree with lazy directory loading, unchanged and changed file viewing, line numbers and text copying; Blame with author, date and navigation to the attributed commit;
 - comparison of two commits A → B: changed files with statistics and a separate diff of the selected file; point A is selected from the graph context menu, and its node is highlighted with a separate ring until the mark is cleared;
+- direct comparison of two local or remote-tracking branch tips with fixed OIDs, preserving global point A;
 - history of a specific file from the selected commit: rename chain, merge entries and a historical diff;
 - diff of a file in a commit and of a working-directory file (staged/unstaged) with highlighted added and removed lines, a message for binary files and a size limit;
+- unified or side-by-side historical diff, with independent line numbers and synchronized vertical scrolling, without another Git call;
 - Changes panel: staged, unstaged, untracked and conflicting files; select one or more files (Shift/Ctrl) and Stage/Unstage the selection, Stage/Unstage a selected hunk, Stage All/Unstage All, Discard Changes for the selection; Diff is available with exactly one file selected;
 - commit creation from the index, with Amend for the current HEAD and Revert and Cherry-pick for single-parent commits;
+- HEAD reflog and commit recovery by creating a new local branch; Soft/Mixed/Hard Reset with separate Hard confirmation; rebase the current local branch onto another local branch; Force Push with explicit lease;
 - local branch Merge with fast-forward support, merge commits and already-up-to-date reporting;
 - the Git operation window lists conflict types and paths and offers Mark as resolved, Continue, Skip or Abort when Git allows the action;
 - local branches: create, switch, rename, safe delete (`git branch --delete`, no `-D`), create a tracking branch from a remote-tracking branch;
@@ -44,10 +48,10 @@ Detailed usage is described in the [user guide](USER_GUIDE.en.md).
 
 ### Ready-made build (portable folder)
 
-The **v0.5.0** portable build for Windows 10/11 x64 comes as a `.zip` archive.
+The **v0.6.0** portable build for Windows 10/11 x64 comes as a `.zip` archive.
 It requires Git 2.23+ in `PATH`.
 
-- open [release v0.5.0](https://github.com/mxim118/Git-visualizer/releases/tag/v0.5.0);
+- open [release v0.6.0](https://github.com/mxim118/Git-visualizer/releases/tag/v0.6.0);
 - download the portable ZIP from **Assets** and unpack it into any folder — it
   contains the `GitVisualizer` folder with `GitVisualizer.exe`;
 - run `GitVisualizer.exe`; to move it to another machine, copy the whole folder.
@@ -98,7 +102,9 @@ The tests use the Qt `offscreen` platform, so no windows open during the run.
   multi-line messages, staged and unstaged changes at the same time, untracked files,
   conflicts, partial Stage/Unstage, Stash, Git Identity, Init Repository, as well as
   Fetch/Pull/Push and tags against a local bare remote. Separate tests cover Clone,
-  Amend, Revert, Cherry-pick, Merge, and resuming in-progress Git operations.
+  Amend, Revert, Cherry-pick, Merge, Rebase, Reset, Reflog and push with lease;
+  historical snapshots, Blame, side-by-side diff, branch comparison and advanced
+  search are checked against the current and minimum Git versions.
 
 ## Building the Windows application
 
@@ -122,7 +128,7 @@ temporary directory". The onedir build does not unpack anything at startup. Star
 a normal Explorer window or terminal. To rebuild after changes, just repeat the same
 command; the `build\` and `dist\` directories are in `.gitignore`.
 
-## Known 0.5.0 limitations
+## Known 0.6.0 limitations
 
 - **Resolve conflicts in an external editor.** The app stages explicitly selected
   conflict paths and manages Merge, Revert, Cherry-pick and ordinary Rebase. Interactive rebases with editing, `--onto`, Bisect, `git am` and other multi-step sequences are outside the UI.
@@ -138,8 +144,10 @@ command; the `build\` and `dist\` directories are in `.gitignore`.
   Unstage without HEAD are unavailable; the UI shows the reason.
 - **Stash Apply/Pop require a clean working tree and index.** A conflict is displayed, the
   saved entry remains; there is no visual conflict resolution.
-- **Commit search is literal-substring only**, case-insensitive, with no regular
-  expressions and no search in diffs or files. For non-ASCII queries on Git 2.23 the
+- **Message and author search use case-insensitive literal substrings**, with no user
+  regular expressions and no search in diffs or files. Dates use the computer’s local
+  committer-date range; because of Git traversal order and unusual commit chronology,
+  a lower date bound may miss ancestors. For non-ASCII queries on Git 2.23 the
   application uses a PCRE literal (`--perl-regexp` with `\Q…\E`), because
   `--fixed-strings --regexp-ignore-case` does not match Cyrillic in the other case there.
 - **A/B commit comparison** reads trees rather than patches and does not compute a
@@ -150,7 +158,17 @@ command; the `build\` and `dist\` directories are in `.gitignore`.
   commit's ancestry; copies (`C`) do not continue the chain, history does not fetch and
   sees only objects in the local store. When there is no merge change against the first
   parent, the entry is shown as "change during merge" without a diff.
-- **Blame, worktree management and submodule management** are out of scope.
+- **Historical snapshots:** up to 10,000 children per directory, displayed in batches of
+  200; up to 2 MiB and 50,000 LF lines per UTF-8 file; Blame up to 10,000 lines.
+  Symlinks show their target text only; submodules show their OID. Unavailable or
+  ambiguous objects are never replaced with working files. Shallow Blame marks the
+  available-history boundary; a missing first parent makes the commit diff unavailable.
+  The new reads refuse partial clone/promisor repositories on older Git without a
+  confirmed no-lazy-fetch guarantee.
+- **Commit and branch comparison** is limited to 10,000 files, and side-by-side diff
+  to 20,000 displayed rows (including hunk headers). Binary, truncated or ambiguous diffs and pure renames/copies without
+  hunks retain the unified view with a reason. No three-way merge-base comparison.
+- **Worktree and submodule management** are out of scope.
 - **Bare repositories are not supported** — the application reports this and does not open
   them as workspaces. A bare repository can be a Clone source or a remote.
 - **Git 2.23.0 limitations.** Some history and search entries omit the expected
@@ -176,13 +194,14 @@ command; the `build\` and `dist\` directories are in `.gitignore`.
 ## Documentation
 
 - [User guide](USER_GUIDE.en.md) — how to open a repository, search commits, compare
-  commits, view file history and diffs, work with Changes, branches, tags, Stash,
+  commits and branches, view historical trees, files, Blame and diffs, work with Changes, branches, tags, Stash,
   Git Identity and remotes, which keyboard shortcuts exist and what error messages mean.
 - Russian versions: [README.md](README.md) and [USER_GUIDE.md](USER_GUIDE.md).
 - The README and user guide in the repository root are versioned.
 - Development working documents (`docs/specs/v0.1.0/TECH_SPEC.md`,
   `docs/specs/v0.2.0/TECH_SPEC.md`, `docs/specs/v0.3.0/TECH_SPEC.md`,
   `docs/specs/v0.4.0/TECH_SPEC.md`, `docs/specs/v0.5.0/TECH_SPEC.md`,
+  `docs/specs/v0.6.0/TECH_SPEC.md`,
   `docs/PROJECT_STATUS.md`, `docs/DECISIONS.md`, `docs/VERIFICATION.md`,
   `docs/REFERENCE.md`) live in a separate `docs/` repository (decision 64): the `docs/`
   directory is excluded from the main repository and is not shipped.
