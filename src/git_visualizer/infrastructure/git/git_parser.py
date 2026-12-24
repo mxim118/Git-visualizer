@@ -587,7 +587,7 @@ _RENAME_OR_COPY = ("R", "C")
 
 
 def parse_name_status(
-    output: str, *, command: Sequence[str] = ()
+    output: str, *, command: Sequence[str] = (), raw_output: bytes | None = None
 ) -> tuple[FileChange, ...]:
     """Разбирает ``git diff-tree --name-status -z`` (или ``git diff --name-status -z``).
 
@@ -601,6 +601,14 @@ def parse_name_status(
     tokens = output.split("\0")
     if tokens and tokens[-1] == "":
         tokens.pop()
+
+    raw_tokens = None
+    if raw_output is not None:
+        if raw_output.decode("utf-8", errors="replace") != output:
+            raise _name_status_error("raw output mismatch", command)
+        raw_tokens = raw_output.split(b"\0")
+        if raw_tokens and not raw_tokens[-1]:
+            raw_tokens.pop()
 
     changes: list[FileChange] = []
     index = 0
@@ -637,7 +645,9 @@ def parse_name_status(
                 raise _name_status_error(f"empty path for status {status!r}", command)
 
         changes.append(
-            FileChange(path=path, change_type=change_type, old_path=old_path)
+            FileChange(path=path, change_type=change_type, old_path=old_path,
+                       raw_path=raw_tokens[index-1] if raw_tokens is not None else None,
+                       raw_old_path=raw_tokens[index-2] if raw_tokens is not None and old_path is not None else None)
         )
 
     return tuple(changes)

@@ -1,6 +1,6 @@
 """Модели изменённых файлов: в рабочей директории и в диффе между двумя состояниями."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from git_visualizer.domain.enums import ConflictType, FileChangeType
 
@@ -80,3 +80,7 @@ class FileChange:
     path: str
     change_type: FileChangeType
     old_path: str | None = None  # для RENAMED и COPIED
+    # Raw provenance for snapshot re-addressing; legacy equality and diff
+    # rendering retain their previous semantics.
+    raw_path: bytes | None = field(default=None, compare=False, repr=False)
+    raw_old_path: bytes | None = field(default=None, compare=False, repr=False)

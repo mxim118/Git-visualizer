@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from git_visualizer.domain.enums import FileChangeType
+from git_visualizer.domain.models.snapshot import display_git_name, snapshot_change_path
 from git_visualizer.domain.models import Commit, FileChange
 
 _FILE_CHANGE_LABELS: dict[FileChangeType, str] = {
@@ -49,6 +50,7 @@ class CommitDetailsPanel(QWidget):
     file_selected = Signal(object)  # FileChange
     search_commits_requested = Signal()  # открыть окно поиска коммитов
     file_history_requested = Signal(object)  # FileChange: история одного файла
+    snapshot_file_requested = Signal(str, object)  # pinned commit, exact FileChange
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -151,7 +153,7 @@ class CommitDetailsPanel(QWidget):
             item = QTreeWidgetItem(
                 [_file_display_path(file_change), _change_label(file_change)]
             )
-            item.setToolTip(0, _file_display_path(file_change))
+            item.setToolTip(0, "<span>"+html.escape(_file_display_path(file_change))+"</span>")
             item.setData(0, Qt.ItemDataRole.UserRole, index)
             self.files_tree.addTopLevelItem(item)
         self.files_tree.blockSignals(False)
@@ -214,6 +216,25 @@ class CommitDetailsPanel(QWidget):
         history_action = menu.addAction("История файла")
         history_action.setObjectName("commit_file_history_action")
         history_action.setEnabled(file_change is not None)
+        snapshot_action = menu.addAction("Открыть файл в коммите")
+        snapshot_action.setObjectName("commit_snapshot_file_action")
+        menu.setToolTipsVisible(True)
+        source = self._current_commit
+        reason = "Выберите файл коммита."
+        if file_change is not None and source is not None:
+            try:
+                snapshot_change_path(file_change)
+            except ValueError as error:
+                reason = str(error)
+            else:
+                reason = "" if any(row is file_change for row in self._files) else "Файл больше не выбран."
+        snapshot_action.setEnabled(not reason)
+        snapshot_action.setToolTip(reason or "Показать содержимое файла в выбранном снимке.")
+        if not reason:
+            def request_snapshot(_checked=False, commit=source, change=file_change):
+                if self._current_commit == commit and any(row is change for row in self._files):
+                    self.snapshot_file_requested.emit(commit.hash, change)
+            snapshot_action.triggered.connect(request_snapshot)
         if file_change is None:
             for action in (diff_action, history_action):
                 action.setToolTip(
@@ -447,9 +468,13 @@ def _format_refs(refs: Sequence[str]) -> str:
 
 
 def _file_display_path(file_change: FileChange) -> str:
+    path = (display_git_name(file_change.raw_path) if file_change.raw_path is not None
+            else file_change.path)
     if file_change.old_path:
-        return f"{file_change.old_path} → {file_change.path}"
-    return file_change.path
+        old = (display_git_name(file_change.raw_old_path) if file_change.raw_old_path is not None
+               else file_change.old_path)
+        return f"{old} → {path}"
+    return path
 
 
 def _change_label(file_change: FileChange) -> str:

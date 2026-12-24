@@ -78,6 +78,7 @@ class WorkspacePage(QWidget):
     commit_selected = Signal(str)
     file_selected = Signal(str, object)  # commit hash, FileChange
     file_history_requested = Signal(str, object)  # commit hash, FileChange
+    snapshot_file_requested = Signal(str, object)
     worktree_file_selected = Signal(object, bool)  # ChangedFile, staged
     worktree_diff_requested = Signal(object, bool)  # ChangedFile, staged
     changes_refresh_requested = Signal()
@@ -228,6 +229,7 @@ class WorkspacePage(QWidget):
         # список. Отдельного списка тегов не создаётся.
         self.graph_view.tag_selected.connect(self._on_tag_selected)
         self.details_panel.file_selected.connect(self._on_file_selected)
+        self.details_panel.snapshot_file_requested.connect(self.snapshot_file_requested)
         self.details_panel.file_history_requested.connect(
             self._on_file_history_requested
         )

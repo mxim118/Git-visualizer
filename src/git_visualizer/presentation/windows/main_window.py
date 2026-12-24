@@ -92,6 +92,7 @@ from git_visualizer.presentation.controllers.repository_controller import (
 from git_visualizer.presentation.dialogs.clone_repository_dialog import CloneRepositoryDialog
 from git_visualizer.presentation.dialogs.reflog_dialog import ReflogDialog
 from git_visualizer.presentation.dialogs.repository_tree_dialog import RepositoryTreeDialog
+from git_visualizer.presentation.dialogs.snapshot_file_dialog import SnapshotFileDialog
 from git_visualizer.presentation.dialogs.reset_dialog import ResetDialog
 from git_visualizer.presentation.dialogs.rebase_dialog import RebaseDialog
 from git_visualizer.presentation.dialogs.lease_dialog import LeaseDialog
@@ -358,6 +359,7 @@ class MainWindow(QMainWindow):
         self._reset_dialog = None
         self._reflog_dialog = None
         self._repository_tree_dialog = None
+        self._snapshot_file_dialog = None
         self._settings = settings
         # Положение графа текущего репозитория; None — вписывать автоматически.
         self._current_repository_path: str | None = None
@@ -715,6 +717,7 @@ class MainWindow(QMainWindow):
         )
         self.workspace_page.commit_selected.connect(self._on_commit_selected)
         self.workspace_page.file_selected.connect(self._on_file_selected)
+        self.workspace_page.snapshot_file_requested.connect(self._open_snapshot_from_change)
         self.workspace_page.file_history_requested.connect(
             self._on_file_history_requested
         )
@@ -1490,10 +1493,47 @@ class MainWindow(QMainWindow):
         if view is None:
             return
         dialog = self._repository_tree_dialog = RepositoryTreeDialog(self._controller, view, oid, self)
+        dialog.file_requested.connect(lambda path: self._open_snapshot_from_tree(dialog, path))
 
         def closed():
+            if self._snapshot_file_dialog is not None and self._snapshot_file_dialog.parent() is dialog:
+                self._snapshot_file_dialog.close()
             self._repository_tree_dialog = None
             self.workspace_page.graph_view.setFocus()
+
+        dialog.finished.connect(closed)
+        dialog.start()
+
+    def _activate_snapshot_file(self):
+        if self._snapshot_file_dialog is None:
+            return False
+        self._snapshot_file_dialog.raise_()
+        self._snapshot_file_dialog.activateWindow()
+        return True
+
+    def _open_snapshot_from_tree(self, tree_dialog, path):
+        if tree_dialog is not self._repository_tree_dialog or self._activate_snapshot_file():
+            return
+        source = self._controller.snapshot_from_tree(tree_dialog.view, path)
+        self._show_snapshot_file(source, tree_dialog, tree_dialog.tree)
+
+    def _open_snapshot_from_change(self, commit_oid, change):
+        if self._activate_snapshot_file():
+            return
+        source = self._controller.snapshot_from_change(commit_oid, change)
+        self._show_snapshot_file(source, self, self.workspace_page.details_panel.files_tree)
+
+    def _show_snapshot_file(self, source, parent, initiator):
+        if source is None:
+            self.statusBar().showMessage("Файл больше недоступен в выбранном снимке.")
+            return
+        view, target = source
+        dialog = self._snapshot_file_dialog = SnapshotFileDialog(self._controller, view, target, parent)
+
+        def closed():
+            self._snapshot_file_dialog = None
+            if parent.isVisible():
+                initiator.setFocus()
 
         dialog.finished.connect(closed)
         dialog.start()
@@ -1567,6 +1607,8 @@ class MainWindow(QMainWindow):
             self._reset_dialog.close()
         if self._reflog_dialog:
             self._reflog_dialog.close()
+        if self._snapshot_file_dialog:
+            self._snapshot_file_dialog.close()
         if self._repository_tree_dialog:
             self._repository_tree_dialog.close()
         self._pending_rebase_status = None
@@ -1700,6 +1742,8 @@ class MainWindow(QMainWindow):
             self._reset_dialog.close()
         if self._reflog_dialog:
             self._reflog_dialog.close()
+        if self._snapshot_file_dialog:
+            self._snapshot_file_dialog.close()
         if self._repository_tree_dialog:
             self._repository_tree_dialog.close()
         self._pending_rebase_status = None

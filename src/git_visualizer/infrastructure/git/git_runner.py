@@ -69,6 +69,7 @@ class GitResult:
     returncode: int
     stdout: str
     stderr: str
+    raw_stdout: bytes | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -257,6 +258,7 @@ class GitRunner:
             returncode=completed.returncode,
             stdout=_decode(completed.stdout),
             stderr=_decode(completed.stderr),
+            raw_stdout=completed.stdout if isinstance(completed.stdout, bytes) and "--name-status" in command else None,
         )
         log_git_call(
             command[1:],

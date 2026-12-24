@@ -1,5 +1,7 @@
 """Read-only objects from an immutable repository snapshot."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import PureWindowsPath
+from git_visualizer.domain.enums import FileChangeType
 import re
 
 TREE_LEVEL_LIMIT = 10_000
@@ -39,3 +41,76 @@ class TreeEntry:
     @property
     def is_gitlink(self) -> bool:
         return self.mode == "160000"
+
+MAX_SNAPSHOT_LINES = 50_000
+
+
+def validate_snapshot_path(parts: tuple[bytes, ...]) -> tuple[str, ...]:
+    if not isinstance(parts, tuple) or not parts:
+        raise ValueError("Требуется путь файла в коммите.")
+    if any(not isinstance(part, bytes) or part in (b"", b".", b"..")
+           or b"/" in part or b"\0" in part for part in parts):
+        raise ValueError("Недопустимый путь файла в коммите.")
+    try:
+        names = tuple(part.decode("utf-8", errors="strict") for part in parts)
+    except UnicodeError:
+        raise ValueError("Имя файла не представимо в UTF-8.") from None
+    if PureWindowsPath("/".join(names)).is_absolute():
+        raise ValueError("Абсолютный путь файла недопустим.")
+    return names
+
+
+def snapshot_change_path(change) -> tuple[bytes, ...]:
+    if change.change_type is FileChangeType.DELETED:
+        raise ValueError("Файл удалён в выбранном коммите.")
+    try:
+        encoded = change.path.encode("utf-8", errors="strict")
+    except UnicodeError:
+        raise ValueError("Путь файла не представим в UTF-8.") from None
+    raw = change.raw_path
+    if raw is not None and raw != encoded or raw is None and "\ufffd" in change.path:
+        raise ValueError("Исходные байты имени файла недоступны; путь нельзя подменять.")
+    parts = tuple(encoded.split(b"/"))
+    validate_snapshot_path(parts)
+    return parts
+
+
+@dataclass(frozen=True, kw_only=True)
+class SnapshotFileTarget:
+    commit_oid: str
+    components: tuple[bytes, ...]
+    entry: TreeEntry | None = None
+
+    @property
+    def path(self) -> str:
+        return "/".join(validate_snapshot_path(self.components))
+
+
+@dataclass(frozen=True, kw_only=True)
+class SnapshotFile:
+    """Immutable view data; lines have no synthetic row after final LF."""
+    target: SnapshotFileTarget
+    entry: TreeEntry
+    kind: str
+    size: int | None
+    text: str = field(default="", repr=False)
+    lines: tuple[str, ...] = field(default=(), repr=False)
+    max_columns: int = 0
+    line_count: int = 0
+
+
+def display_git_name(raw: bytes) -> str:
+    # Distinguish a real TAB/LF from literal backslash sequences, without
+    # changing the stored raw Git component.
+    chars = []
+    for ch in raw.decode("utf-8", errors="surrogateescape"):
+        n = ord(ch)
+        if ch in ("\\", "\t", "\r", "\n"):
+            chars.append({"\\": r"\\", "\t": r"\t", "\r": r"\r", "\n": r"\n"}[ch])
+        elif 0xdc80 <= n <= 0xdcff:
+            chars.append(f"\\x{n - 0xdc00:02x}")
+        elif n < 32 or n == 127:
+            chars.append(f"\\x{n:02x}")
+        else:
+            chars.append(ch)
+    return "".join(chars)

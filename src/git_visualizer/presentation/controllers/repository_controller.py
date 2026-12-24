@@ -89,6 +89,7 @@ from git_visualizer.presentation.workers.task_runner import TaskFailure, TaskRun
 from .reset_flow import ResetFlow
 from .rebase_flow import RebaseFlow
 from .tree_flow import TreeFlow
+from .snapshot_file_flow import SnapshotFileFlow
 from git_visualizer.application.services.snapshot_service import SnapshotService
 
 
@@ -147,7 +148,7 @@ class StashOperationContext:
     message: str | None = None
 
 
-class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, QObject):
+class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QObject):
     """Фоновые операции открытия и обновления репозитория.
 
     Один экземпляр на главное окно. Ожидаемые отказы приходят сигналами
@@ -246,6 +247,9 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, QObject):
     commit_succeeded = Signal()
     commit_failed = Signal(object)  # TaskFailure
 
+    snapshot_file_loading = Signal(int, object)
+    snapshot_file_ready = Signal(int, object, object)
+    snapshot_file_failed = Signal(int, object, object)
     tree_loading = Signal(int, object)
     tree_ready = Signal(int, object, object)
     tree_failed = Signal(int, object, object)
@@ -333,6 +337,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, QObject):
         self._history_limit = history_limit
         self._runner = task_runner or TaskRunner(self)
         self._init_tree(snapshot_service)
+        self._init_snapshot_file()
 
         self._confirmed_write_name = None
         self._branch_review_kind = None
@@ -446,6 +451,8 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, QObject):
         self.close_reset(self._reset_view)
         self.close_reflog(self._reflog_view)
         self.close_repository_tree(self._tree_view)
+        self.close_snapshot_file(self._snapshot_file_view)
+        self._snapshot_file_sources(None)
         self.recovery_read_failed = False
         self._session += 1
         self._repository = None
@@ -541,6 +548,8 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, QObject):
         self.reset_refresh.emit()
         if self._tree_commit is not None:
             self.refresh_repository_tree(self._tree_view)
+        if self._snapshot_file_target is not None:
+            self.refresh_snapshot_file(self._snapshot_file_view)
         if self.recovery_read_failed:
             return self._reconcile_recovery(None)
         if self._reflog_open:
@@ -775,6 +784,8 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, QObject):
         self.close_reset(self._reset_view)
         self.close_reflog(self._reflog_view)
         self.close_repository_tree(self._tree_view)
+        self.close_snapshot_file(self._snapshot_file_view)
+        self._snapshot_file_sources(None)
         self.recovery_read_failed = False
         self._session += 1
         self._repository = None
@@ -796,6 +807,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, QObject):
         :return: ``True``, если задача поставлена. ``False`` — коммит не найден,
             репозиторий закрыт или такая загрузка уже идёт.
         """
+        self._snapshot_file_sources(commit_hash)
         repository = self._repository
         commit = self._find_commit(commit_hash)
         if repository is None or commit is None:
@@ -2782,6 +2794,8 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, QObject):
     ) -> None:
         if session != self._session:
             return
+        if self._snapshot_candidate_commit == commit_hash:
+            self._snapshot_candidate_changes = files
         self.commit_files_loaded.emit(commit_hash, files)
 
     def _handle_commit_files_failed(

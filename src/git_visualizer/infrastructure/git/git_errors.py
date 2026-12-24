@@ -366,8 +366,8 @@ class ReflogCommitUnavailableError(GitError):
 class GitReadLimitError(GitError):
     """Bounded read discarded output exceeding its byte/record limit."""
 
-    def __init__(self, limit: int, unit: str, *, command=()):
-        self.limit, self.unit = limit, unit
+    def __init__(self, limit: int, unit: str, *, command=(), actual: int | None = None):
+        self.limit, self.unit, self.actual = limit, unit, actual
         super().__init__(f"Git output exceeds {limit} {unit}", command=command)
 
 

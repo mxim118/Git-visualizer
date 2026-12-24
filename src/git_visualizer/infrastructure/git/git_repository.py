@@ -2162,7 +2162,7 @@ class GitRepository:
                 commit_hash=commit_hash, parent_hash=parent_hash
             )
         )
-        return parse_name_status(result.stdout, command=result.command)
+        return parse_name_status(result.stdout, command=result.command, raw_output=getattr(result, "raw_stdout", None))
 
     def get_commit_file_diff(
         self,

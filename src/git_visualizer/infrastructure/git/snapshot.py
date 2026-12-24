@@ -139,13 +139,18 @@ class LocalObjectReader:
         require_oid(oid)
         if type(max_bytes) is not int or max_bytes < 0:
             raise ValueError("Invalid byte limit")
+        # cat-file blob can peel a tag; do not silently substitute another
+        # object for a corrupted tree entry.
+        object_type = self.run(["cat-file", "-t", oid], limit=128)
+        if object_type.stdout != b"blob\n":
+            raise GitOutputParseError("Snapshot object is not a blob", command=object_type.command)
         result = self.run(["cat-file", "-s", oid], limit=128)
         size_text = result.stdout.removesuffix(b"\n")
         if not _DECIMAL.fullmatch(size_text):
             raise GitOutputParseError("Invalid blob size", command=result.command)
         size = int(size_text)
         if size > max_bytes:
-            raise GitReadLimitError(max_bytes, "bytes", command=result.command)
+            raise GitReadLimitError(max_bytes, "bytes", command=result.command, actual=size)
         blob = self.run(["cat-file", "blob", oid], limit=size)
         if len(blob.stdout) != size:
             raise GitOutputParseError("Blob size mismatch", command=blob.command)

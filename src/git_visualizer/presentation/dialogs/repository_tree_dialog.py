@@ -5,7 +5,7 @@ from PySide6.QtWidgets import (
     QTreeWidget, QTreeWidgetItem, QVBoxLayout,
 )
 
-from git_visualizer.domain.models.snapshot import TREE_DISPLAY_PAGE
+from git_visualizer.domain.models.snapshot import TREE_DISPLAY_PAGE, display_git_name, validate_snapshot_path
 from git_visualizer.infrastructure.git.git_errors import (
     GitLocalReadUnavailable, GitReadLimitError, GitTimeoutError,
 )
@@ -17,21 +17,7 @@ _AUTO_INDICATOR = QTreeWidgetItem.ChildIndicatorPolicy.DontShowIndicatorWhenChil
 
 
 def _display_name(entry):
-    # Distinguish a real TAB/LF from literal backslash sequences, without
-    # changing the stored raw Git component.
-    chars = []
-    for ch in entry.raw_name.decode("utf-8", errors="surrogateescape"):
-        n = ord(ch)
-        if ch in ("\\", "\t", "\r", "\n"):
-            chars.append({"\\": r"\\", "\t": r"\t", "\r": r"\r", "\n": r"\n"}[ch])
-        elif 0xdc80 <= n <= 0xdcff:
-            chars.append(f"\\x{n - 0xdc00:02x}")
-        elif n < 32 or n == 127:
-            chars.append(f"\\x{n:02x}")
-        else:
-            chars.append(ch)
-    return "".join(chars)
-
+    return display_git_name(entry.raw_name)
 
 def _message(error):
     if isinstance(error, GitTimeoutError):
@@ -57,6 +43,7 @@ class _TreeWidget(QTreeWidget):
 
 
 class RepositoryTreeDialog(QDialog):
+    file_requested = Signal(object)
     def __init__(self, controller, view, oid, parent):
         super().__init__(parent)
         self.controller, self.view, self.oid = controller, view, oid
@@ -186,12 +173,17 @@ class RepositoryTreeDialog(QDialog):
         path = self._path(item)
         kind = item.data(1, _ROLE) if item else None
         entry = self._entries.get(path)
+        file_allowed = bool(entry is not None and entry.is_file and entry.addressable)
+        if file_allowed:
+            try:
+                validate_snapshot_path(path)
+            except ValueError:
+                file_allowed = False
         allowed = path is not None and (kind in ("directory", "more")
-                                         or (entry is not None and entry.addressable and entry.is_link))
+                                         or (entry is not None and entry.addressable and entry.is_link)
+                                         or file_allowed)
         self.open_button.setEnabled(allowed and path not in self._pending and path != self._link_pending)
-        self.open_button.setToolTip("" if allowed else (
-            "Просмотр обычных файлов добавляется этапом R060-02." if entry and entry.is_file
-            and entry.addressable else "Выберите доступный каталог или символическую ссылку."))
+        self.open_button.setToolTip("" if allowed else "Выберите доступный каталог, файл или ссылку.")
         self.retry_button.setEnabled(path in self._errors and path not in self._pending)
 
     def _activate_current(self):
@@ -213,7 +205,13 @@ class RepositoryTreeDialog(QDialog):
             item.setExpanded(not item.isExpanded())
         elif kind == "link":
             self.controller.request_tree_link(self.view, path)
-        # Ordinary file content is the subsequent R060-02 scope.
+        elif kind == "file":
+            try:
+                validate_snapshot_path(path)
+            except ValueError as error:
+                self.status.setText(str(error))
+                return
+            self.file_requested.emit(path)
 
     def _retry(self):
         path = self._path(self.tree.currentItem())
