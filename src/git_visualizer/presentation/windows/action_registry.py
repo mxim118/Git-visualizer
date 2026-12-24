@@ -1,0 +1,190 @@
+"""One Actions menu and layout-independent, focus-safe dispatch for the shell."""
+from PySide6.QtCore import QEvent, QObject, QTimer, Qt
+from PySide6.QtGui import QAction, QKeyEvent, QKeySequence
+from PySide6.QtWidgets import (
+    QAbstractSpinBox, QApplication, QComboBox, QLineEdit, QPlainTextEdit,
+    QTextEdit, QWidget,
+)
+
+
+_ACTIONS = (
+    ("open", "Открыть репозиторий…", "Ctrl+O"),
+    ("close", "Закрыть текущую вкладку", "Ctrl+W"),
+    ("next", "Следующая вкладка", "Ctrl+Tab"),
+    ("previous", "Предыдущая вкладка", "Ctrl+Shift+Tab"),
+    ("refresh", "Обновить локальное состояние", "F5"),
+    ("search", "Поиск коммитов", "Ctrl+F"),
+    ("settings", "Настройки…", ""),
+)
+
+# Qt may expose a Latin key, a Cyrillic Unicode code, or (on Windows)
+# the native virtual key for the same physical Ctrl chord.
+_LETTERS = {
+    ord("O"): "open", ord("Щ"): "open",
+    ord("W"): "close", ord("Ц"): "close",
+    ord("F"): "search", ord("А"): "search",
+}
+
+
+def action_for_key(event: QKeyEvent) -> str | None:
+    modifiers, key = event.modifiers(), event.key()
+    ctrl, shift = Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.ShiftModifier
+    if modifiers == Qt.KeyboardModifier.NoModifier and key == Qt.Key.Key_F5:
+        return "refresh"
+    if key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
+        if modifiers in (ctrl, ctrl | shift):
+            return "previous" if key == Qt.Key.Key_Backtab or modifiers & shift else "next"
+        return None
+    if modifiers != ctrl:
+        return None
+    # Some layouts/platforms deliver lower-case Unicode or a control code
+    # instead of the Qt letter code. Do not match any other modifier chord.
+    if 0 < key <= 0x10ffff:
+        upper = chr(key).upper()
+        if len(upper) == 1 and ord(upper) in _LETTERS:
+            return _LETTERS[ord(upper)]
+    value = event.text().upper()
+    if len(value) == 1 and ord(value) in _LETTERS:
+        return _LETTERS[ord(value)]
+    return {0x4F: "open", 0x57: "close", 0x46: "search"}.get(event.nativeVirtualKey())
+
+
+def is_editor(widget: QWidget, host: QWidget) -> bool:
+    """Preserve native editing, local search and item-editor focus handling."""
+    while widget is not host and widget is not None:
+        if isinstance(widget, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)):
+            return True
+        if isinstance(widget, QComboBox) and widget.isEditable():
+            return True
+        widget = widget.parentWidget()
+    return False
+
+
+def _tip(button, shortcut):
+    text = button.toolTip()
+    if shortcut not in text:
+        button.setToolTip(f"{text} ({shortcut})" if text else shortcut)
+
+
+class ActionRegistry(QObject):
+    """The actual QAction is the only command dispatcher.
+
+    The menu retains the canonical shortcut text. Its QAction shortcuts are
+    WidgetShortcut (on the menu itself); outside the menu one guarded event
+    filter dispatches the same QAction, not a second QShortcut. This avoids
+    double invocation and Qt layout ambiguities without stealing text input.
+    """
+    def __init__(self, host):
+        super().__init__(host)
+        self.host = host
+        self.actions = {}
+        self._dispatching = False
+        self.menu = host.menuBar().addMenu("&Действия")
+        self.menu.setObjectName("actions_menu")
+        for key, title, shortcut in _ACTIONS:
+            if key == "settings":
+                self.menu.addSeparator()
+            action = QAction(title, self.menu)
+            action.setObjectName(f"action_{key}")
+            if shortcut:
+                action.setShortcut(QKeySequence(shortcut))
+                action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
+                action.setAutoRepeat(False)
+                action.setShortcutVisibleInContextMenu(True)
+            action.triggered.connect(lambda _checked=False, name=key: self.execute(name))
+            self.menu.addAction(action)
+            self.actions[key] = action
+        self._sync_timer = QTimer(self)
+        self._sync_timer.setSingleShot(True)
+        self._sync_timer.timeout.connect(self.sync)
+        self.menu.aboutToShow.connect(self.sync)
+        host.runner.tasks_changed.connect(self.schedule_sync)
+        QApplication.instance().installEventFilter(self)
+        self.sync()
+
+    def schedule_sync(self):
+        if not self._sync_timer.isActive():
+            self._sync_timer.start(0)
+
+    def configure_pane(self, pane):
+        _tip(pane.start_screen.open_button, "Ctrl+O")
+        self._pane_tips(pane)
+
+    @staticmethod
+    def _pane_tips(pane):
+        _tip(pane.workspace_page.top_bar.close_button, "Ctrl+W")
+        _tip(pane.workspace_page.top_bar.refresh_button, "F5")
+        _tip(pane.workspace_page.details_panel.search_button, "Ctrl+F")
+
+    def sync(self):
+        pane = self.host.active_pane
+        ready = pane is not None and not self.host._closing_requested
+        opened = ready and pane in self.host.panes
+        self.actions["open"].setEnabled(bool(ready and self.host.can_choose_repository()))
+        self.actions["settings"].setEnabled(bool(ready))
+        self.actions["close"].setEnabled(bool(
+            opened and self.host.can_close_pane(pane)
+            and pane.workspace_page.top_bar.close_button.isEnabled()))
+        for name in ("next", "previous"):
+            self.actions[name].setEnabled(bool(opened and self.host.tab_count > 1))
+        self.actions["refresh"].setEnabled(bool(
+            opened and pane.workspace_page.top_bar.refresh_button.isEnabled()))
+        self.actions["search"].setEnabled(bool(
+            opened and pane.workspace_page.details_panel.search_button.isEnabled()))
+        if pane is not None:
+            self._pane_tips(pane)
+
+    def execute(self, name):
+        self.sync()
+        if (self._dispatching or QApplication.activeModalWidget() is not None
+                or not self.actions[name].isEnabled()):
+            return
+        pane = self.host.active_pane
+        self._dispatching = True
+        try:
+            if name == "open":
+                self.host.choose_repository()
+            elif name == "close":
+                pane.workspace_page.top_bar.close_button.click()
+            elif name in ("next", "previous"):
+                self.host.cycle_tab(1 if name == "next" else -1)
+            elif name == "refresh":
+                pane.workspace_page.top_bar.refresh_button.click()
+            elif name == "search":
+                pane.workspace_page.details_panel.search_button.click()
+            elif name == "settings":
+                pane._open_settings_dialog()
+        finally:
+            self._dispatching = False
+            self.sync()
+
+    def eventFilter(self, watched, event):
+        kind = event.type()
+        if (kind == QEvent.Type.EnabledChange and isinstance(watched, QWidget)
+                and self.host.isAncestorOf(watched)):
+            self.schedule_sync()
+        if kind not in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress):
+            return False
+        if not isinstance(watched, QWidget) or watched.window() is not self.host or not watched.isVisible():
+            return False
+        if (not self.host.isVisible() or QApplication.activeModalWidget() is not None
+                or QApplication.activePopupWidget() is not None):
+            return False
+        focus = QApplication.focusWidget()
+        # Prefer the actual event receiver; a focused descendant editor can
+        # also cause an ignored key to propagate to its non-editor parent.
+        if (is_editor(watched, self.host)
+                or focus is not None and focus.window() is self.host and is_editor(focus, self.host)):
+            return False
+        name = action_for_key(event)
+        if name is None:
+            return False
+        self.sync()
+        event.accept()
+        if kind == QEvent.Type.KeyPress and not event.isAutoRepeat():
+            action = self.actions[name]
+            if action.isEnabled():
+                action.trigger()
+        # Even disabled recognized commands must not accidentally fall
+        # through to a tab widget's own Ctrl+Tab handling.
+        return True

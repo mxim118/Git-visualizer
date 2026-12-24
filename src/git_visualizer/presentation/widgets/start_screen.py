@@ -161,7 +161,7 @@ class StartScreen(QWidget):
         self.open_button.setEnabled(enabled)
         self.create_button.setEnabled(enabled)
         self.clone_button.setEnabled(enabled)
-        self.settings_button.setEnabled(enabled)
+        # Global settings do not depend on repository/Git readiness.
         # Пока репозиторий открывается, повторный выбор из списка не нужен.
         self.recent_list.setEnabled(enabled)
 

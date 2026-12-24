@@ -14,6 +14,7 @@ from git_visualizer.domain.models.repository_location import OpenedRepository
 from git_visualizer.presentation.controllers.repository_controller import RepositoryController
 from git_visualizer.presentation.settings import AppSettings
 from git_visualizer.presentation.windows.main_window import MainWindow as RepositoryPane
+from git_visualizer.presentation.windows.action_registry import ActionRegistry
 from git_visualizer.presentation.workers.task_runner import TaskRunner
 from git_visualizer.presentation.workers.auto_refresh import LocalRefreshCoordinator
 
@@ -45,6 +46,7 @@ class TabbedMainWindow(QMainWindow):
         self._retired: list[RepositoryPane] = []
         self._pending_closes: set[RepositoryPane] = set()
         self._pending_open = False
+        self._choosing_repository = False
         self._closing_requested = False
         self._accepted_close = False
         self._probe = controller_factory()
@@ -89,6 +91,10 @@ class TabbedMainWindow(QMainWindow):
         self._cleanup_timer.setInterval(100)
         self._cleanup_timer.timeout.connect(self._collect_retired)
         self.refresh_coordinator = LocalRefreshCoordinator(self, settings.auto_refresh_enabled())
+        self.action_registry = ActionRegistry(self)
+        self.actions = self.action_registry.actions
+        self.tab_bar.setToolTip('Переключение вкладок (Ctrl+Tab / Ctrl+Shift+Tab)')
+        self.plus_button.setToolTip('Открыть репозиторий (Ctrl+O)')
         self._show_start()
 
     def request_local_refresh(self, pane, fallback=None):
@@ -154,6 +160,7 @@ class TabbedMainWindow(QMainWindow):
             tab_host=self, check_git=check_git,
         )
         self.pages.addWidget(pane)
+        self.action_registry.configure_pane(pane)
         pane.controller.repository_opened.connect(
             lambda _repo, owner=pane: self._register_opened(owner)
         )
@@ -179,13 +186,28 @@ class TabbedMainWindow(QMainWindow):
         self.sync_recents()
         pane.activate_tab()
         self.refresh_coordinator.activate(None)
+        self.action_registry.sync()
+
+    def can_choose_repository(self) -> bool:
+        if self._pending_open or self._choosing_repository or self._closing_requested or self._active is None:
+            return False
+        if self._start_pane and self._start_pane.controller.write_in_progress:
+            return False
+        button = self.plus_button if self._active in self._tabs else self._active.start_screen.open_button
+        return button.isEnabled()
 
     def choose_repository(self) -> None:
-        if self._pending_open or self._closing_requested:
+        if not self.can_choose_repository():
             return
-        path = QFileDialog.getExistingDirectory(
-            self, "Выберите папку Git-репозитория", str(Path.home())
-        )
+        self._choosing_repository = True
+        self.action_registry.sync()
+        try:
+            path = QFileDialog.getExistingDirectory(
+                self, "Выберите папку Git-репозитория", str(Path.home())
+            )
+        finally:
+            self._choosing_repository = False
+            self.action_registry.sync()
         if path:
             self.request_open(path)
 
@@ -198,6 +220,7 @@ class TabbedMainWindow(QMainWindow):
             return False
         self._pending_open = True
         self.plus_button.setEnabled(False)
+        self.action_registry.sync()
         if self._start_pane:
             self._start_pane.start_screen.set_open_enabled(False)
         self._active.statusBar().showMessage(f"Проверка репозитория: {path}…")
@@ -213,6 +236,7 @@ class TabbedMainWindow(QMainWindow):
         self.plus_button.setEnabled(not self._closing_requested)
         if self._start_pane and not self._closing_requested:
             self._start_pane.start_screen.set_open_enabled(True)
+        self.action_registry.sync()
 
     def _candidate_ready(self, result: OpenedRepository) -> None:
         self._finish_open()
@@ -271,7 +295,7 @@ class TabbedMainWindow(QMainWindow):
             for position in (QTabBar.ButtonPosition.LeftSide, QTabBar.ButtonPosition.RightSide):
                 button = self.tab_bar.tabButton(i, position)
                 if button is not None:
-                    button.setToolTip("Закрыть вкладку")
+                    button.setToolTip("Закрыть вкладку (Ctrl+W для текущей)")
                     button.setAccessibleName(f"Закрыть вкладку {repo.name}")
         self.tab_row.show()
         self._select(len(self._tabs) - 1)
@@ -303,23 +327,35 @@ class TabbedMainWindow(QMainWindow):
         if previous is not pane:
             pane.activate_tab()
         self.refresh_coordinator.activate(pane)
+        self.action_registry.sync()
+
+    def cycle_tab(self, step: int) -> None:
+        if (len(self._tabs) > 1 and self._active in self._tabs and not self._closing_requested
+                and QApplication.activeModalWidget() is None):
+            self._select((self._tabs.index(self._active) + step) % len(self._tabs))
+
+    def can_close_pane(self, pane: RepositoryPane) -> bool:
+        return (pane in self._tabs and pane not in self._pending_closes
+                and not self._closing_requested and not pane.controller.write_in_progress)
 
     def request_close_tab(self, index: int) -> None:
         if 0 <= index < len(self._tabs):
             self.request_close_pane(self._tabs[index])
 
     def request_close_pane(self, pane: RepositoryPane) -> bool:
-        if pane not in self._tabs or pane in self._pending_closes or self._closing_requested:
-            return False
-        if pane.controller.write_in_progress:
-            self._active.statusBar().showMessage("Во вкладке выполняется запись; её нельзя закрыть.")
+        if not self.can_close_pane(pane):
+            if (pane in self._tabs and pane not in self._pending_closes
+                    and not self._closing_requested and pane.controller.write_in_progress):
+                self._active.statusBar().showMessage("Во вкладке выполняется запись; её нельзя закрыть.")
             return False
         self._pending_closes.add(pane)
+        self.action_registry.sync()
         if not pane.controller.probe_close_operation(
             on_checked=lambda state: self._finish_close_pane(pane, state),
             on_failed=lambda _failure: self._finish_close_pane(pane, None, unknown=True),
         ):
             self._pending_closes.discard(pane)
+            self.action_registry.sync()
             return False
         return True
 
@@ -331,6 +367,7 @@ class TabbedMainWindow(QMainWindow):
 
     def _finish_close_pane(self, pane, state, *, unknown=False):
         self._pending_closes.discard(pane)
+        self.action_registry.sync()
         if pane not in self._tabs or self._closing_requested:
             return
         if pane.controller.write_in_progress:
@@ -415,6 +452,7 @@ class TabbedMainWindow(QMainWindow):
             self._settings.set_body_splitter_state(body_state)
         self._settings.sync()
         self._closing_requested = True
+        self.action_registry.sync()
         self.refresh_coordinator.close()
         self.tab_row.setEnabled(False)
         self.pages.setEnabled(False)

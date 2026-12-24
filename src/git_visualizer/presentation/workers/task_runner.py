@@ -239,6 +239,8 @@ class TaskRunner(QObject):
     ``finished``, которые исполняются в потоке владельца задачи.
     """
 
+    tasks_changed = Signal()
+
     def __init__(
         self,
         parent: QObject | None = None,
@@ -309,6 +311,7 @@ class TaskRunner(QObject):
         self._pending_starts.append(task)
         if not self._start_timer.isActive():
             self._start_timer.start(0)
+        self.tasks_changed.emit()
         return task
 
     def scope(self) -> TaskRunnerScope:
@@ -356,6 +359,7 @@ class TaskRunner(QObject):
                 del self._resources[resource]
         if self._exclusive is task:
             self._exclusive = None
+        self.tasks_changed.emit()
 
     def _ensure_owner_thread(self) -> None:
         if not self.thread().isCurrentThread():

@@ -1173,16 +1173,16 @@ class MainWindow(QMainWindow):
     # --- действия пользователя ---
 
     def _choose_repository(self) -> None:
+        if self._tab_host is not None:
+            self._tab_host.choose_repository()
+            return
         path = QFileDialog.getExistingDirectory(
             self,
             "Выберите папку Git-репозитория",
             str(Path.home()),
         )
         if path:
-            if self._tab_host is not None:
-                self._tab_host.request_open(path)
-            else:
-                self._controller.open_repository(path)
+            self._controller.open_repository(path)
 
     def _choose_new_repository(self) -> None:
         """Выбирает папку для нового репозитория и запускает Init (FR-REPO-08)."""
