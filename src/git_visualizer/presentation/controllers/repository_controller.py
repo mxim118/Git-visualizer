@@ -453,10 +453,15 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         task.failed.connect(on_failed)
         return True
 
-    def probe_repository(self, path: str, *, on_opened, on_failed) -> bool:
+    def probe_repository(self, path: str, *, on_opened, on_failed, local_drop=False) -> bool:
         """Validate a candidate without changing the owner of the active view."""
+        def open_candidate():
+            if local_drop:
+                from git_visualizer.application.services.drop_paths import validate_dropped_directory
+                return self._repository_service.open_context(validate_dropped_directory(path))
+            return self._repository_service.open_context(path)
         task = self._runner.submit(
-            partial(self._repository_service.open_context, path),
+            open_candidate,
             name="probe-repository", key="probe-repository",
         )
         if task is None:

@@ -1198,6 +1198,8 @@ class MainWindow(QMainWindow):
             self._start_repository_init(path)
 
     def _show_clone_dialog(self) -> None:
+        if self._tab_host is not None and self._tab_host.drop_in_progress:
+            return
         if self._clone_dialog is not None:
             self._clone_dialog.raise_()
             return
@@ -1212,6 +1214,8 @@ class MainWindow(QMainWindow):
         self._clone_dialog = None
 
     def _start_repository_clone(self, source: str, destination: str) -> None:
+        if self._tab_host is not None and self._tab_host.drop_in_progress:
+            return
         dialog = self._clone_dialog
         if dialog is None or dialog.is_running:
             return
@@ -1233,6 +1237,8 @@ class MainWindow(QMainWindow):
         ``confirmed=True`` используется только после показа диалога с полным
         путём; сама проверка непустой папки остаётся в Application Service.
         """
+        if self._tab_host is not None and self._tab_host.drop_in_progress:
+            return
         if self._tab_host is not None and self._controller.repository is not None:
             self._tab_host.begin_init(path, confirmed=confirmed)
         else:

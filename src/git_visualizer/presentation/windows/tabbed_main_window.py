@@ -9,7 +9,15 @@ from PySide6.QtWidgets import (
     QPushButton, QSizePolicy, QStackedWidget, QTabBar, QVBoxLayout, QWidget,
 )
 
-from git_visualizer.application.errors import NotAGitRepositoryError
+from git_visualizer.application.errors import (
+    BareRepositoryNotSupportedError, NotAGitRepositoryError, PathDoesNotExistError,
+    PathIsNotDirectoryError, UnsafeRepositoryError,
+)
+from git_visualizer.application.services.drop_paths import DroppedPathError
+from git_visualizer.infrastructure.git.git_errors import GitTimeoutError
+from git_visualizer.presentation.windows.repository_drop import (
+    DropBatch, DropProgress, RepositoryDropFilter,
+)
 from git_visualizer.domain.models.repository_location import OpenedRepository
 from git_visualizer.domain.models.favorite_repository import (
     FavoriteRepository, FavoriteMutation, MAX_FAVORITE_REPOSITORIES,
@@ -57,6 +65,8 @@ class TabbedMainWindow(QMainWindow):
         self._retired: list[RepositoryPane] = []
         self._pending_closes: set[RepositoryPane] = set()
         self._pending_open = False
+        self._drop_progress: DropProgress | None = None
+        self._drop_feedback = ""
         self._choosing_repository = False
         self._closing_requested = False
         self._accepted_close = False
@@ -108,7 +118,72 @@ class TabbedMainWindow(QMainWindow):
         self.actions = self.action_registry.actions
         self.tab_bar.setToolTip('Переключение вкладок (Ctrl+Tab / Ctrl+Shift+Tab)')
         self.plus_button.setToolTip('Открыть репозиторий (Ctrl+O)')
+        self.repository_drop_filter = RepositoryDropFilter(self)
+        self.repository_drop_filter.watch(self.tab_row, self.tab_bar)
         self._show_start()
+
+    @property
+    def drop_in_progress(self) -> bool:
+        return self._drop_progress is not None
+
+    def can_drop_repositories(self) -> bool:
+        return self.can_choose_repository() and QApplication.activeModalWidget() is None
+
+    def show_drop_feedback(self, message: str, *, persistent=False) -> None:
+        if persistent:
+            self._drop_feedback = message
+        bar = self.statusBar()
+        bar.showMessage(message)
+        bar.setToolTip(message)
+
+    def restore_drop_feedback(self):
+        bar = self.statusBar()
+        bar.showMessage(self._drop_feedback)
+        bar.setToolTip(self._drop_feedback)
+
+    def begin_drop(self, batch: DropBatch) -> bool:
+        if not batch.allowed or not self.can_drop_repositories():
+            return False
+        progress = DropProgress(batch, self._active)
+        self._drop_progress = progress
+        self._sync_open_controls()
+        self.show_drop_feedback("Открытие каталогов по очереди…", persistent=True)
+        QTimer.singleShot(0, lambda: self._advance_drop(progress))
+        return True
+
+    def _advance_drop(self, progress: DropProgress) -> None:
+        if self._drop_progress is not progress or self._closing_requested:
+            return
+        if QApplication.activeModalWidget() is not None:
+            QTimer.singleShot(100, lambda: self._advance_drop(progress))
+            return
+        path = progress.take_next()
+        if path is None:
+            self._drop_progress = None
+            candidates = [progress.initial_pane, *progress.successful_panes]
+            last = next((p for p in reversed(candidates) if p in self._tabs), None)
+            if last is not None:
+                self._select(self._tabs.index(last))
+            self._sync_open_controls()
+            self.show_drop_feedback(progress.summary(), persistent=True)
+            return
+        if not self.request_open(path, drop=progress):
+            self._record_drop(progress, None, "открытие сейчас недоступно", False)
+
+    def _record_drop(self, progress, pane, reason, duplicate):
+        if self._drop_progress is not progress or self._closing_requested:
+            return
+        if pane is not None:
+            progress.successful_panes.append(pane)
+            if duplicate:
+                progress.existing += 1
+            else:
+                progress.opened += 1
+        else:
+            progress.failures[reason or "не удалось открыть"] += 1
+        # TaskRunner releases the preceding probe key after its succeeded /
+        # failed signal returns. Never recursively start a second probe here.
+        QTimer.singleShot(0, lambda: self._advance_drop(progress))
 
     def current_journal_tab_key(self):
         pane = self._active
@@ -317,6 +392,7 @@ class TabbedMainWindow(QMainWindow):
         )
         self.pages.addWidget(pane)
         self.action_registry.configure_pane(pane)
+        self.repository_drop_filter.watch(pane.start_screen, pane.workspace_page, pane.workspace_page.top_bar)
         pane.start_screen.set_favorite_repositories(self._settings.favorite_repositories(), self._favorite_unavailable)
         pane.controller.repository_opened.connect(
             lambda _repo, owner=pane: self._register_opened(owner)
@@ -346,9 +422,11 @@ class TabbedMainWindow(QMainWindow):
         self.refresh_coordinator.activate(None)
         self.action_registry.sync()
         self._refresh_journal_context()
+        if self.drop_in_progress:
+            self._sync_open_controls()
 
     def can_choose_repository(self) -> bool:
-        if self._pending_open or self._choosing_repository or self._closing_requested or self._active is None:
+        if self._pending_open or self.drop_in_progress or self._choosing_repository or self._closing_requested or self._active is None:
             return False
         if self._start_pane and self._start_pane.controller.write_in_progress:
             return False
@@ -379,9 +457,12 @@ class TabbedMainWindow(QMainWindow):
             return False
         return self.request_open(entry.path, favorite=entry)
 
-    def request_open(self, path: str, *, favorite: FavoriteRepository | None = None) -> bool:
-        """The shared open entry, also for the future multi-directory drop."""
-        if self._pending_open or self._closing_requested:
+    def request_open(
+        self, path: str, *, favorite: FavoriteRepository | None = None,
+        drop: DropProgress | None = None,
+    ) -> bool:
+        """Shared opening entry for picker, favorites, recents and queued drop."""
+        if self._pending_open or self._closing_requested or self._drop_progress is not drop:
             return False
         if self._start_pane and self._start_pane.controller.write_in_progress:
             self._active.statusBar().showMessage("Дождитесь открытия создаваемого репозитория.")
@@ -390,39 +471,66 @@ class TabbedMainWindow(QMainWindow):
         # being opened from Recents or the normal folder picker instead.
         favorite = favorite or self._settings.favorite_for_path(path)
         self._pending_open = True
-        self.plus_button.setEnabled(False)
-        self.action_registry.sync()
-        if self._start_pane:
-            self._start_pane.start_screen.set_open_enabled(False)
+        self._sync_open_controls()
         self._active.statusBar().showMessage(f"Проверка репозитория: {path}…")
-        if not self._probe.probe_repository(
-            path, on_opened=lambda result: self._candidate_ready(result, favorite=favorite),
-            on_failed=lambda failure: self._candidate_failed(failure, favorite=favorite)
-        ):
+
+        def deliver(result, *, failed=False):
+            if self._closing_requested:
+                self._finish_open()
+                return
+            # Modal close/operation confirmations belong to their original pane.
+            # Do not adopt or select a different pane inside their nested loop.
+            if drop is not None and QApplication.activeModalWidget() is not None:
+                QTimer.singleShot(100, lambda: deliver(result, failed=failed))
+                return
+            # Keep the pre-existing picker/Init-offer lifecycle intact.
+            if drop is None:
+                self._finish_open()
+                if failed:
+                    self._candidate_failed(result, favorite=favorite)
+                else:
+                    self._candidate_ready(result, favorite=favorite)
+                return
+            try:
+                if failed:
+                    outcome = self._candidate_failed(result, favorite=favorite, dropping=drop is not None)
+                else:
+                    outcome = self._candidate_ready(result, favorite=favorite)
+            finally:
+                self._finish_open()
+            self._record_drop(drop, *outcome)
+
+        callbacks = dict(on_opened=deliver, on_failed=lambda failure: deliver(failure, failed=True))
+        if drop is not None:
+            callbacks["local_drop"] = True
+        if not self._probe.probe_repository(path, **callbacks):
             self._finish_open()
             return False
         return True
 
-    def _finish_open(self) -> None:
-        self._pending_open = False
-        self.plus_button.setEnabled(not self._closing_requested)
+    def _sync_open_controls(self) -> None:
+        enabled = not (self._pending_open or self.drop_in_progress or self._closing_requested)
+        self.plus_button.setEnabled(enabled)
         if self._start_pane and not self._closing_requested:
-            self._start_pane.start_screen.set_open_enabled(True)
+            self._start_pane.start_screen.set_open_enabled(enabled)
         self.action_registry.sync()
 
-    def _candidate_ready(self, result: OpenedRepository, *, favorite: FavoriteRepository | None = None) -> None:
-        self._finish_open()
+    def _finish_open(self) -> None:
+        self._pending_open = False
+        self._sync_open_controls()
+
+    def _candidate_ready(self, result: OpenedRepository, *, favorite: FavoriteRepository | None = None):
         if self._closing_requested:
-            return
+            return None, "приложение закрывается", False
         favorite = favorite or self._settings.favorite_for_path(str(result.location.worktree.path))
         if favorite is not None and favorite not in self._settings.favorite_repositories():
             self.sync_favorites()
-            return
-        existing_index = None
-        for index, pane in enumerate(self._tabs):
+            return None, "запись избранного удалена", False
+        existing_pane = None
+        for pane in self._tabs:
             old = pane.controller.location
             if old == result.location:
-                existing_index = index
+                existing_pane = pane
                 break
             if old and (old.worktree.path == result.location.worktree.path or old.tab_key == result.location.tab_key):
                 message = 'Рабочая копия по этому пути изменилась. Закройте прежнюю вкладку.'
@@ -430,53 +538,74 @@ class TabbedMainWindow(QMainWindow):
                     self._mark_favorite_unavailable(favorite, message)
                 else:
                     self._active.statusBar().showMessage(message)
-                return
-        if existing_index is None and len(self._tabs) >= MAX_OPEN_TABS:
+                return None, "рабочая копия изменилась", False
+        if existing_pane is None and len(self._tabs) >= MAX_OPEN_TABS:
             self._active.statusBar().showMessage(f'Достигнут предел: {MAX_OPEN_TABS} открытых вкладок.')
-            return
+            return None, "предел открытых вкладок", False
         if favorite is not None:
             if not favorite.matches(result.location):
                 self._mark_favorite_unavailable(favorite, 'Сохранённая и фактическая идентичность отличаются.')
                 if not self._confirm_new_favorite(favorite, result.location):
-                    return
-                if not self._replace_confirmed_favorite(favorite, result.location):
-                    return
+                    return None, "новая идентичность не подтверждена", False
+                if self._closing_requested or not self._replace_confirmed_favorite(favorite, result.location):
+                    return None, "рабочая копия изменилась", False
             elif not self._probe.verify_opened_directories(result.location):
                 self._mark_favorite_unavailable(favorite, 'Папка или Git-каталог изменились после проверки.', notify=True)
-                return
+                return None, "рабочая копия изменилась", False
             elif favorite.location != result.location:
                 # Same verified physical identity reached via a changed alias;
                 # update canonical metadata, not a new-object consent.
                 if not self._replace_confirmed_favorite(favorite, result.location):
-                    return
+                    return None, "рабочая копия изменилась", False
             else:
                 self._favorite_unavailable.pop(favorite, None)
                 self._favorite_revision += 1
                 self.sync_favorites()
-        if existing_index is not None:
-            self._select(existing_index)
-            self._tabs[existing_index].statusBar().showMessage('Репозиторий уже открыт.')
-            return
+        if existing_pane in self._tabs:
+            self._select(self._tabs.index(existing_pane))
+            existing_pane.statusBar().showMessage('Репозиторий уже открыт.')
+            return existing_pane, None, True
+        if self._closing_requested:
+            return None, "приложение закрывается", False
+        if len(self._tabs) >= MAX_OPEN_TABS:
+            return None, "предел открытых вкладок", False
         pane = self._get_start() if not self._tabs else self._new_pane(check_git=False)
         pane.controller.adopt_repository(result)
+        return pane, None, False
 
-    def _candidate_failed(self, failure, *, favorite: FavoriteRepository | None = None) -> None:
-        self._finish_open()
+    def _candidate_failed(self, failure, *, favorite: FavoriteRepository | None = None, dropping=False):
         if self._closing_requested:
-            return
-        if favorite is not None:
-            self._mark_favorite_unavailable(favorite, 'Не удалось подтвердить Git-репозиторий по сохранённому пути.', notify=True)
-            return
-        pane = self._active
-        pane.statusBar().showMessage("Не удалось открыть репозиторий.")
+            return None, "приложение закрывается", False
         error = failure.exception
-        pane._show_error(
-            "Не удалось открыть репозиторий", error,
-            init_suggestion_path=error.path if isinstance(error, NotAGitRepositoryError) else None,
-        )
+        if favorite is not None:
+            self._mark_favorite_unavailable(favorite, 'Не удалось подтвердить Git-репозиторий по сохранённому пути.', notify=not dropping)
+        if dropping:
+            if isinstance(error, DroppedPathError):
+                reason = str(error)
+            elif isinstance(error, BareRepositoryNotSupportedError):
+                reason = "bare-репозиторий"
+            elif isinstance(error, NotAGitRepositoryError):
+                reason = "не рабочая копия Git"
+            elif isinstance(error, (PathDoesNotExistError, PathIsNotDirectoryError)):
+                reason = "каталог исчез или недоступен"
+            elif isinstance(error, UnsafeRepositoryError):
+                reason = "небезопасный репозиторий"
+            elif isinstance(error, GitTimeoutError):
+                reason = "таймаут Git"
+            else:
+                reason = "ошибка проверки Git"
+            return None, reason, False
+        if favorite is None:
+            pane = self._active
+            pane.statusBar().showMessage("Не удалось открыть репозиторий.")
+            pane._show_error(
+                "Не удалось открыть репозиторий", error,
+                init_suggestion_path=error.path if isinstance(error, NotAGitRepositoryError) else None,
+            )
+        return None, "не удалось открыть", False
 
     def begin_init(self, path: str, *, confirmed: bool = False) -> None:
-        if len(self._tabs) >= MAX_OPEN_TABS or self._pending_open or self._closing_requested:
+        if len(self._tabs) >= MAX_OPEN_TABS or self._pending_open or self.drop_in_progress or self._closing_requested:
             self._active.statusBar().showMessage("Сейчас нельзя добавить новую вкладку.")
             return
         pane = self._get_start()
@@ -657,6 +786,7 @@ class TabbedMainWindow(QMainWindow):
             self._settings.set_body_splitter_state(body_state)
         self._settings.sync()
         self._closing_requested = True
+        self._drop_progress = None
         self.action_registry.sync()
         self.refresh_coordinator.close()
         if self._journal_dialog is not None:
