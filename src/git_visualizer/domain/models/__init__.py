@@ -24,6 +24,7 @@ from git_visualizer.domain.models.remote import Remote
 from git_visualizer.domain.models.repository import Repository
 from git_visualizer.domain.models.search import SearchQuery
 from git_visualizer.domain.models.stash import StashEntry
+from git_visualizer.domain.models.snapshot import TreeEntry
 from git_visualizer.domain.models.tag import Tag
 from git_visualizer.domain.models.tracking import BranchTrackingStatus
 
@@ -57,4 +58,5 @@ __all__ = [
     "SearchQuery",
     "StashEntry",
     "Tag",
+    "TreeEntry",
 ]

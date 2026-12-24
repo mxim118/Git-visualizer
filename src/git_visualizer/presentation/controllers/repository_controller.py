@@ -88,6 +88,8 @@ from git_visualizer.infrastructure.git.git_errors import GitError
 from git_visualizer.presentation.workers.task_runner import TaskFailure, TaskRunner
 from .reset_flow import ResetFlow
 from .rebase_flow import RebaseFlow
+from .tree_flow import TreeFlow
+from git_visualizer.application.services.snapshot_service import SnapshotService
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -145,7 +147,7 @@ class StashOperationContext:
     message: str | None = None
 
 
-class RepositoryController(ResetFlow, RebaseFlow, QObject):
+class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, QObject):
     """Фоновые операции открытия и обновления репозитория.
 
     Один экземпляр на главное окно. Ожидаемые отказы приходят сигналами
@@ -244,6 +246,13 @@ class RepositoryController(ResetFlow, RebaseFlow, QObject):
     commit_succeeded = Signal()
     commit_failed = Signal(object)  # TaskFailure
 
+    tree_loading = Signal(int, object)
+    tree_ready = Signal(int, object, object)
+    tree_failed = Signal(int, object, object)
+    tree_reset = Signal(int)
+    tree_link_loading = Signal(int, object)
+    tree_link_ready = Signal(int, object, object)
+    tree_link_failed = Signal(int, object, object)
     reflog_page = Signal(int, object)
     reflog_failed = Signal(int, object)
     reset_prepared = Signal(int, object, object)
@@ -301,6 +310,7 @@ class RepositoryController(ResetFlow, RebaseFlow, QObject):
         remote_service: RemoteService,
         identity_service: IdentityService,
         git_environment_service: GitEnvironmentService,
+        snapshot_service: SnapshotService | None = None,
         history_limit: int = DEFAULT_HISTORY_LIMIT,
         task_runner: TaskRunner | None = None,
         parent: QObject | None = None,
@@ -322,6 +332,7 @@ class RepositoryController(ResetFlow, RebaseFlow, QObject):
         self._git_environment_service = git_environment_service
         self._history_limit = history_limit
         self._runner = task_runner or TaskRunner(self)
+        self._init_tree(snapshot_service)
 
         self._confirmed_write_name = None
         self._branch_review_kind = None
@@ -434,6 +445,7 @@ class RepositoryController(ResetFlow, RebaseFlow, QObject):
         self.close_branch_review(self._branch_review_view)
         self.close_reset(self._reset_view)
         self.close_reflog(self._reflog_view)
+        self.close_repository_tree(self._tree_view)
         self.recovery_read_failed = False
         self._session += 1
         self._repository = None
@@ -527,6 +539,8 @@ class RepositoryController(ResetFlow, RebaseFlow, QObject):
         if self.recovery_busy or self.confirmed_write_busy:
             return False
         self.reset_refresh.emit()
+        if self._tree_commit is not None:
+            self.refresh_repository_tree(self._tree_view)
         if self.recovery_read_failed:
             return self._reconcile_recovery(None)
         if self._reflog_open:
@@ -760,6 +774,7 @@ class RepositoryController(ResetFlow, RebaseFlow, QObject):
         self.close_branch_review(self._branch_review_view)
         self.close_reset(self._reset_view)
         self.close_reflog(self._reflog_view)
+        self.close_repository_tree(self._tree_view)
         self.recovery_read_failed = False
         self._session += 1
         self._repository = None

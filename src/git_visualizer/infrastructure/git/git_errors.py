@@ -363,6 +363,18 @@ class ReflogCommitUnavailableError(GitError):
     """Selected object is missing or is no longer a commit."""
 
 
+class GitReadLimitError(GitError):
+    """Bounded read discarded output exceeding its byte/record limit."""
+
+    def __init__(self, limit: int, unit: str, *, command=()):
+        self.limit, self.unit = limit, unit
+        super().__init__(f"Git output exceeds {limit} {unit}", command=command)
+
+
+class GitLocalReadUnavailable(GitError):
+    """Local-only reading cannot be guaranteed for this repository."""
+
+
 class GitOutputParseError(GitError):
     """Git завершился успешно, но его вывод не удалось разобрать.
 

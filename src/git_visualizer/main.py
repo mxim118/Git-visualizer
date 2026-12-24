@@ -21,6 +21,7 @@ from git_visualizer.application.services.git_environment_service import (
 )
 from git_visualizer.application.services.graph_service import GraphService
 from git_visualizer.application.services.history_service import HistoryService
+from git_visualizer.application.services.snapshot_service import SnapshotService
 from git_visualizer.application.services.identity_service import IdentityService
 from git_visualizer.application.services.operation_service import GitOperationService
 from git_visualizer.application.services.repository_service import RepositoryService
@@ -47,6 +48,7 @@ def build_repository_controller() -> RepositoryController:
     return RepositoryController(
         repository_service=RepositoryService(git_repository_factory),
         history_service=HistoryService(git_repository_factory),
+        snapshot_service=SnapshotService(git_repository_factory),
         branch_service=BranchService(git_repository_factory),
         tag_service=TagService(git_repository_factory),
         graph_service=GraphService(),

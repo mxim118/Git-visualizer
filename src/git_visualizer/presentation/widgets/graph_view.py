@@ -143,6 +143,7 @@ class GraphViewState:
 class GraphView(QGraphicsView):
     """Отображает готовую раскладку истории; выбранный hash сообщается сигналом."""
 
+    tree_requested = Signal(str)
     reset_requested = Signal(str)
     reflog_requested = Signal()
     commit_selected = Signal(str)
@@ -732,6 +733,9 @@ class GraphView(QGraphicsView):
                 lambda _checked=False, h=commit_hash: self.amend_requested.emit(h)
             )
         if commit is not None:
+            tree = menu.addAction("Дерево коммита…")
+            tree.setObjectName("graph_repository_tree")
+            tree.triggered.connect(lambda _checked=False, h=commit.hash: self.tree_requested.emit(h))
             reset = menu.addAction("Сбросить текущую ветку сюда…")
             reset.setObjectName("graph_reset_commit")
             reason = self.reset_block_reason()

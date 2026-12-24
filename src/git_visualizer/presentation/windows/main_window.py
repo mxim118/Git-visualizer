@@ -91,6 +91,7 @@ from git_visualizer.presentation.controllers.repository_controller import (
 )
 from git_visualizer.presentation.dialogs.clone_repository_dialog import CloneRepositoryDialog
 from git_visualizer.presentation.dialogs.reflog_dialog import ReflogDialog
+from git_visualizer.presentation.dialogs.repository_tree_dialog import RepositoryTreeDialog
 from git_visualizer.presentation.dialogs.reset_dialog import ResetDialog
 from git_visualizer.presentation.dialogs.rebase_dialog import RebaseDialog
 from git_visualizer.presentation.dialogs.lease_dialog import LeaseDialog
@@ -356,6 +357,7 @@ class MainWindow(QMainWindow):
         self._branch_review_dialog = None
         self._reset_dialog = None
         self._reflog_dialog = None
+        self._repository_tree_dialog = None
         self._settings = settings
         # Положение графа текущего репозитория; None — вписывать автоматически.
         self._current_repository_path: str | None = None
@@ -854,6 +856,7 @@ class MainWindow(QMainWindow):
             self._on_load_older_history
         )
         self.workspace_page.graph_view.reset_block_reason = self._controller.reset_block_reason
+        self.workspace_page.graph_view.tree_requested.connect(self._open_repository_tree)
         self.workspace_page.graph_view.reset_requested.connect(self._open_reset)
         self.workspace_page.graph_view.amend_requested.connect(
             self._write_action(self._on_amend_requested)
@@ -1478,6 +1481,23 @@ class MainWindow(QMainWindow):
         dialog.show()
         dialog.mode.setFocus()
 
+    def _open_repository_tree(self, oid):
+        if self._repository_tree_dialog is not None:
+            self._repository_tree_dialog.raise_()
+            self._repository_tree_dialog.activateWindow()
+            return
+        view = self._controller.open_repository_tree(oid)
+        if view is None:
+            return
+        dialog = self._repository_tree_dialog = RepositoryTreeDialog(self._controller, view, oid, self)
+
+        def closed():
+            self._repository_tree_dialog = None
+            self.workspace_page.graph_view.setFocus()
+
+        dialog.finished.connect(closed)
+        dialog.start()
+
     def _open_reflog(self) -> None:
         if self._controller.repository is None:
             return
@@ -1547,6 +1567,8 @@ class MainWindow(QMainWindow):
             self._reset_dialog.close()
         if self._reflog_dialog:
             self._reflog_dialog.close()
+        if self._repository_tree_dialog:
+            self._repository_tree_dialog.close()
         self._pending_rebase_status = None
         self._amend_reload_head = None
         self._hide_diff_overlay()
@@ -1678,6 +1700,8 @@ class MainWindow(QMainWindow):
             self._reset_dialog.close()
         if self._reflog_dialog:
             self._reflog_dialog.close()
+        if self._repository_tree_dialog:
+            self._repository_tree_dialog.close()
         self._pending_rebase_status = None
         self._amend_reload_head = None
         self._hide_diff_overlay()

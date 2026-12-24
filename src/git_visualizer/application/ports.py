@@ -11,6 +11,7 @@ from typing import Protocol
 from git_visualizer.domain.enums import IdentityField, IdentityScope
 from git_visualizer.domain.models.discard import DiscardState
 from git_visualizer.domain.models.reflog import ReflogEntry
+from git_visualizer.domain.models.snapshot import TreeEntry
 from git_visualizer.domain.models.reset import ResetMode
 from git_visualizer.domain.models.lease import LeasePreview, LeasePushOutcome
 from git_visualizer.domain.models import (
@@ -196,6 +197,10 @@ class GitRepositoryPort(Protocol):
     def drop_stash(self, selector: str) -> None: ...
 
     def validate_branch_name(self, name: str) -> None: ...
+
+    def list_tree(self, *, oid: str, timeout: float) -> tuple[TreeEntry, ...]: ...
+
+    def read_blob(self, *, oid: str, max_bytes: int, timeout: float) -> bytes: ...
 
     def read_reflog(self, *, skip: int, limit: int, timeout: float) -> tuple[ReflogEntry, ...]: ...
 

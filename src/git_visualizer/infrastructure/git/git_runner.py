@@ -23,10 +23,11 @@ from typing import Any
 from git_visualizer.infrastructure.git.git_errors import (
     GitCommandError,
     GitLaunchError,
+    GitReadLimitError,
     GitNotFoundError,
     GitTimeoutError,
 )
-from git_visualizer.infrastructure.git.git_logging import log_git_call, log_git_failure
+from git_visualizer.infrastructure.git.git_logging import log_git_call, log_git_failure, redact
 
 if sys.platform == "win32":
     from git_visualizer.infrastructure.git._windows_process_tree import (
@@ -70,6 +71,15 @@ class GitResult:
     stderr: str
 
 
+@dataclass(frozen=True, kw_only=True)
+class GitBytesResult:
+    """Raw stdout; never put repository data from stdout in diagnostics."""
+    command: tuple[str, ...]
+    returncode: int
+    stdout: bytes
+    stderr: str
+
+
 @dataclass(frozen=True, order=True)
 class GitVersion:
     """Версия Git. Сравнивается по (major, minor, patch); ``raw`` не участвует."""
@@ -104,6 +114,16 @@ class GitRunner:
     def executable(self) -> str:
         return self._executable
 
+    def run_bytes(
+        self, args: Sequence[str], *, cwd=None, timeout: float = DEFAULT_TIMEOUT_SECONDS,
+        check: bool = True, max_bytes: int, read_only: bool = True,
+    ) -> GitBytesResult:
+        """Bounded raw output through the same process runner and timeout machinery."""
+        if type(max_bytes) is not int or max_bytes < 0:
+            raise ValueError("Invalid byte output limit")
+        return self.run(args, cwd=cwd, timeout=timeout, check=check,
+                        _byte_limit=max_bytes, _read_only=read_only)
+
     def run(
         self,
         args: Sequence[str],
@@ -112,7 +132,9 @@ class GitRunner:
         timeout: float | None = None,
         stdin_data: str | bytes | None = None,
         check: bool = True,
-    ) -> GitResult:
+        _byte_limit: int | None = None,
+        _read_only: bool = False,
+    ) -> GitResult | GitBytesResult:
         """Запускает ``git <args>`` и возвращает результат.
 
         :param args: аргументы Git без самого ``git``; каждый элемент — отдельный
@@ -155,6 +177,11 @@ class GitRunner:
             "timeout": self._default_timeout if timeout is None else timeout,
             "shell": False,
         }
+        if _read_only:
+            kwargs["env"].update(GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1",
+                                 GIT_ALLOW_PROTOCOL="")
+        if _byte_limit is not None:
+            kwargs["_output_limit"] = _byte_limit
         if stdin_data is None:
             kwargs["stdin"] = subprocess.DEVNULL
         else:
@@ -172,8 +199,10 @@ class GitRunner:
             completed = self._process_runner(command, **kwargs)
         except subprocess.TimeoutExpired as exc:
             duration_ms = _elapsed_ms(started)
-            stdout = _decode(exc.stdout)
+            stdout = "" if _byte_limit is not None else _decode(exc.stdout)
             stderr = _decode(exc.stderr)
+            if _byte_limit is not None:
+                stderr = redact(stderr)
             log_git_failure(
                 command[1:],
                 cwd=working_dir,
@@ -212,6 +241,17 @@ class GitRunner:
             raise GitLaunchError(f"Failed to start Git process: {exc}", command=command) from exc
 
         duration_ms = _elapsed_ms(started)
+        if _byte_limit is not None:
+            raw = completed.stdout or b""
+            stderr = redact(_decode(completed.stderr))
+            if len(raw) > _byte_limit:
+                raise GitReadLimitError(_byte_limit, "bytes", command=command)
+            log_git_call(command[1:], cwd=working_dir, duration_ms=duration_ms,
+                         returncode=completed.returncode, stdin_used=stdin_used, stderr=stderr)
+            if check and completed.returncode:
+                raise GitCommandError(completed.returncode, command=command, stderr=stderr)
+            return GitBytesResult(command=tuple(command), returncode=completed.returncode,
+                                  stdout=raw, stderr=stderr)
         result = GitResult(
             command=tuple(command),
             returncode=completed.returncode,
@@ -239,10 +279,32 @@ class GitRunner:
     def _run_process(
         command: list[str], *, timeout: float | None, input: bytes | None = None, **kwargs: Any
     ) -> subprocess.CompletedProcess[bytes]:
+        limit = kwargs.pop("_output_limit", None)
         if input is not None:
             kwargs["stdin"] = subprocess.PIPE
         if sys.platform == "win32":
-            return GitRunner._run_windows(command, timeout, input, kwargs)
+            return GitRunner._run_windows(command, timeout, input, kwargs, limit)
+        if limit is not None:
+            # Spool to bounded reads rather than retaining unbounded pipe output.
+            with TemporaryFile() as stdout, TemporaryFile() as stderr:
+                kwargs.update(stdout=stdout, stderr=stderr)
+                with subprocess.Popen(command, start_new_session=True, **kwargs) as process:
+                    try:
+                        GitRunner._wait_bounded(process, stdout, timeout, limit, command)
+                    except (subprocess.TimeoutExpired, GitReadLimitError) as error:
+                        try:
+                            os.killpg(process.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        process.wait(timeout=_TREE_CLEANUP_TIMEOUT_SECONDS)
+                        stderr.seek(0)
+                        if isinstance(error, subprocess.TimeoutExpired):
+                            error.output, error.stderr = b"", stderr.read(65536)
+                        raise
+                    stdout.seek(0)
+                    stderr.seek(0)
+                    return subprocess.CompletedProcess(command, process.returncode,
+                                                       stdout.read(limit + 1), stderr.read(65536))
         with subprocess.Popen(command, start_new_session=True, **kwargs) as process:
             try:
                 stdout, stderr = process.communicate(input, timeout=timeout)
@@ -260,7 +322,8 @@ class GitRunner:
 
     @staticmethod
     def _run_windows(
-        command: list[str], timeout: float | None, input_data: bytes | None, kwargs: dict[str, Any]
+        command: list[str], timeout: float | None, input_data: bytes | None, kwargs: dict[str, Any],
+        output_limit: int | None = None,
     ) -> subprocess.CompletedProcess[bytes]:
         job = None
         try:
@@ -291,7 +354,10 @@ class GitRunner:
                             except OSError:
                                 process.kill()
                                 raise
-                        process.communicate(input_data, timeout=timeout)
+                        if output_limit is None:
+                            process.communicate(input_data, timeout=timeout)
+                        else:
+                            GitRunner._wait_bounded(process, stdout, timeout, output_limit, command)
                     except subprocess.TimeoutExpired as error:
                         if job is not None:
                             job.close()
@@ -303,7 +369,8 @@ class GitRunner:
                             process.kill()
                         stdout.seek(0)
                         stderr.seek(0)
-                        error.output, error.stderr = stdout.read(), stderr.read()
+                        error.output = stdout.read() if output_limit is None else b""
+                        error.stderr = stderr.read() if output_limit is None else stderr.read(65536)
                         raise
                     except BaseException:
                         if job is not None:
@@ -321,11 +388,30 @@ class GitRunner:
                     stdout.seek(0)
                     stderr.seek(0)
                     return subprocess.CompletedProcess(
-                        command, process.returncode, stdout.read(), stderr.read()
+                        command, process.returncode,
+                        stdout.read() if output_limit is None else stdout.read(output_limit + 1),
+                        stderr.read() if output_limit is None else stderr.read(65536),
                     )
         finally:
             if job is not None:
                 job.close()
+
+    @staticmethod
+    def _wait_bounded(process, stdout, timeout, limit, command):
+        """Stop an overlong raw read promptly; raw requests have closed stdin."""
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            if os.fstat(stdout.fileno()).st_size > limit:
+                raise GitReadLimitError(limit, "bytes", command=command)
+            if process.poll() is not None:
+                return
+            remaining = 0.05 if deadline is None else deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(command, timeout)
+            try:
+                process.wait(timeout=min(0.05, remaining))
+            except subprocess.TimeoutExpired:
+                continue
 
     @staticmethod
     def _taskkill_tree(pid: int) -> None:

@@ -55,6 +55,8 @@ from .lease_push import parse_outcome, push_arguments, read_lease
 from git_visualizer.domain.models.lease import LeasePreview, LeasePushOutcome
 from git_visualizer.domain.models.reflog import ReflogEntry, validate_recovery_target
 from git_visualizer.infrastructure.git.reflog import parse_reflog, read_arguments
+from git_visualizer.infrastructure.git.snapshot import LocalObjectReader
+from git_visualizer.domain.models.snapshot import TreeEntry, require_oid
 from git_visualizer.infrastructure.git.git_errors import ReflogCommitUnavailableError
 from git_visualizer.domain.models.commit import is_full_commit_hash
 from git_visualizer.domain.models.discard import DiscardState, DiscardStateChangedError
@@ -1390,6 +1392,16 @@ class GitRepository:
 
     def reset_to_commit(self, *, oid: str, mode: ResetMode, timeout: float) -> None:
         self._run(reset_arguments(oid, mode), timeout=timeout)
+
+    def list_tree(self, *, oid: str, timeout: float) -> tuple[TreeEntry, ...]:
+        require_oid(oid)
+        return LocalObjectReader(self._runner, self._path, timeout).list_tree(oid)
+
+    def read_blob(self, *, oid: str, max_bytes: int, timeout: float) -> bytes:
+        require_oid(oid)
+        if type(max_bytes) is not int or max_bytes < 0:
+            raise ValueError("Invalid byte limit")
+        return LocalObjectReader(self._runner, self._path, timeout).read_blob(oid, max_bytes)
 
     def read_reflog(self, *, skip: int, limit: int, timeout: float) -> tuple[ReflogEntry, ...]:
         args = read_arguments(skip, limit)
