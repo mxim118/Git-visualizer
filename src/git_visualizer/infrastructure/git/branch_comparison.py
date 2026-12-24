@@ -3,7 +3,7 @@ import re
 
 from git_visualizer.domain.enums import FileChangeType
 from git_visualizer.domain.models import ComparedFile, FileChange
-from git_visualizer.domain.models.branch import validate_branch_pair
+from git_visualizer.domain.models.branch import is_comparable_branch_ref, validate_branch_pair
 from git_visualizer.infrastructure.git.git_errors import (
     BranchPairUnavailable, GitOutputParseError, GitReadLimitError,
 )
@@ -38,11 +38,22 @@ def _records(raw: bytes, sep: bytes, command=()):
 
 def resolve_ref_pair(raw: bytes, refs: tuple[str, str], *, command=()) -> tuple[str, str]:
     validate_branch_pair(refs)
+    a, b = _resolve_refs(raw, refs, command=command)
+    return a, b
+
+
+def resolve_ref_tip(raw: bytes, ref: str, *, command=()) -> str:
+    if not is_comparable_branch_ref(ref):
+        raise ValueError("Invalid full branch ref")
+    return _resolve_refs(raw, (ref,), command=command)[0]
+
+
+def _resolve_refs(raw, refs, *, command):
     wanted = tuple(ref.encode("utf-8") for ref in refs)
     found = {}
     seen = set()
     for row in _records(raw, b"\n", command):
-        fields = row.split(b"\0")
+        fields = row.split(b"\0", 3)
         if len(fields) != 4 or fields[-1]:
             raise GitOutputParseError("Malformed ref record", command=command)
         name, oid, symref, _ = fields
@@ -53,9 +64,9 @@ def resolve_ref_pair(raw: bytes, refs: tuple[str, str], *, command=()) -> tuple[
         seen.add(name)
         if name in wanted and not symref:
             found[name] = oid.decode("ascii")
-    if len(found) != 2:
+    if len(found) != len(wanted):
         raise BranchPairUnavailable("Selected branch ref disappeared or is symbolic", command=command)
-    return found[wanted[0]], found[wanted[1]]
+    return tuple(found[name] for name in wanted)
 
 
 def _next(tokens, command):

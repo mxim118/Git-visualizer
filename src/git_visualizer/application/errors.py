@@ -381,6 +381,11 @@ class InvalidTagMessageError(ValueError):
 SEARCH_QUERY_EMPTY = "empty"
 SEARCH_QUERY_MULTILINE = "multiline"
 SEARCH_QUERY_TOO_LONG = "too_long"
+SEARCH_QUERY_NUL = "nul"
+SEARCH_QUERY_DATES = "dates"
+SEARCH_QUERY_BRANCH = "branch"
+SEARCH_QUERY_INVALID = "invalid"
+
 
 
 class InvalidSearchQueryError(ValueError):

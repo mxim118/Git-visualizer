@@ -19,6 +19,8 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from git_visualizer.application.errors import (
     AmendUnavailableError,
+    InvalidSearchQueryError,
+    SEARCH_QUERY_BRANCH,
     CherryPickUnavailableError,
     MergeUnavailableError,
     OperationWriteBlockedError,
@@ -67,6 +69,7 @@ from git_visualizer.domain.enums import IdentityScope
 from git_visualizer.domain.models.discard import DiscardPlan
 from git_visualizer.domain.models.branch import BranchTip, validate_branch_pair
 from git_visualizer.domain.models.comparison import BranchComparison
+from git_visualizer.domain.models.search import SearchFilters, SearchQuery
 from git_visualizer.domain.models.operation import REASON_AMBIGUOUS_MARKERS
 from git_visualizer.domain.models import (
     Branch,
@@ -134,6 +137,7 @@ class CommitSearchResults:
     has_more: bool
     skip: int
     append: bool
+    prepared_query: SearchQuery | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -363,6 +367,9 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         # Идентификатор поиска: новый запрос отменяет прежний, а его результат
         # (даже пришедший позже) не перезаписывает актуальную выдачу.
         self._search_id = 0
+        self._advanced_search_number = 0
+        self._advanced_search_pending = None
+        self._advanced_search_result = None
         # Идентификатор сравнения: новое сравнение (или сброс точки A) отменяет
         # результаты прежнего, включая diff файла.
         self._comparison_id = 0
@@ -466,6 +473,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         self._snapshot_file_sources(None)
         self.recovery_read_failed = False
         self.cancel_comparison()
+        self.cancel_search()
         self._session += 1
         self._repository = None
         self._workspace = None
@@ -741,8 +749,84 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         task.failed.connect(partial(self._handle_older_history_failed, session))
         return True
 
+    def cancel_search(self):
+        self._search_id += 1
+        self._advanced_search_number += 1
+        self._advanced_search_pending = None
+        self._advanced_search_result = None
+
+    def _search_advanced(self, query, *, skip: int, append: bool) -> bool:
+        repository = self._repository
+        if repository is None or not isinstance(query, (SearchFilters, SearchQuery)) or (not append and skip != 0):
+            return False
+        session = self._session
+        if append:
+            snapshot = self._advanced_search_result
+            if (not isinstance(query, SearchQuery) or snapshot is None
+                    or snapshot[:2] != (session, self._search_id)
+                    or snapshot[2] != query or snapshot[3] != skip or not snapshot[4]):
+                return False
+        else:
+            pending = self._advanced_search_pending
+            if pending is not None and pending[0] == session and pending[3:] == (query, skip, False):
+                return False
+            if isinstance(query, SearchFilters) and query.branch_ref is not None:
+                candidates = {branch.ref_name for branch in self._workspace.branches
+                              if branch.is_comparable} if self._workspace is not None else set()
+                if query.branch_ref not in candidates:
+                    self.cancel_search()
+                    self.search_failed.emit(TaskFailure.from_exception(InvalidSearchQueryError(SEARCH_QUERY_BRANCH)))
+                    return True
+            self.cancel_search()
+        if append and self._advanced_search_pending is not None:
+            return False
+        self._advanced_search_number += 1
+        search_id = self._search_id
+        ticket = (session, search_id, self._advanced_search_number, query, skip, append)
+        self._advanced_search_pending = ticket
+        key = f"advanced_search:{session}:{id(self)}"
+        self.search_started.emit()
+
+        def current():
+            return (self._session == session and self._search_id == search_id
+                    and self._advanced_search_pending == ticket)
+
+        def publish(result, error=False):
+            if not current():
+                return
+            self._advanced_search_pending = None
+            if error:
+                self.search_failed.emit(result)
+                return
+            prepared, page = result
+            self._advanced_search_result = (session, search_id, prepared, skip + len(page.commits), page.has_more)
+            self.search_loaded.emit(CommitSearchResults(
+                query=prepared.text, commits=page.commits, has_more=page.has_more,
+                skip=skip, append=append, prepared_query=prepared,
+            ))
+
+        def start():
+            if not current():
+                return
+            task = self._runner.submit(partial(self._advanced_search_worker, repository, query, skip),
+                                       name="advanced-search", key=key)
+            if task is None:
+                active = self._runner.active_task(key)
+                if active is not None:
+                    active.finished.connect(lambda: QTimer.singleShot(0, start))
+                return
+            task.succeeded.connect(publish)
+            task.failed.connect(lambda failure: publish(failure, True))
+        start()
+        return True
+
+    def _advanced_search_worker(self, repository: Repository, query, skip: int):
+        prepared = (self._history_service.prepare_advanced_search(repository, query)
+                    if isinstance(query, SearchFilters) else query)
+        return prepared, self._history_service.search_commits(repository, query=prepared, skip=skip)
+
     def search_commits(
-        self, query: str, *, skip: int = 0, append: bool = False
+        self, query: str | SearchFilters | SearchQuery, *, skip: int = 0, append: bool = False
     ) -> bool:
         """Запускает поиск коммитов по сообщениям в фоновой задаче (FR-HIST-09).
 
@@ -758,11 +842,13 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         :return: ``True``, если задача поставлена; ``False`` — репозиторий не
             открыт или запрос этой страницы уже выполняется.
         """
+        if not isinstance(query, str):
+            return self._search_advanced(query, skip=skip, append=append)
         repository = self._repository
         if repository is None:
             return False
         if not append:
-            self._search_id += 1
+            self.cancel_search()
         search_id = self._search_id
         session = self._session
         # Запрос как есть: проверку и нормализацию выполняет Application до Git.
@@ -801,6 +887,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         self._snapshot_file_sources(None)
         self.recovery_read_failed = False
         self.cancel_comparison()
+        self.cancel_search()
         self._session += 1
         self._repository = None
         self._workspace = None
@@ -2617,6 +2704,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
             return False
         if self._branch_comparison_ticket is not None or self._branch_comparison_result is not None:
             self.cancel_comparison()
+        self.cancel_search()
         self.history_loading.emit()
         task.succeeded.connect(partial(self._handle_workspace_loaded, session))
         task.failed.connect(partial(self._handle_load_failed, session))
@@ -3274,6 +3362,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         # Новая сессия отбрасывает результаты прежних фоновых задач: они относятся
         # к устаревшему HEAD (например, открытый diff старого коммита).
         self.cancel_comparison()
+        self.cancel_search()
         self._session += 1
         session = self._session
         self._branch_review_ticket = self._recovery_ticket = self._reset_preview = None

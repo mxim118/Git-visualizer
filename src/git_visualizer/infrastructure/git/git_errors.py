@@ -371,6 +371,10 @@ class GitReadLimitError(GitError):
         super().__init__(f"Git output exceeds {limit} {unit}", command=command)
 
 
+class SearchPcreUnavailable(GitError):
+    """This Git build lacks PCRE for literal Unicode case-insensitive search."""
+
+
 class BranchPairUnavailable(GitError):
     """One of the selected full refs is missing, symbolic or not a local commit."""
 

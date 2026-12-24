@@ -58,9 +58,9 @@ from git_visualizer.infrastructure.git.reflog import parse_reflog, read_argument
 from git_visualizer.infrastructure.git.snapshot import LocalObjectReader
 from git_visualizer.infrastructure.git.branch_comparison import (
     COMPARISON_OUTPUT_BYTES, REF_PAIR_ARGUMENTS, parse_comparison_names,
-    reconcile_comparison_counts, resolve_ref_pair,
+    reconcile_comparison_counts, resolve_ref_pair, resolve_ref_tip,
 )
-from git_visualizer.domain.models.branch import validate_branch_pair
+from git_visualizer.domain.models.branch import is_comparable_branch_ref, validate_branch_pair
 from git_visualizer.infrastructure.git.blame import BLAME_OUTPUT_BYTES, blame_arguments, parse_blame
 from git_visualizer.domain.models.snapshot import BlameLine, TreeEntry, require_oid
 from git_visualizer.infrastructure.git.git_errors import ReflogCommitUnavailableError
@@ -82,6 +82,7 @@ from git_visualizer.infrastructure.git.git_errors import (
     GitReadLimitError,
     HistoricalParentUnavailable,
     BranchPairUnavailable,
+    SearchPcreUnavailable,
 )
 from git_visualizer.infrastructure.git.git_parser import (
     BRANCH_FORMAT,
@@ -155,10 +156,10 @@ def build_history_arguments(
     * ``--skip``/``--max-count`` применяются к уже отсортированному списку, поэтому
       ``--skip=N`` продолжает историю ровно с того места, где закончилась страница из
       ``N`` коммитов: страницы не пересекаются и не теряют коммитов (FR-HIST-07).
-    * ``--grep``, ``--fixed-strings``/``--perl-regexp`` и ``--regexp-ignore-case``
-      добавляются только при ``search``: поиск по сообщению коммита идёт по той же
-      области refs и тому же порядку, что и история (FR-HIST-09). Шаблон уже
-      подготовлен Application — пользовательский ввод не становится выражением.
+    * При ``search`` сообщение/автор используют общий литеральный режим
+      ``--fixed-strings``/``--perl-regexp``, даты — ``--since=@``/``--until=@``.
+      Фиксированный branch_oid заменяет только область refs; порядок, декорации
+      и формат истории сохраняются. Шаблоны уже подготовлены Application.
     * ``--decorate-refs`` — явный список декорируемых refs (``HEAD``, ветки,
       remote-tracking ветки, теги): настройка пользователя ``log.excludeDecoration``
       иначе молча скрывала бы ветки и теги в ``%D``; ``refs/stash`` отсекается тут
@@ -175,15 +176,29 @@ def build_history_arguments(
         raise ValueError(f"History limit must be positive, got {limit}")
     if skip < 0:
         raise ValueError(f"History skip must not be negative, got {skip}")
-    arguments = ["log", "--branches", "--remotes", "--tags"]
-    if include_head:
-        arguments.append("HEAD")
+    if search is not None and search.branch_oid is not None:
+        require_oid(search.branch_oid)
+        arguments = ["log", search.branch_oid]
+    else:
+        if search is not None and search.branch_ref is not None:
+            raise ValueError("Search branch has not been resolved to a fixed OID")
+        arguments = ["log", "--branches", "--remotes", "--tags"]
+        if include_head:
+            arguments.append("HEAD")
     arguments += ["--topo-order"]
     if search is not None:
-        # Один argv-элемент: пользовательский текст не собирается в shell-строку.
-        arguments.append(f"--grep={search.pattern}")
-        arguments.append("--perl-regexp" if search.is_regexp else "--fixed-strings")
-        arguments.append("--regexp-ignore-case")
+        if search.pattern:
+            arguments.append(f"--grep={search.pattern}")
+        if search.author_pattern:
+            arguments.append(f"--author={search.author_pattern}")
+        if search.pattern or search.author_pattern:
+            arguments.append("--perl-regexp" if search.is_regexp else "--fixed-strings")
+            arguments.append("--regexp-ignore-case")
+        for flag, seconds in (("--since", search.since), ("--until", search.until)):
+            if seconds is not None:
+                if type(seconds) is not int or seconds < 0:
+                    raise ValueError("Invalid search date boundary")
+                arguments.append(f"{flag}=@{seconds}")
     if skip:
         # Нулевой --skip не передаём: аргумент ничего не меняет и только шумит в логах.
         arguments.append(f"--skip={skip}")
@@ -1554,44 +1569,38 @@ class GitRepository:
     def search_commits(
         self, *, query: SearchQuery, limit: int, skip: int, timeout: float
     ) -> tuple[Commit, ...]:
-        """Коммиты, сообщение которых содержит запрос (FR-HIST-09).
-
-        Используется тот же ``build_history_arguments`` и тот же ``parse_history``,
-        что и у основной истории: набор refs (``--branches --remotes --tags`` и
-        ``HEAD`` только при ``has_head()``), ``--topo-order``, декорации, NUL и
-        случайный разделитель полей не меняются. Опции поиска
-        (``--grep``/``--fixed-strings`` или ``--perl-regexp``/``--regexp-ignore-case``)
-        добавляются до завершающего ``--``. ``--all`` не используется, поэтому
-        ``refs/stash`` и служебные коммиты в выдачу не попадают. Повреждённая запись
-        — ``GitOutputParseError``, а не молчаливый пропуск.
-
-        Не более ``limit`` коммитов после пропуска первых ``skip``: страницы поиска
-        продолжают друг друга в том же топологическом порядке, что и история.
-        Пустой кортеж — совпадений нет (в том числе в репозитории без коммитов).
-
-        Запускает два процесса Git: проверку ``HEAD`` и ``git log``.
-
-        :param query: проверенный Application запрос с готовым шаблоном ``--grep``.
-        :param timeout: таймаут запроса; передаётся в ``GitRunner`` явно.
-        :raises ValueError: ``limit`` меньше 1 или ``skip`` отрицателен.
-        :raises GitCommandError: команда Git завершилась с ошибкой.
-        :raises GitTimeoutError: поиск не уложился в ``timeout``.
-        :raises GitOutputParseError: вывод Git не соответствует ожидаемому формату.
-        """
+        """Literal search with optional fixed tip and committer-date bounds."""
         if limit < 1:
             raise ValueError(f"Search limit must be positive, got {limit}")
         if skip < 0:
             raise ValueError(f"Search skip must not be negative, got {skip}")
+        if query.branch_oid is not None:
+            require_oid(query.branch_oid)
+        elif query.branch_ref is not None:
+            raise ValueError("Search branch has not been resolved to a fixed OID")
+        reader = LocalObjectReader(self._runner, self._path, timeout)
+        include_head = False
+        if query.branch_oid is None:
+            head = reader.run(["rev-parse", "--verify", "-q", "HEAD"], limit=128, check=False)
+            if head.returncode not in (0, 1):
+                raise GitCommandError(head.returncode, command=head.command, stderr=head.stderr)
+            include_head = head.returncode == 0
         separator = new_history_separator()
         arguments = build_history_arguments(
-            include_head=self.has_head(),
-            limit=limit,
-            skip=skip,
-            separator=separator,
-            search=query,
-        )
-        result = self._run(arguments, timeout=timeout)
-        return parse_history(result.stdout, separator=separator, command=result.command)
+            include_head=include_head, limit=limit, skip=skip, separator=separator, search=query)
+        try:
+            result = reader.run(arguments, limit=64 * 1024 * 1024)
+        except GitCommandError as error:
+            stderr = error.stderr.lower()
+            if query.is_regexp and "perl-compatible regexes" in stderr and "not compiled" in stderr:
+                raise SearchPcreUnavailable("Git does not provide PCRE search support", command=error.command) from error
+            raise
+        raw = result.stdout
+        if raw and not raw.endswith(b"\0"):
+            raise GitOutputParseError("Missing final search record separator", command=result.command)
+        if raw.count(b"\0") > limit:
+            raise GitReadLimitError(limit, "commits", command=result.command)
+        return parse_history(raw.decode("utf-8", errors="replace"), separator=separator, command=result.command)
 
     def get_branches(self) -> tuple[Branch, ...]:
         """Локальные ветки и remote-tracking ветки (``git for-each-ref``, один процесс Git).
@@ -1608,6 +1617,17 @@ class GitRepository:
         """
         result = self._run(["for-each-ref", f"--format={BRANCH_FORMAT}", *BRANCH_PATTERNS])
         return parse_branches(result.stdout, command=result.command, raw_output=getattr(result, "raw_stdout", None))
+
+    def resolve_branch_ref(self, *, ref: str, timeout: float) -> str:
+        if not is_comparable_branch_ref(ref):
+            raise ValueError("Invalid full branch ref")
+        reader = LocalObjectReader(self._runner, self._path, timeout)
+        result = reader.run(REF_PAIR_ARGUMENTS, limit=COMPARISON_OUTPUT_BYTES)
+        oid = resolve_ref_tip(result.stdout, ref, command=result.command)
+        obj = reader.run(["cat-file", "-t", oid], limit=128, check=False)
+        if obj.returncode != 0 or obj.stdout != b"commit\n":
+            raise BranchPairUnavailable("Selected tip is not an available commit", command=obj.command)
+        return oid
 
     def resolve_branch_pair(self, *, refs: tuple[str, str], timeout: float) -> tuple[str, str]:
         validate_branch_pair(refs)

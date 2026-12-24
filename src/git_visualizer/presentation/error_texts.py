@@ -60,6 +60,7 @@ from git_visualizer.infrastructure.git.git_errors import (
     GitLocalReadUnavailable,
     HistoricalParentUnavailable,
     BranchPairUnavailable,
+    SearchPcreUnavailable,
     GitReadLimitError,
 )
 from git_visualizer.presentation.operation_texts import (
@@ -352,11 +353,15 @@ def user_message(error: BaseException) -> str:
         )
     if isinstance(error, GitLaunchError):
         return _GIT_LAUNCH_TEXT
+    if isinstance(error, SearchPcreUnavailable):
+        return "Эта сборка Git не поддерживает PCRE: буквальный поиск Unicode без учёта регистра недоступен. Используйте Git со встроенной поддержкой PCRE."
     if isinstance(error, BranchPairUnavailable):
         return "Одна из выбранных веток исчезла, стала символической ссылкой или её вершина недоступна локально. Обновите список веток и выберите их заново."
     if isinstance(error, GitReadLimitError):
         if error.unit == "files":
             return f"Изменено более {error.limit:,} файлов. Сравнение не показано, чтобы не выдавать неполный результат.".replace(",", " ")
+        if error.unit == "commits":
+            return f"Git вернул более {error.limit} коммитов для страницы; неполные данные не показаны."
         if error.unit == "bytes":
             return f"Результат Git превышает предел {error.limit:,} байт; неполные данные не показаны.".replace(",", " ")
         return f"Результат Git превышает предел {error.limit}; неполные данные не показаны."

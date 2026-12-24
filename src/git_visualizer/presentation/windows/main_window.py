@@ -63,7 +63,8 @@ from git_visualizer.domain.enums import IdentityScope
 from git_visualizer.domain.models.discard import DiscardPlan
 from git_visualizer.domain.models.branch import BranchTip, validate_branch_pair
 from git_visualizer.domain.models.comparison import BranchComparison
-from git_visualizer.infrastructure.git.git_errors import GitTimeoutError
+from git_visualizer.domain.models.search import SearchFilters, SearchQuery
+from git_visualizer.infrastructure.git.git_errors import GitTimeoutError, BranchPairUnavailable, SearchPcreUnavailable
 from git_visualizer.domain.models import (
     Branch,
     ChangedFile,
@@ -326,6 +327,7 @@ class _PendingReveal:
     commit_hash: str
     tag_ref: str | None = None
     blame_view: int | None = None
+    search_local_only: bool = False
 
     @property
     def is_blame(self) -> bool:
@@ -478,7 +480,10 @@ class MainWindow(QMainWindow):
         self._blame_history_read_view = None
         # Последний запрос поиска и признак наличия следующих страниц: запрос
         # сохраняется до смены репозитория (ТЗ 38.1 п. 8–9).
-        self._search_query: str | None = None
+        self._search_query: str | SearchQuery | None = None
+        self._search_submitted: str | SearchFilters | None = None
+        self._search_local_selecting = False
+        self._search_history_read_view: _PendingReveal | None = None
         self._search_has_more = False
         # Идёт обновление данных рабочей области: graph_ready может испускаться
         # синхронно внутри set_workspace_data, до восстановления положения графа.
@@ -891,6 +896,9 @@ class MainWindow(QMainWindow):
         )
         self.diff_overlay.close_requested.connect(self._close_file_diff)
         self.search_overlay.search_requested.connect(self._on_search_requested)
+        self.search_overlay.advanced_search_requested.connect(self._on_search_requested)
+        self.search_overlay.reset_requested.connect(self._on_search_reset_requested)
+        self.search_overlay.close_requested.connect(self._on_search_closed)
         self.search_overlay.load_more_requested.connect(
             self._on_search_load_more_requested
         )
@@ -1807,6 +1815,8 @@ class MainWindow(QMainWindow):
     def _on_history_loading(self) -> None:
         if self._branch_comparison_refs is not None:
             self._close_comparison_overlay()
+        self._cancel_search_view()
+        self.search_overlay.invalidate_results()
         self.workspace_page.graph_view.set_revert_disabled_reason("Загрузка истории…")
         self.workspace_page.set_busy(True)
         self.statusBar().showMessage("Загрузка истории…")
@@ -1830,6 +1840,8 @@ class MainWindow(QMainWindow):
         self._workspace_update_in_progress = True
         try:
             self.workspace_page.set_workspace_data(data)
+            self.search_overlay.set_branches(data.branches)
+            self.search_overlay.finish_refresh(True)
             if selection is not None:
                 graph.select_commit(selection, emit_signal=True)
             # Полная загрузка могла обогнать незавершённую догрузку страницы
@@ -1893,6 +1905,7 @@ class MainWindow(QMainWindow):
                 )
         self.workspace_page.set_busy(False)
         self.workspace_page.set_history_loading(False)
+        self.search_overlay.finish_refresh(False)
         self.statusBar().showMessage("Не удалось загрузить историю.")
         self._show_error("Не удалось загрузить историю", failure.exception)
 
@@ -1928,6 +1941,7 @@ class MainWindow(QMainWindow):
         узлов не меняются: восстанавливается только масштаб и положение окна.
         """
         self._blame_history_read_view = None
+        self._search_history_read_view = None
         previous_view = self.workspace_page.graph_view.view_state()
         loaded_before = self._loaded_commit_count()
         self._workspace_update_in_progress = True
@@ -1984,6 +1998,18 @@ class MainWindow(QMainWindow):
         pending = self._pending_reveal
         blame_read = self._blame_history_read_view
         self._blame_history_read_view = None
+        search_read = self._search_history_read_view
+        self._search_history_read_view = None
+        if search_read is not None and pending is not search_read:
+            # The search window reset, closed or changed its target while
+            # this page was running. Never show that obsolete page error.
+            if pending is not None:
+                QTimer.singleShot(0, self._continue_pending_reveal)
+            return
+        if blame_read is not None and (pending is None or pending.blame_view != blame_read):
+            if pending is not None:
+                QTimer.singleShot(0, self._continue_pending_reveal)
+            return
         self._pending_reveal = None
         if pending is not None and pending.is_blame:
             message = search_reveal_failed_text(pending.commit_hash[:12])
@@ -2030,7 +2056,7 @@ class MainWindow(QMainWindow):
         self._reset_file_history_state()
         self.workspace_page.clear_file_selection()
         self.commit_selected.emit(commit_hash)
-        if self._blame_selecting:
+        if self._blame_selecting or self._search_local_selecting:
             self._controller.load_commit_files(commit_hash, local_only=True)
         else:
             self._controller.load_commit_files(commit_hash)
@@ -4400,10 +4426,19 @@ class MainWindow(QMainWindow):
                 self._show_graph_screen()
                 self.statusBar().showMessage(search_reveal_success_text(short))
                 return
+            self._search_local_selecting = pending.search_local_only
+            try:
+                selected = graph.select_commit(commit_hash, emit_signal=True)
+                centered = graph.center_on_commit(commit_hash, ensure_visible=True)
+            finally:
+                self._search_local_selecting = False
+            if pending.search_local_only and (not selected or not centered):
+                self._finish_search_reveal(search_reveal_failed_text(short))
+                return
             self._pending_reveal = None
-            graph.select_commit(commit_hash, emit_signal=True)
-            graph.center_on_commit(commit_hash, ensure_visible=True)
+            self._cancel_search_view()
             self.search_overlay.hide_overlay()
+            self._show_graph_screen()
             message = search_reveal_success_text(short)
             self.statusBar().showMessage(message)
             return
@@ -4423,6 +4458,9 @@ class MainWindow(QMainWindow):
         if pending.is_blame:
             if self._controller.load_more_history(local_only=True):
                 self._blame_history_read_view = pending.blame_view
+        elif pending.search_local_only:
+            if self._controller.load_more_history(local_only=True):
+                self._search_history_read_view = pending
         else:
             self._controller.load_more_history()
 
@@ -4457,53 +4495,80 @@ class MainWindow(QMainWindow):
     # --- поиск коммитов (FR-HIST-09) ---
 
     def _open_search_overlay(self) -> None:
-        """Открывает немодальное окно поиска в верхней части левой панели."""
+        """Open the existing search; an already-open window keeps its state."""
         if self._controller.repository is None:
             self.statusBar().showMessage("Сначала откройте репозиторий.")
             return
-        if self.workspace_page.workspace_data is None:
-            self.statusBar().showMessage(
-                "Данные репозитория ещё загружаются: повторите через мгновение."
-            )
+        data = self.workspace_page.workspace_data
+        if data is None:
+            self.statusBar().showMessage("Данные репозитория ещё загружаются: повторите через мгновение.")
             return
+        if self.search_overlay.isHidden():
+            self._cancel_search_view()
+            self.search_overlay.set_branches(data.branches)
         self.search_overlay.show_overlay()
 
-    def _reset_search(self) -> None:
-        """Сбрасывает запрос и результаты поиска при смене/закрытии репозитория."""
+    def _cancel_search_view(self) -> None:
+        self._controller.cancel_search()
         self._search_query = None
+        self._search_submitted = None
         self._search_has_more = False
+        pending = self._pending_reveal
+        if pending is not None and not pending.is_tag and not pending.is_blame:
+            self._pending_reveal = None
+
+    def _reset_search(self) -> None:
+        """Clear fields/results on repository close/change."""
+        self._cancel_search_view()
+        self._search_history_read_view = None
         self.search_overlay.reset()
 
-    def _on_search_requested(self, query: str) -> None:
-        """Запускает новый поиск; прежний переход и его результаты отменяются."""
-        # Новый поиск отменяет отложенный переход (ТЗ 39.2 п. 6).
+    def _on_search_reset_requested(self) -> None:
+        self._cancel_search_view()
+        self.statusBar().showMessage("Фильтры и результаты поиска сброшены.")
+
+    def _on_search_closed(self) -> None:
+        self._cancel_search_view()
+        def restore_focus():
+            if self.search_overlay.isHidden() and self.workspace_page.isVisible():
+                self.workspace_page.details_panel.search_button.setFocus()
+        restore_focus()
+        QTimer.singleShot(0, restore_focus)
+
+    def _on_search_requested(self, query: str | SearchFilters) -> None:
+        """New query cancels old selection/reveal, even if a worker is still running."""
+        advanced = isinstance(query, SearchFilters)
+        if (advanced and self._search_submitted == query and self._search_query is None
+                and self.search_overlay.is_loading):
+            return
         self._cancel_pending_blame(message="Переход отменён новым поиском.")
         self._pending_reveal = None
-        self._search_query = query
+        self._search_submitted = query
+        self._search_query = query if isinstance(query, str) else None
         self._search_has_more = False
-        self.search_overlay.set_searching()
+        self.search_overlay.set_searching(advanced=advanced)
         if not self._controller.search_commits(query):
-            message = "Не удалось начать поиск: репозиторий закрыт."
+            message = "Не удалось начать поиск. Проверьте репозиторий и выбранную ветку."
             self.search_overlay.set_error(message)
             self.statusBar().showMessage(message)
 
     def _on_search_started(self) -> None:
-        self.statusBar().showMessage("Поиск по сообщениям коммитов…")
+        self.statusBar().showMessage("Поиск коммитов…")
 
     def _on_search_loaded(self, results: CommitSearchResults) -> None:
-        self._search_query = results.query
+        self._search_query = results.prepared_query if results.prepared_query is not None else results.query
         self._search_has_more = results.has_more
         self.search_overlay.set_results(
-            results.commits,
-            query=results.query,
-            has_more=results.has_more,
-            append=results.append,
+            results.commits, query=results.query, has_more=results.has_more, append=results.append,
+            prepared=results.prepared_query,
         )
         if results.append:
             message = f"Найдено коммитов: {self.search_overlay.result_count}."
         elif results.commits:
             suffix = " Есть ещё результаты." if results.has_more else ""
             message = f"Найдено коммитов: {len(results.commits)}.{suffix}"
+        elif results.prepared_query is not None:
+            message = "По заданным фильтрам ничего не найдено."
         else:
             message = f"По запросу «{results.query}» ничего не найдено."
         self.statusBar().showMessage(message)
@@ -4511,18 +4576,22 @@ class MainWindow(QMainWindow):
     def _on_search_failed(self, failure: TaskFailure) -> None:
         error = failure.exception
         if isinstance(error, InvalidSearchQueryError):
-            # Ошибка ввода видна прямо в окне поиска: Git не запускался.
             message = search_query_error_text(error)
-            self.search_overlay.set_error(message)
-            self.statusBar().showMessage(message)
+        elif isinstance(error, BranchPairUnavailable):
+            message = "Выбранная ветка исчезла, стала символической или её вершина недоступна. Обновите список веток."
+        elif isinstance(error, SearchPcreUnavailable):
+            message = user_message(error)
+        elif isinstance(error, GitTimeoutError) and isinstance(self._search_submitted, SearchFilters):
+            message = "Превышено время ожидания Git. Повторите поиск."
+        else:
+            self.search_overlay.set_error(user_message(error))
+            self.statusBar().showMessage("Не удалось выполнить поиск.")
+            self._show_error("Не удалось выполнить поиск", error)
             return
-        message = user_message(error)
         self.search_overlay.set_error(message)
-        self.statusBar().showMessage("Не удалось выполнить поиск.")
-        self._show_error("Не удалось выполнить поиск", error)
+        self.statusBar().showMessage(message)
 
     def _on_search_load_more_requested(self) -> None:
-        """Догружает следующую страницу результатов, добавляя её к показанным."""
         query = self._search_query
         if query is None or not self._search_has_more:
             return
@@ -4530,22 +4599,24 @@ class MainWindow(QMainWindow):
         self.search_overlay.set_loading_more(True)
         if not self._controller.search_commits(query, skip=skip, append=True):
             self.search_overlay.set_loading_more(False)
-            self.statusBar().showMessage("Поиск уже выполняется…")
+            self.statusBar().showMessage("Поиск уже выполняется или запрос устарел.")
 
     def _on_search_show_on_graph_requested(self, commit_hash: str) -> None:
-        """Переходит к найденному коммиту через общий отложенный механизм."""
+        """Reuse graph reveal with a local-only chain for an advanced result."""
         if self.workspace_page.workspace_data is None:
-            self.statusBar().showMessage(
-                "Данные репозитория ещё загружаются: повторите через мгновение."
-            )
+            self.statusBar().showMessage("Данные репозитория ещё загружаются: повторите через мгновение.")
+            return
+        local_only = isinstance(self._search_query, SearchQuery)
+        if local_only and not self.search_overlay.contains_commit(commit_hash):
+            self.statusBar().showMessage("Выберите результат текущего поиска.")
             return
         self._show_graph_screen()
-        # Новый переход отменяет прежний: цель заменяется (ТЗ 39.2 п. 6).
         self._cancel_pending_blame(message="Переход отменён новым запросом.")
-        self._pending_reveal = _PendingReveal(commit_hash=commit_hash)
+        self._pending_reveal = _PendingReveal(commit_hash=commit_hash, search_local_only=local_only)
         self.search_overlay.set_revealing()
-        message = search_reveal_progress_text(self._loaded_commit_count())
-        self.statusBar().showMessage(message)
+        if self.search_overlay.isVisible():
+            self.search_overlay.setFocus()
+        self.statusBar().showMessage(search_reveal_progress_text(self._loaded_commit_count()))
         self._continue_pending_reveal()
 
     def _confirm_delete_tag(self, tag: Tag) -> bool:

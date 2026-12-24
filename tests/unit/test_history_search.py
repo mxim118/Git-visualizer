@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -301,8 +302,20 @@ class RecordingRunner:
         return GitResult(command=("git", *args), returncode=0, stdout="", stderr="")
 
 
+@pytest.fixture
+def local_search_reader(monkeypatch):
+    class Reader:
+        def __init__(self, runner, path, timeout):
+            self.runner, self.path, self.timeout = runner, path, timeout
+        def run(self, args, *, limit, check=True):
+            result = self.runner.run(args, cwd=self.path, timeout=self.timeout, check=check)
+            return SimpleNamespace(stdout=result.stdout.encode("utf-8"), returncode=result.returncode,
+                                   command=result.command, stderr=result.stderr)
+    monkeypatch.setattr("git_visualizer.infrastructure.git.git_repository.LocalObjectReader", Reader)
+
+
 def test_repository_search_uses_the_shared_builder_and_explicit_timeout(
-    tmp_path: Path,
+    tmp_path: Path, local_search_reader,
 ) -> None:
     runner = RecordingRunner(has_head=True)
     repository = GitRepository(runner, tmp_path)  # type: ignore[arg-type]
@@ -330,7 +343,7 @@ def test_repository_search_uses_the_shared_builder_and_explicit_timeout(
     assert "--all" not in log_arguments
 
 
-def test_repository_search_omits_head_without_commits(tmp_path: Path) -> None:
+def test_repository_search_omits_head_without_commits(tmp_path: Path, local_search_reader) -> None:
     runner = RecordingRunner(has_head=False)
     repository = GitRepository(runner, tmp_path)  # type: ignore[arg-type]
 

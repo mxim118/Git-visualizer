@@ -13,15 +13,23 @@
 передаётся как произвольное регулярное выражение.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import date, datetime, time, timedelta, tzinfo
 
 from git_visualizer.application.errors import (
     SEARCH_QUERY_EMPTY,
     SEARCH_QUERY_MULTILINE,
     SEARCH_QUERY_TOO_LONG,
+    SEARCH_QUERY_NUL,
+    SEARCH_QUERY_DATES,
+    SEARCH_QUERY_BRANCH,
+    SEARCH_QUERY_INVALID,
     InvalidSearchQueryError,
 )
 from git_visualizer.domain.models.reflog import ReflogEntry
+from git_visualizer.domain.models.search import SearchFilters
+from git_visualizer.domain.models.branch import is_comparable_branch_ref
+from git_visualizer.domain.models.snapshot import require_oid
 from git_visualizer.application.ports import GitRepositoryFactory
 from git_visualizer.domain.models import Commit, FileHistoryEntry, Repository, SearchQuery
 
@@ -61,37 +69,107 @@ _PCRE_QUOTE_START = "\\Q"
 _PCRE_QUOTE_END = "\\E"
 
 
-def prepare_search_query(query: str) -> SearchQuery:
-    """Проверяет запрос поиска и готовит литеральный шаблон для ``--grep``.
-
-    Правила ТЗ 39.1:
-
-    * CR/LF запрещены: запрос сопоставляется в пределах одной строки сообщения;
-    * ведущие и завершающие пробелы удаляются, внутренние сохраняются;
-    * пустой или пробельный запрос отклоняется до запуска Git;
-    * длина больше ``MAX_SEARCH_QUERY_LENGTH`` отклоняется до запуска Git;
-    * ASCII-запрос ищется литерально (``--fixed-strings``), а запрос с не-ASCII
-      символами — PCRE-литералом ``\\Q...\\E`` (``--perl-regexp``), потому что на
-      Git 2.23 ``--fixed-strings --regexp-ignore-case`` не находит кириллицу в
-      другом регистре (решение 66).
-
-    Пользовательский текст ни в одной ветке не становится произвольным
-    регулярным выражением: в PCRE он попадает только между ``\\Q`` и ``\\E``.
-
-    :raises InvalidSearchQueryError: запрос пуст, содержит CR/LF или слишком длинный.
-    """
-    if "\r" in query or "\n" in query:
+def _normalize_search_text(value: str) -> str:
+    if not isinstance(value, str):
+        raise InvalidSearchQueryError(SEARCH_QUERY_INVALID)
+    if "\0" in value:
+        raise InvalidSearchQueryError(SEARCH_QUERY_NUL)
+    if "\r" in value or "\n" in value:
         raise InvalidSearchQueryError(SEARCH_QUERY_MULTILINE)
-    text = query.strip()
-    if not text:
-        raise InvalidSearchQueryError(SEARCH_QUERY_EMPTY)
+    text = value.strip()
     if len(text) > MAX_SEARCH_QUERY_LENGTH:
-        raise InvalidSearchQueryError(
-            SEARCH_QUERY_TOO_LONG, max_length=MAX_SEARCH_QUERY_LENGTH
-        )
-    if text.isascii():
-        return SearchQuery(text=text, pattern=text, is_regexp=False)
-    return SearchQuery(text=text, pattern=_pcre_literal(text), is_regexp=True)
+        raise InvalidSearchQueryError(SEARCH_QUERY_TOO_LONG, max_length=MAX_SEARCH_QUERY_LENGTH)
+    try:
+        text.encode("utf-8")
+    except UnicodeError:
+        raise InvalidSearchQueryError(SEARCH_QUERY_INVALID) from None
+    return text
+
+
+def _search_literals(text: str, author: str) -> tuple[str, str, bool]:
+    regexp = not text.isascii() or not author.isascii()
+    # Git has one regexp mode for both filters: quote BOTH when either is Unicode.
+    return (_pcre_literal(text) if regexp and text else text,
+            _pcre_literal(author) if regexp and author else author, regexp)
+
+
+def search_date_bounds(date_from: date | None, date_to: date | None,
+                       *, zone: tzinfo | None = None) -> tuple[int | None, int | None]:
+    """Inclusive local calendar bounds; compute each midnight separately.
+
+    With no explicit zone, naive timestamp() uses the computer's local rules
+    for that date, not the current fixed UTC offset. An injected zone is useful
+    for deterministic DST tests; a day need not contain 24 hours.
+    """
+    if any(value is not None and type(value) is not date for value in (date_from, date_to)):
+        raise InvalidSearchQueryError(SEARCH_QUERY_DATES)
+    if date_from is not None and date_to is not None and date_from > date_to:
+        raise InvalidSearchQueryError(SEARCH_QUERY_DATES)
+    try:
+        def midnight(day):
+            return int(datetime.combine(day, time.min, tzinfo=zone).timestamp())
+        since = midnight(date_from) if date_from is not None else None
+        until = midnight(date_to + timedelta(days=1)) - 1 if date_to is not None else None
+    except (ValueError, OSError, OverflowError):
+        raise InvalidSearchQueryError(SEARCH_QUERY_DATES) from None
+    if (since is not None and since < 0 or until is not None and until < 0
+            or since is not None and until is not None and since > until):
+        raise InvalidSearchQueryError(SEARCH_QUERY_DATES)
+    return since, until
+
+
+def prepare_search_query(query: str, *, author: str = "", date_from: date | None = None,
+                         date_to: date | None = None, branch_oid: str | None = None,
+                         branch_ref: str | None = None, zone: tzinfo | None = None,
+                         _resolve_branch: bool = False) -> SearchQuery:
+    """Prepare a literal message/author query or any other nonempty filter."""
+    text, author = _normalize_search_text(query), _normalize_search_text(author)
+    since, until = search_date_bounds(date_from, date_to, zone=zone)
+    if branch_ref is not None and not is_comparable_branch_ref(branch_ref):
+        raise InvalidSearchQueryError(SEARCH_QUERY_BRANCH)
+    if branch_oid is not None:
+        try:
+            require_oid(branch_oid)
+        except ValueError:
+            raise InvalidSearchQueryError(SEARCH_QUERY_BRANCH) from None
+    elif branch_ref is not None and not _resolve_branch:
+        raise InvalidSearchQueryError(SEARCH_QUERY_BRANCH)
+    if not (text or author or since is not None or until is not None or branch_oid or branch_ref):
+        raise InvalidSearchQueryError(SEARCH_QUERY_EMPTY)
+    pattern, author_pattern, regexp = _search_literals(text, author)
+    return SearchQuery(text=text, pattern=pattern, is_regexp=regexp,
+                       author=author, author_pattern=author_pattern, since=since, until=until,
+                       branch_oid=branch_oid, branch_ref=branch_ref,
+                       date_from=date_from, date_to=date_to)
+
+
+def validate_prepared_search(query: SearchQuery) -> None:
+    """Reject malformed or nonliteral prepared values at the Application boundary."""
+    if not isinstance(query, SearchQuery):
+        raise InvalidSearchQueryError(SEARCH_QUERY_INVALID)
+    text, author = _normalize_search_text(query.text), _normalize_search_text(query.author)
+    if (text != query.text or author != query.author
+            or (query.pattern, query.author_pattern, query.is_regexp) != _search_literals(text, author)):
+        raise InvalidSearchQueryError(SEARCH_QUERY_INVALID)
+    if (any(value is not None and type(value) is not date for value in (query.date_from, query.date_to))
+            or query.date_from is not None and query.since is None
+            or query.date_to is not None and query.until is None
+            or query.date_from is not None and query.date_to is not None and query.date_from > query.date_to):
+        raise InvalidSearchQueryError(SEARCH_QUERY_DATES)
+    if any(value is not None and (type(value) is not int or value < 0)
+           for value in (query.since, query.until)):
+        raise InvalidSearchQueryError(SEARCH_QUERY_DATES)
+    if query.since is not None and query.until is not None and query.since > query.until:
+        raise InvalidSearchQueryError(SEARCH_QUERY_DATES)
+    if query.branch_ref is not None and (not is_comparable_branch_ref(query.branch_ref) or query.branch_oid is None):
+        raise InvalidSearchQueryError(SEARCH_QUERY_BRANCH)
+    if query.branch_oid is not None:
+        try:
+            require_oid(query.branch_oid)
+        except ValueError:
+            raise InvalidSearchQueryError(SEARCH_QUERY_BRANCH) from None
+    if not (text or author or query.since is not None or query.until is not None or query.branch_oid):
+        raise InvalidSearchQueryError(SEARCH_QUERY_EMPTY)
 
 
 def _pcre_literal(text: str) -> str:
@@ -189,20 +267,37 @@ class HistoryService:
             has_more=len(requested) > limit,
         )
 
+    def prepare_advanced_search(
+        self, repository: Repository, filters: SearchFilters,
+        *, timeout: float = DEFAULT_SEARCH_TIMEOUT_SECONDS,
+    ) -> SearchQuery:
+        # Validate all user fields before any ref resolution. Resolve a branch
+        # only when beginning a new query; every page receives the same model.
+        query = prepare_search_query(
+            filters.text, author=filters.author, date_from=filters.date_from,
+            date_to=filters.date_to, branch_ref=filters.branch_ref, _resolve_branch=True,
+        )
+        if filters.branch_ref is not None:
+            git = self._git_repository_factory(repository.path)
+            tip = git.resolve_branch_ref(ref=filters.branch_ref, timeout=timeout)
+            query = replace(query, branch_oid=tip)
+        validate_prepared_search(query)
+        return query
+
     def search_commits(
         self,
         repository: Repository,
         *,
-        query: str,
+        query: str | SearchQuery,
         limit: int = SEARCH_RESULT_LIMIT,
         skip: int = 0,
         timeout: float = DEFAULT_SEARCH_TIMEOUT_SECONDS,
     ) -> HistoryPage:
-        """Страница коммитов, сообщение которых содержит ``query`` (FR-HIST-09).
+        """Страница поиска: строка прежнего сценария или фиксированный SearchQuery (FR-HIST-13).
 
-        Поиск идёт по полному сообщению (subject и body), без учёта регистра и по
-        буквальной подстроке, во всей доступной истории локальных веток,
-        remote-tracking веток, тегов и ``HEAD`` — не только по загруженному графу.
+        Строка по-прежнему ищется по subject/body во всех ветках, тегах и HEAD.
+        Подготовленный SearchQuery может дополнительно ограничить автора, даты
+        коммитера и ancestry фиксированной вершины, не загруженный граф.
         ``skip`` пропускает уже показанные результаты, поэтому следующая страница
         продолжает выдачу без пропусков и повторов. ``has_more`` считается тем же
         способом, что и у истории: у порта запрашивается ``limit + 1`` коммит.
@@ -211,7 +306,7 @@ class HistoryService:
         пользовательской настройки ``history/limit``. Пустая страница — совпадений
         нет, в том числе в репозитории без коммитов.
 
-        :param query: пользовательский ввод; проверяется до запуска Git.
+        :param query: прежняя пользовательская строка или неизменяемая подготовленная пара шаблонов/границ; проверяется до Git.
         :param timeout: таймаут запроса, передаётся в порт явно (ТЗ 37.4).
         :raises InvalidSearchQueryError: запрос пуст, содержит CR/LF или слишком длинный.
         :raises ValueError: ``limit`` меньше 1 или ``skip`` отрицателен.
@@ -221,7 +316,8 @@ class HistoryService:
             raise ValueError(f"Search limit must be positive, got {limit}")
         if skip < 0:
             raise ValueError(f"Search skip must not be negative, got {skip}")
-        prepared = prepare_search_query(query)
+        prepared = prepare_search_query(query) if isinstance(query, str) else query
+        validate_prepared_search(prepared)
         # На один коммит больше лимита: так видно, что страница не последняя.
         requested = self._git_repository_factory(repository.path).search_commits(
             query=prepared,
