@@ -474,3 +474,21 @@ def test_malformed_partial_patch_is_invalid(stderr: str) -> None:
     )
 
     assert error.kind is GitErrorKind.PATCH_INVALID
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_legacy_unrecognized_input_is_invalid_cached_patch(reverse):
+    command = ["git", "apply", "--cached"]
+    if reverse:
+        command.append("--reverse")
+    command.extend(("--check", "--recount", "-"))
+    stderr = "error: unrecognized input\n"
+    assert classify_command_error(stderr, command=command) is GitErrorKind.PATCH_INVALID
+    assert classify_command_error(stderr, command=["git", "fetch"]) is GitErrorKind.UNKNOWN
+
+
+@pytest.mark.parametrize("operation", ["add", "rename"])
+def test_legacy_duplicate_remote_is_classified_only_for_remote_management(operation):
+    stderr = "fatal: remote origin already exists.\n"
+    assert classify_command_error(stderr, command=["git", "remote", operation]) is GitErrorKind.REMOTE_ALREADY_EXISTS
+    assert classify_command_error(stderr, command=["git", "log"]) is GitErrorKind.UNKNOWN

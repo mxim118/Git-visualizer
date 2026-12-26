@@ -177,12 +177,15 @@ def test_raw_search_response_must_be_complete_and_bounded(monkeypatch,raw,expect
         def __init__(self,*args):pass
         def run(self,args,*,limit,check=True):
             calls.append(args)
+            if args[0] == "rev-parse":
+                return SimpleNamespace(stdout=OID.encode()+b"\n",command=tuple(args),returncode=0)
             return SimpleNamespace(stdout=raw,command=tuple(args),returncode=0)
     monkeypatch.setattr("git_visualizer.infrastructure.git.git_repository.LocalObjectReader",Reader)
     git=GitRepository(None,Path("repo"))
     with pytest.raises(expected):
         git.search_commits(query=prepare_search_query("",branch_oid=OID),limit=101,skip=0,timeout=120)
-    assert len(calls)==1 and calls[0][:3]==["log",OID,"--topo-order"]
+    assert calls[0]==["rev-parse","--verify","-q","HEAD"]
+    assert len(calls)==2 and calls[1][:3]==["log",OID,"--topo-order"]
 
 
 def test_no_pcre_is_explicit_failure_without_fallback(monkeypatch):
@@ -191,12 +194,14 @@ def test_no_pcre_is_explicit_failure_without_fallback(monkeypatch):
         def __init__(self,*args):pass
         def run(self,args,*,limit,check=True):
             calls.append(args)
+            if args[0] == "rev-parse":
+                return SimpleNamespace(stdout=OID.encode()+b"\n",command=tuple(args),returncode=0)
             raise GitCommandError(128,command=tuple(args),
                 stderr="fatal: cannot use Perl-compatible regexes when not compiled with USE_LIBPCRE")
     monkeypatch.setattr("git_visualizer.infrastructure.git.git_repository.LocalObjectReader",Reader)
     git=GitRepository(None,Path("repo"))
     with pytest.raises(SearchPcreUnavailable):
         git.search_commits(query=prepare_search_query("",author="Борис",branch_oid=OID),limit=101,skip=0,timeout=120)
-    assert len(calls)==1 and "--perl-regexp" in calls[0]
+    assert len(calls)==2 and "--perl-regexp" in calls[1]
     with pytest.raises(GitCommandError):
         git.search_commits(query=prepare_search_query("ascii",branch_oid=OID),limit=101,skip=0,timeout=120)

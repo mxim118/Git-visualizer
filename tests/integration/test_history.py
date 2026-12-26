@@ -644,3 +644,46 @@ def test_services_open_repository_and_load_history(make_repo: MakeRepo) -> None:
     assert [c.subject for c in page.commits] == ["commit 2", "commit 1", "commit 0"]
     assert page.commits[0].hash == repository.head_commit
     assert page.has_more is False
+
+
+def test_head_marker_in_local_history_and_branch_filtered_pages(make_repo, git, tmp_path):
+    from git_visualizer.application.services.history_service import prepare_search_query
+
+    repo = make_repo(commits=3)
+    tip = git(repo, "rev-parse", "HEAD").strip()
+    middle = git(repo, "rev-parse", "HEAD~1").strip()
+    root = git(repo, "rev-parse", "HEAD~2").strip()
+    git(repo, "checkout", "-q", "--detach", middle)
+    reader = GitRepository(GitRunner(), repo)
+    for local_only in (False, True):
+        for skip, expected in enumerate((tip, middle, root)):
+            (entry,) = reader.get_history(limit=1, skip=skip, local_only=local_only)
+            assert entry.hash == expected
+            assert entry.refs.count("HEAD") == int(expected == middle)
+
+    query = prepare_search_query("", branch_oid=tip)
+    for skip, expected in enumerate((tip, middle, root)):
+        (entry,) = reader.search_commits(query=query, limit=1, skip=skip, timeout=30)
+        assert entry.hash == expected
+        assert entry.refs.count("HEAD") == int(expected == middle)
+
+    other = tmp_path / "linked"
+    git(repo, "worktree", "add", "--detach", str(other), root)
+    linked = GitRepository(GitRunner(), other).get_history(limit=3, local_only=True)
+    assert [entry.hash for entry in linked if "HEAD" in entry.refs] == [root]
+    current = reader.get_history(limit=3, local_only=True)
+    assert [entry.hash for entry in current if "HEAD" in entry.refs] == [middle]
+
+
+def test_local_history_and_search_do_not_mark_head_on_unborn_branch(make_repo, git):
+    from git_visualizer.application.services.history_service import prepare_search_query
+
+    repo = make_repo(commits=2)
+    tip = git(repo, "rev-parse", "HEAD").strip()
+    git(repo, "checkout", "-q", "--orphan", "fresh")
+    reader = GitRepository(GitRunner(), repo)
+    assert all("HEAD" not in entry.refs for entry in reader.get_history(limit=3, local_only=True))
+    for query in (prepare_search_query("commit"), prepare_search_query("", branch_oid=tip)):
+        entries = reader.search_commits(query=query, limit=3, skip=0, timeout=30)
+        assert len(entries) == 2
+        assert all("HEAD" not in entry.refs for entry in entries)

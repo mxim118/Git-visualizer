@@ -187,6 +187,16 @@ def classify_command_error(
     ``:refs/tags/...`` и ``git fetch --tags``.
     """
     lowered = stderr.lower()
+    # Git 2.23 emits these older spellings. Match the actual subcommand and
+    # diagnostic line, not arbitrary stderr from unrelated Git operations.
+    lines = lowered.splitlines()
+    if tuple(command[1:3]) == ("apply", "--cached") and "error: unrecognized input" in lines:
+        return GitErrorKind.PATCH_INVALID
+    if tuple(command[1:3]) in (("remote", "add"), ("remote", "rename")) and any(
+        line.startswith("fatal: remote ") and line.endswith(" already exists.")
+        for line in lines
+    ):
+        return GitErrorKind.REMOTE_ALREADY_EXISTS
     if _is_remote_delete_push(command) and any(
         fragment in lowered for fragment in _REMOTE_DELETE_REJECTION_FRAGMENTS
     ):

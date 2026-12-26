@@ -45,8 +45,12 @@ def test_combined_filters_author_not_committer_dates_and_foreign_tag(make_repo,g
     wrong_author=commit_at(write,path,monkeypatch,tree,since+10,msg,parents=(lower,),
                            author="Someone Else",email="someone@example.invalid",committer="Борис")
     unicode_msg="Кириллица \\E *."
+    # Git 2.23 commit-tree trims a trailing dot from an author name. Keep the
+    # literal regex metacharacters inside the name so both fixture writers
+    # create the intended searchable text, then verify the actual metadata.
     by_email=commit_at(write,path,monkeypatch,tree,since+20,unicode_msg,parents=(wrong_author,),
-                       author="Name [literal].",email="author+edge@example.invalid")
+                       author="Name [literal]. Tail",email="author+edge@example.invalid")
+    assert git(path,"show","-s","--format=%an",by_email).strip()=="Name [literal]. Tail"
     regex_distractor=commit_at(write,path,monkeypatch,tree,since+30,unicode_msg,parents=(by_email,),
                                author="Name lX",email="other@example.invalid")
     upper=commit_at(write,path,monkeypatch,tree,until,msg,parents=(regex_distractor,))

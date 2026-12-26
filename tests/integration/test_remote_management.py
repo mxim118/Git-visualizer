@@ -395,3 +395,17 @@ def test_gui_remote_settings_add_edit_remove_updates_interface(
         if dialog is not None:
             dialog.close()
         window.close()
+
+
+def test_rename_to_existing_remote_preserves_configuration(make_repo, git):
+    path = make_repo()
+    repository = open_repository(path)
+    service = remote_service()
+    service.add_remote(repository, "origin", "https://example.invalid/one.git")
+    service.add_remote(repository, "fork", "https://example.invalid/two.git")
+    before = snapshot(git, path), (path / ".git" / "config").read_bytes()
+    with pytest.raises(GitCommandError) as raised:
+        service.edit_remote(repository, "fork", new_name="origin",
+                            url="https://example.invalid/changed.git")
+    assert raised.value.kind is GitErrorKind.REMOTE_ALREADY_EXISTS
+    assert (snapshot(git, path), (path / ".git" / "config").read_bytes()) == before

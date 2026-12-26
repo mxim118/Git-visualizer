@@ -135,6 +135,35 @@ _MARKER_KINDS: dict[str, GitOperationKind] = {
 }
 
 
+def _history_head_oid(reader: LocalObjectReader) -> str | None:
+    result = reader.run(["rev-parse", "--verify", "-q", "HEAD"], limit=128, check=False)
+    if result.returncode == 1:
+        return None
+    if result.returncode != 0:
+        raise GitCommandError(result.returncode, command=result.command, stderr=result.stderr)
+    oid = result.stdout.decode("ascii", errors="replace").strip()
+    if not is_full_commit_hash(oid):
+        raise GitOutputParseError("Invalid history HEAD OID", command=result.command)
+    return oid
+
+
+def _with_history_head(commits: tuple[Commit, ...], head_oid: str | None) -> tuple[Commit, ...]:
+    """Git 2.23 omits HEAD when the explicit decoration filter is used.
+
+    The already resolved full OID is authoritative for this history/search snapshot.
+    Keep all other allowed decorations and attach at most one HEAD, without
+    changing the result count, order or parent links. A filtered page need not
+    contain HEAD at all.
+    """
+    result = []
+    for commit in commits:
+        refs = tuple(ref for ref in commit.refs if ref != "HEAD")
+        if commit.hash == head_oid:
+            refs = ("HEAD", *refs)
+        result.append(replace(commit, refs=refs) if refs != commit.refs else commit)
+    return tuple(result)
+
+
 def build_history_arguments(
     *,
     include_head: bool,
@@ -1568,26 +1597,22 @@ class GitRepository:
         if skip < 0:
             raise ValueError(f"History skip must not be negative, got {skip}")
         reader = LocalObjectReader(self._runner, self._path, 30) if local_only else None
-        if reader is not None:
-            head = reader.run(["rev-parse", "--verify", "-q", "HEAD"], limit=128, check=False)
-            if head.returncode not in (0, 1):
-                raise GitCommandError(head.returncode, command=head.command, stderr=head.stderr)
-            include_head = head.returncode == 0
-        else:
-            include_head = self.has_head()
+        head_oid = _history_head_oid(reader) if reader is not None else self.get_head_commit()
         separator = new_history_separator()
         arguments = build_history_arguments(
-            include_head=include_head,
+            include_head=head_oid is not None,
             limit=limit,
             skip=skip,
             separator=separator,
         )
         if reader is not None:
             result = reader.run(arguments, limit=64 * 1024 * 1024)
-            return parse_history(result.stdout.decode("utf-8", errors="replace"),
-                                 separator=separator, command=result.command)
-        result = self._run(arguments)
-        return parse_history(result.stdout, separator=separator, command=result.command)
+            output = result.stdout.decode("utf-8", errors="replace")
+        else:
+            result = self._run(arguments)
+            output = result.stdout
+        commits = parse_history(output, separator=separator, command=result.command)
+        return _with_history_head(commits, head_oid)
 
     def search_commits(
         self, *, query: SearchQuery, limit: int, skip: int, timeout: float
@@ -1602,15 +1627,10 @@ class GitRepository:
         elif query.branch_ref is not None:
             raise ValueError("Search branch has not been resolved to a fixed OID")
         reader = LocalObjectReader(self._runner, self._path, timeout)
-        include_head = False
-        if query.branch_oid is None:
-            head = reader.run(["rev-parse", "--verify", "-q", "HEAD"], limit=128, check=False)
-            if head.returncode not in (0, 1):
-                raise GitCommandError(head.returncode, command=head.command, stderr=head.stderr)
-            include_head = head.returncode == 0
+        head_oid = _history_head_oid(reader)
         separator = new_history_separator()
         arguments = build_history_arguments(
-            include_head=include_head, limit=limit, skip=skip, separator=separator, search=query)
+            include_head=head_oid is not None, limit=limit, skip=skip, separator=separator, search=query)
         try:
             result = reader.run(arguments, limit=64 * 1024 * 1024)
         except GitCommandError as error:
@@ -1623,7 +1643,9 @@ class GitRepository:
             raise GitOutputParseError("Missing final search record separator", command=result.command)
         if raw.count(b"\0") > limit:
             raise GitReadLimitError(limit, "commits", command=result.command)
-        return parse_history(raw.decode("utf-8", errors="replace"), separator=separator, command=result.command)
+        commits = parse_history(raw.decode("utf-8", errors="replace"), separator=separator,
+                                command=result.command)
+        return _with_history_head(commits, head_oid)
 
     def get_branches(self) -> tuple[Branch, ...]:
         """Локальные ветки и remote-tracking ветки (``git for-each-ref``, один процесс Git).
