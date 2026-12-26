@@ -706,6 +706,7 @@ class TabbedMainWindow(QMainWindow):
             self.request_close_pane(self._tabs[index])
 
     def request_close_pane(self, pane: RepositoryPane) -> bool:
+        pane.cancel_manual_action("Вкладка закрывается.")
         pane.controller.cancel_pending_remote("Вкладка закрывается.")
         if not self.can_close_pane(pane):
             self.explain_close_refusal(pane)
@@ -796,6 +797,7 @@ class TabbedMainWindow(QMainWindow):
             return
         owners = [p for p in [*self._tabs, self._start_pane] if p is not None]
         for pane in owners:
+            pane.cancel_manual_action("Приложение закрывается.")
             pane.controller.cancel_pending_remote("Приложение закрывается.")
         if any(p.controller.write_in_progress for p in owners):
             self._active.action_problem("Дождитесь завершения записи перед выходом.", title="Приложение не закрыто")

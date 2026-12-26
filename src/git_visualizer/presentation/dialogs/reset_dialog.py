@@ -1,5 +1,6 @@
 """Explicit mode and single-use confirmation for Reset."""
 
+from git_visualizer.presentation.controllers.manual_action import dispatch_dialog_action
 from git_visualizer.presentation.widgets.action_feedback import show_action_feedback
 
 from PySide6.QtCore import Qt
@@ -124,6 +125,10 @@ class ResetDialog(QDialog):
         return box.exec() == QMessageBox.StandardButton.Ok
 
     def submit(self):
+        dispatch_dialog_action(self.controller, self, self._submit_now,
+                               lambda: (self.view, self.preview, self.word.text(), self.apply.isEnabled()))
+
+    def _submit_now(self):
         p = self.preview
         if not self.apply.isEnabled() or not p or not self.confirm(p):
             return

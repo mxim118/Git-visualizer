@@ -223,6 +223,10 @@ class UntrackedFileDeleteError(Exception):
         return "\n".join(lines)
 
 
+class ManualActionCancelled(ValueError):
+    """The deferred foreground action was revoked before any write."""
+
+
 class RemoteOperationValidationError(ValueError):
     """Операция с remote отклонена до запуска Git: состояние не менялось."""
 

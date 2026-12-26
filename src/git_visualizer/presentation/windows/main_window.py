@@ -84,6 +84,8 @@ from git_visualizer.domain.models import (
 from git_visualizer.presentation.comparison_texts import (
     format_comparison_summary,
 )
+from git_visualizer.presentation.controllers.manual_action import ManualActionGate
+from git_visualizer.application.errors import ManualActionCancelled
 from git_visualizer.presentation.controllers.partial_stage import (
     HunkSelection,
     PartialStageController,
@@ -527,6 +529,8 @@ class MainWindow(QMainWindow):
         self._operation_state: GitOperationState | None = None
         self.operation_dialog = GitOperationDialog(self)
 
+        self._manual_gate = ManualActionGate(self, self._controller)
+        self._controller.foreground_action_dispatch = self._manual_gate.run
         self._controller.remote_request_guard = self._remote_request_still_visible
         self._connect_signals()
         self.statusBar().showMessage("Проверка Git…")
@@ -545,6 +549,7 @@ class MainWindow(QMainWindow):
         """Hide owner-bound dialogs; invalidate write previews, not Git operations."""
         from shiboken6 import isValid
 
+        self.cancel_manual_action("Вкладка переключена. Ручной запрос отменён.")
         self._controller.cancel_pending_remote("Вкладка переключена. Повторите действие в нужной вкладке.")
         self._tab_hidden_dialogs.clear()
         visible = tuple(dialog for dialog in self.findChildren(QDialog) if dialog.isVisible())
@@ -593,6 +598,7 @@ class MainWindow(QMainWindow):
     def retire_tab(self) -> None:
         """Detach the view; pending readers retain their original controller until finished."""
         self._closing = True
+        self.cancel_manual_action("Вкладка закрывается.")
         self._tab_notifications.clear()
         self._tab_hidden_dialogs.clear()
         self._controller.close_repository()
@@ -621,6 +627,7 @@ class MainWindow(QMainWindow):
         идёт с живым событийным циклом и индикатором — окно не замирает до
         сетевого таймаута (120 с у Fetch/Pull/Push).
         """
+        self.cancel_manual_action("Окно закрывается.")
         self._controller.cancel_pending_remote("Окно закрывается.")
         if self._controller.confirmed_write_busy:
             self.action_problem("Дождитесь операции и обновления состояния.")
@@ -854,10 +861,14 @@ class MainWindow(QMainWindow):
         self.workspace_page.operation_write_blocked.connect(
             self._announce_operation_blocks_writes
         )
-        self.operation_dialog.mark_resolved_requested.connect(self._on_mark_resolved_requested)
-        self.operation_dialog.continue_requested.connect(self._on_operation_continue_requested)
-        self.operation_dialog.skip_requested.connect(self._on_operation_skip_requested)
-        self.operation_dialog.abort_requested.connect(self._on_operation_abort_requested)
+        self.operation_dialog.mark_resolved_requested.connect(
+            self._write_action(self._on_mark_resolved_requested, allow_operation=True, owner=self.operation_dialog))
+        self.operation_dialog.continue_requested.connect(
+            self._write_action(self._on_operation_continue_requested, allow_operation=True, owner=self.operation_dialog))
+        self.operation_dialog.skip_requested.connect(
+            self._write_action(self._on_operation_skip_requested, allow_operation=True, owner=self.operation_dialog))
+        self.operation_dialog.abort_requested.connect(
+            self._write_action(self._on_operation_abort_requested, allow_operation=True, owner=self.operation_dialog))
         self.operation_dialog.refresh_requested.connect(self._refresh_operation_dialog)
         self.operation_dialog.finished.connect(self._operation_dialog_finished)
         self.workspace_page.stash_tab_activated.connect(
@@ -1363,13 +1374,13 @@ class MainWindow(QMainWindow):
 
         dialog = RemoteSettingsDialog(remotes=data.remotes, parent=self)
         dialog.add_requested.connect(
-            self._write_action(self._on_remote_add_requested)
+            self._write_action(self._on_remote_add_requested, owner=dialog)
         )
         dialog.edit_requested.connect(
-            self._write_action(self._on_remote_edit_requested)
+            self._write_action(self._on_remote_edit_requested, owner=dialog)
         )
         dialog.remove_requested.connect(
-            self._write_action(self._on_remote_remove_requested)
+            self._write_action(self._on_remote_remove_requested, owner=dialog)
         )
         dialog.finished.connect(self._on_remote_settings_dialog_finished)
         self._remote_settings_dialog = dialog
@@ -1481,10 +1492,10 @@ class MainWindow(QMainWindow):
 
         dialog = IdentityDialog(parent=self)
         dialog.local_save_requested.connect(
-            self._write_action(self._on_local_identity_save_requested)
+            self._write_action(self._on_local_identity_save_requested, owner=dialog)
         )
         dialog.global_save_requested.connect(
-            self._write_action(self._on_global_identity_save_requested)
+            self._write_action(self._on_global_identity_save_requested, owner=dialog, exclusive=True)
         )
         dialog.finished.connect(self._on_identity_dialog_finished)
         self._identity_dialog = dialog
@@ -2926,23 +2937,63 @@ class MainWindow(QMainWindow):
 
     # --- незавершённая Git-операция: состояние и действия ---
 
-    def _write_action(self, handler):
+    def cancel_manual_action(self, reason):
+        self._manual_gate.cancel(reason)
+
+    def _manual_selection(self, owner):
+        page, panel = self.workspace_page, self.workspace_page.changes_panel
+        if owner is self.operation_dialog:
+            return (self._operation_state, owner._item_path(owner.conflicts_tree.currentItem()))
+        if owner is self._identity_dialog and owner is not None:
+            return tuple(w.text() for w in (owner.local_name_edit, owner.local_email_edit,
+                                             owner.global_name_edit, owner.global_email_edit))
+        if owner is not None and owner is self._remote_settings_dialog:
+            return (tuple(page.workspace_data.remotes) if page.workspace_data else (), owner.table.currentRow())
+        return (page.branches_panel.selected_branch, page.branches_panel.selected_tag,
+                self.selected_commit_hash, panel.selected_files, panel.selected_is_staged,
+                panel.selected_stash_entry, panel.stash_panel.message_edit.text(),
+                self.commit_overlay.message, self.commit_overlay.amend_head,
+                self.partial_stage.selection, page.top_bar.selected_remote, page.top_bar.include_tags)
+
+    def _write_action(self, handler, *, allow_operation=False, owner=None, exclusive=False):
         """Оборачивает действие записи проверкой активной операции.
 
         UI-проверка — дополнительная защита: Application повторно читает markers
         в фоновом worker непосредственно перед Git. При активной операции
         пользователь получает сообщение о блокировке в отдельном окне.
         """
+        network_handles_own_wait = handler.__name__ in {
+            "_on_fetch_requested", "_on_pull_requested", "_on_push_requested", "_on_tag_push_requested",
+        }
+        require_tree = handler.__name__ in {
+            "_on_stage_requested", "_on_stage_all_requested", "_on_discard_requested",
+            "_on_stash_create_requested", "_on_stash_pop_requested", "_on_stash_apply_requested",
+            "_on_branch_create_requested", "_on_branch_switch_requested", "_on_branch_track_requested",
+            "_on_branch_merge_requested", "_on_revert_requested", "_on_cherry_pick_requested",
+            "_on_hunk_action_requested", "_on_mark_resolved_requested", "_on_operation_continue_requested",
+            "_on_operation_skip_requested", "_on_operation_abort_requested",
+        }
         def guarded(*args, **kwargs):
-            if not self._active_tab():
+            if not self._active_tab() or self._controller.remote_request_waiting:
                 return None
-            if self._controller.remote_request_waiting:
-                return None
-            if operation_blocks_writes(self._operation_state):
+            if not allow_operation and operation_blocks_writes(self._operation_state):
                 self._announce_operation_blocks_writes()
                 return None
-            return handler(*args, **kwargs)
 
+            def execute():
+                if not self._active_tab():
+                    return None
+                if not allow_operation and operation_blocks_writes(self._operation_state):
+                    self._announce_operation_blocks_writes()
+                    return None
+                return handler(*args, **kwargs)
+
+            if network_handles_own_wait:
+                # The exact network transport permit from v0.7.1 remains in
+                # force. Only prevent another local sample during modal input.
+                return self._manual_gate.immediate(execute)
+            return self._manual_gate.run(execute, owner=owner, token=lambda: self._manual_selection(owner),
+                                         require_tree=require_tree, exclusive=exclusive)
         return guarded
 
     def _operation_dialog_finished(self, _result: int) -> None:
@@ -3389,6 +3440,10 @@ class MainWindow(QMainWindow):
         self._show_error("Не удалось подготовить отмену изменений", failure.exception)
 
     def _on_discard_prepared(self, plan: DiscardPlan) -> None:
+        self._manual_gate.run(lambda: self._confirm_prepared_discard(plan), require_tree=True,
+                              token=lambda: self._manual_selection(None))
+
+    def _confirm_prepared_discard(self, plan: DiscardPlan) -> None:
         if not self._active_tab():
             self.statusBar().showMessage("Подтверждение отменено при переключении вкладки.")
             return
@@ -3935,7 +3990,14 @@ class MainWindow(QMainWindow):
         if repository is None:
             return
 
+        manual_intent = self._manual_gate.current_intent
+
         def confirm(error: BaseException | None) -> None:
+            def actual():
+                confirm_now(error)
+            self._manual_gate.continue_intent(manual_intent, actual)
+
+        def confirm_now(error: BaseException | None) -> None:
             if not self._active_tab():
                 self.statusBar().showMessage("Подтверждение слияния отменено при переключении вкладки.")
                 return
@@ -5412,6 +5474,9 @@ class MainWindow(QMainWindow):
         message: str | None = None,
         init_suggestion_path: Path | None = None,
     ) -> None:
+        if isinstance(error, ManualActionCancelled):
+            self.action_problem(str(error), title="Ручной запрос отменён")
+            return
         if self._closing:
             # Ошибка фоновой операции при закрытии: диалог не открывается, иначе
             # он остановил бы завершение приложения. Технические подробности

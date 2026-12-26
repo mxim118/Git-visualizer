@@ -1,5 +1,6 @@
 """Modeless HEAD journal. The confirmed target is an OID, never a row index."""
 
+from git_visualizer.presentation.controllers.manual_action import dispatch_dialog_action
 from git_visualizer.presentation.widgets.window_style import ResponsiveActions, large_dialog_layout
 
 from git_visualizer.presentation.widgets.action_feedback import show_action_feedback
@@ -154,6 +155,10 @@ class ReflogDialog(QDialog):
         return box.exec() == QMessageBox.StandardButton.Ok
 
     def _restore(self):
+        dispatch_dialog_action(self.controller, self, self._restore_now,
+                               lambda: (self.view, self._oid(), self.recover.isEnabled()))
+
+    def _restore_now(self):
         if not self.recover.isEnabled():
             return
         oid = self._oid()

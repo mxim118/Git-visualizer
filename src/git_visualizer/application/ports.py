@@ -12,6 +12,7 @@ from git_visualizer.domain.enums import IdentityField, IdentityScope
 from git_visualizer.domain.models.discard import DiscardState
 from git_visualizer.domain.models.repository_location import RepositoryLocation
 from git_visualizer.domain.models.local_refresh import LocalRefs
+from git_visualizer.domain.models.manual_write import ManualWriteEvidence
 from git_visualizer.domain.models.auto_fetch import AutoFetchEvidence
 from git_visualizer.domain.models.reflog import ReflogEntry
 from git_visualizer.domain.models.snapshot import TreeEntry, BlameLine
@@ -51,6 +52,8 @@ class GitRepositoryPort(Protocol):
     def local_refresh_refs(self) -> LocalRefs: ...
 
     def remote_request_fingerprint(self) -> str: ...
+
+    def manual_write_evidence(self, changes: Sequence[ChangedFile], *, active: bool) -> ManualWriteEvidence: ...
 
     def finish_local_refresh(self) -> None: ...
 

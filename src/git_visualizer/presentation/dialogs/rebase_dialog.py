@@ -1,5 +1,6 @@
 """Confirmation for an ordinary, local rebase; no automatic retries."""
 
+from git_visualizer.presentation.controllers.manual_action import dispatch_dialog_action
 from git_visualizer.presentation.widgets.action_feedback import show_action_feedback
 
 from PySide6.QtCore import Qt, Signal
@@ -73,6 +74,10 @@ class RebaseDialog(QDialog):
         self.apply.setEnabled(not value.unnecessary)
 
     def submit(self):
+        dispatch_dialog_action(self.controller, self, self._submit_now,
+                               lambda: (self.view, self.preview, self.apply.isEnabled()))
+
+    def _submit_now(self):
         if not self.apply.isEnabled() or not self.preview:
             return
         if not self.controller.perform_branch_rebase(self.view, self.preview):

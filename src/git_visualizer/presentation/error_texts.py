@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from git_visualizer.application.errors import (
+    ManualActionCancelled,
     AmendUnavailableError,
     CherryPickUnavailableError,
     MergeUnavailableError,
@@ -175,6 +176,8 @@ def clone_user_message(error: BaseException, *, destination: str = "") -> str:
 
 def user_message(error: BaseException) -> str:
     """Понятное пользователю русское сообщение для известной ошибки."""
+    if isinstance(error, ManualActionCancelled):
+        return str(error)
     if isinstance(error, PathDoesNotExistError):
         return (
             f"Папка не найдена: «{error.path}». Проверьте путь и выберите "

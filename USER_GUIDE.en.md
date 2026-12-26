@@ -2,7 +2,7 @@
 
 > Russian version: [USER_GUIDE.md](USER_GUIDE.md)
 
-This guide covers Git Visualizer **v0.7.1**. The [README](README.en.md#installation) explains how to use the portable build or run from source.
+This guide covers Git Visualizer **v0.7.2**. The [README](README.en.md#installation) explains how to use the portable build or run from source.
 
 > Note: the application interface is currently in Russian. Interface element names in this
 > guide are English translations of the Russian labels.
@@ -11,7 +11,7 @@ This guide covers Git Visualizer **v0.7.1**. The [README](README.en.md#installat
 
 - The application runs on Windows 10/11 x64. Git 2.23 or newer is required in `PATH`; Python
   is not needed for the ready-made build.
-- Download the portable Windows ZIP from **Assets** on the [v0.7.1 release page](https://github.com/mxim118/Git-visualizer/releases/tag/v0.7.1).
+- Download the portable Windows ZIP from **Assets** on the [v0.7.2 release page](https://github.com/mxim118/Git-visualizer/releases/tag/v0.7.2).
   Extract the archive and run `GitVisualizer.exe` from the `GitVisualizer` folder.
 - On startup the application checks Git. If Git is not found or its version is lower than
   2.23, the start screen shows a message offering to install or update Git
@@ -652,6 +652,18 @@ re-read; an atomic rollback is not promised.
 
 ### Automatic local refresh
 
+Starting with v0.7.2, if a local read is in progress, an explicit manual action
+(branch/tag, stage/unstage, commit/amend, Stash, Git operation or configuration)
+can wait once for it to finish, for **up to 12 seconds**. The close button on the
+"Waiting for local refresh" notice cancels the request. Normal confirmations
+and safety checks still apply: changing the tab, selected context, HEAD, refs,
+index or operation state, or an inability to verify them, cancels the request.
+Actions affecting worktree files also require bounded content evidence; if that
+proof is unavailable (for example because of a large change), wait for refresh
+to finish and repeat the action manually. Actual competing writes and network
+operations are not queued.
+
+
 In **"Actions" → "Settings…"** on the start screen or in a repository tab,
 **"Automatically refresh local state"** is on by default. This is not Fetch: it only
 reads local data. Working-file and Git metadata changes and focus return schedule a
@@ -734,7 +746,7 @@ invoke Git repeatedly.
 
 ## 18. Limitations
 
-See [Known 0.7.1 limitations](README.en.md#known-071-limitations) for the full list.
+See [Known 0.7.2 limitations](README.en.md#known-072-limitations) for the full list.
 Pull uses fast-forward only. Partial Stage and Unstage operate on whole hunks. Resolve
 conflicts in an external editor. Manage an ordinary stopped rebase in the Git operation window; use Git for interactive rebases with editing, Bisect and other multi-step sequences.
 Windows display and DPI checks and external Git authentication are outside the automated

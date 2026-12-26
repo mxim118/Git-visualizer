@@ -9,7 +9,9 @@ The application opens up to 12 local working copies in tabs and shows local and
 remote-tracking branch history, commit details, diffs and working directory state.
 Common everyday operations are available without a terminal.
 
-> [Download the v0.7.1 portable build for Windows x64 (ZIP)](https://github.com/mxim118/Git-visualizer/releases/tag/v0.7.1)
+> [Download the v0.7.2 portable build for Windows x64 (ZIP)](https://github.com/mxim118/Git-visualizer/releases/tag/v0.7.2)
+
+**Fixed in v0.7.2:** manual branch, tag, index, commit, Stash, Git operation and configuration actions no longer mistake an in-progress local refresh for a competing write. The original interaction can wait up to 12 seconds before its normal confirmations and safety checks; an unknown or changed context cancels it. [Details](USER_GUIDE.en.md#automatic-local-refresh).
 
 **Fixed in v0.7.1:** regular Push and Push tag are no longer rejected as a network conflict merely because a local refresh is running. The original manual request can wait for up to 12 seconds and run once if its context is unchanged; it can also be cancelled. Actual competing operations are not queued. [Details](USER_GUIDE.en.md#fetch-pull-push).
 
@@ -55,10 +57,10 @@ Detailed usage is described in the [user guide](USER_GUIDE.en.md).
 
 ### Ready-made build (portable folder)
 
-The **v0.7.1** portable build for Windows 10/11 x64 comes as a `.zip` archive.
+The **v0.7.2** portable build for Windows 10/11 x64 comes as a `.zip` archive.
 It requires Git 2.23+ in `PATH`.
 
-- open [release v0.7.1](https://github.com/mxim118/Git-visualizer/releases/tag/v0.7.1);
+- open [release v0.7.2](https://github.com/mxim118/Git-visualizer/releases/tag/v0.7.2);
 - download the portable ZIP from **Assets** and unpack it into any folder — it
   contains the `GitVisualizer` folder with `GitVisualizer.exe`;
 - run `GitVisualizer.exe`; to move it to another machine, copy the whole folder.
@@ -135,7 +137,7 @@ temporary directory". The onedir build does not unpack anything at startup. Star
 a normal Explorer window or terminal. To rebuild after changes, just repeat the same
 command; the `build\` and `dist\` directories are in `.gitignore`.
 
-## Known 0.7.1 limitations
+## Known 0.7.2 limitations
 
 - **Tabs exist only for the current session.** At most 12; closing a tab with a draft requires confirmation, and a tab with a running write cannot be closed. Closing a view never aborts an in-progress Git operation.
 - **Drag and drop opens local working-copy directories only**, not files, URLs, UNC or network folders. More than 12 items rejects the whole batch; no staging, cloning, initialization or copying occurs.

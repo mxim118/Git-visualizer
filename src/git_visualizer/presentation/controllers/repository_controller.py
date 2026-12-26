@@ -21,6 +21,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from git_visualizer.application.errors import (
     RepositoryLocationChangedError,
+    ManualActionCancelled,
     AmendUnavailableError,
     InvalidSearchQueryError,
     SEARCH_QUERY_BRANCH,
@@ -420,6 +421,9 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         self._location: RepositoryLocation | None = None
         self._pending_remote: PendingRemoteRequest | None = None
         self._remote_permit: RemoteRequestPermit | None = None
+        self.foreground_action_waiting = False
+        self.foreground_action_depth = 0
+        self.foreground_action_dispatch = None
         self.remote_request_guard: Callable[[RemoteOperationContext], bool] = lambda _context: False
         self._remote_wait_timer = QTimer(self)
         self._remote_wait_timer.setSingleShot(True)
@@ -484,7 +488,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
     @property
     def write_in_progress(self) -> bool:
         scope = self.task_scope
-        return bool(self._pending_remote is not None or (scope and scope.has_writes()) or self.confirmed_write_busy
+        return bool(self.foreground_action_waiting or self.foreground_action_depth or self._pending_remote is not None or (scope and scope.has_writes()) or self.confirmed_write_busy
                     or self.recovery_busy or self.rebase_write_busy)
 
     def _set_location(self, location: RepositoryLocation | None) -> None:
@@ -943,7 +947,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
             self.recovery_busy = False
             self.recovery_finished.emit(view, target[0] if target else "", error, read_error)
         task.succeeded.connect(done)
-        task.failed.connect(lambda f: done((f.exception, f.exception, None)))
+        task.failed.connect(lambda f: done((f.exception, None if isinstance(f.exception, ManualActionCancelled) else f.exception, None)))
         return True
 
     def load_more_history(self, *, local_only: bool = False) -> bool:
@@ -1595,14 +1599,14 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
             on_checked(CherryPickUnavailableError("busy"))
             return
         write_key = self._write_key(repository)
-        if self._runner.is_running(write_key):
+        if self.has_nonlocal_blocker(write_key):
             on_checked(CherryPickUnavailableError("busy"))
             return
 
         def deliver(error: BaseException | None) -> None:
             if session != self._session:
                 return
-            if self._runner.is_running(write_key):
+            if self.has_nonlocal_blocker(write_key):
                 error = CherryPickUnavailableError("busy")
             on_checked(error)
 
@@ -1622,6 +1626,23 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
             "cherry-pick",
             lambda repository: self._commit_service.cherry_pick(repository, commit),
         )
+
+    def has_nonlocal_blocker(self, key) -> bool:
+        scope = self.task_scope
+        if scope is None:
+            return self._runner.is_running(key)
+        return any(t.writing or t.name != "local-refresh" for t in scope.blocking_tasks(key))
+
+    def foreground_blockers(self, *, exclusive=False):
+        if self.task_scope is None or self.repository is None:
+            return ()
+        return self.task_scope.blocking_tasks(self._write_key(self.repository, global_config=exclusive))
+
+    def verify_foreground_evidence(self, repository, location, fingerprint, snapshot, *,
+                                    require_tree=False, require_index=True):
+        self._repository_service.verify_location(location)
+        return self._local_refresh_service is not None and self._local_refresh_service.verify_manual_evidence(
+            repository, fingerprint, snapshot, require_tree=require_tree, require_index=require_index)
 
     def prepare_merge(
         self, source_ref: str, on_checked: Callable[[BaseException | None], None]
@@ -3010,9 +3031,12 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
                 source_fingerprint=source_fingerprint,
             )
             known_changes = result.changes if isinstance(result, PartialStageResult) else None
-            snapshot = self._operation_service.get_snapshot(
-                repository, known_changes=known_changes
-            )
+            if self.task_scope is not None:
+                snapshot = self._operation_service.get_snapshot(
+                    repository, known_changes=known_changes, include_manual_evidence=True)
+            else:
+                snapshot = self._operation_service.get_snapshot(
+                    repository, known_changes=known_changes)
             return result, snapshot
 
         task = self._runner.submit(
@@ -3405,7 +3429,10 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
     def _load_changes_with_revert_availability(
         self, repository: Repository
     ) -> tuple[GitOperationSnapshot, BaseException | None]:
-        snapshot = self._operation_service.get_snapshot(repository)
+        if self.task_scope is not None:
+            snapshot = self._operation_service.get_snapshot(repository, include_manual_evidence=True)
+        else:
+            snapshot = self._operation_service.get_snapshot(repository)
         if snapshot.state is None and not snapshot.changes:
             try:
                 self._commit_service.check_revert_destination(repository)

@@ -5,6 +5,7 @@ from functools import partial
 from PySide6.QtCore import QTimer
 
 from git_visualizer.domain.models.reset import ResetMode
+from git_visualizer.application.errors import ManualActionCancelled
 
 
 class ResetFlow:
@@ -122,5 +123,7 @@ class ResetFlow:
             self._confirmed_write_name = None
             finished(outcome, err, read_err)
         task.succeeded.connect(done)
-        task.failed.connect(lambda f: done((None, f.exception, f.exception, None)))
+        task.failed.connect(lambda f: done((None, f.exception,
+                                            None if isinstance(f.exception, ManualActionCancelled) else f.exception,
+                                            None)))
         return True

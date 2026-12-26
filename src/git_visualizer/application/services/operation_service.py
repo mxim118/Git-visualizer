@@ -15,7 +15,7 @@ Merge/Revert/Cherry-pick и обычный остановленный Rebase. В
   следующего шага Rebase отличается от отказа и от окончания переноса.
 """
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from git_visualizer.application.errors import (
     ConflictPathNotUnmergedError,
@@ -26,7 +26,8 @@ from git_visualizer.application.errors import (
 from git_visualizer.application.ports import GitRepositoryFactory
 from git_visualizer.domain.models import ChangedFile, Repository
 from git_visualizer.domain.models.discard import DiscardState
-from git_visualizer.infrastructure.git.git_errors import GitCommandError
+from git_visualizer.domain.models.manual_write import ManualWriteEvidence
+from git_visualizer.infrastructure.git.git_errors import GitCommandError, GitError
 from git_visualizer.domain.models.operation import (
     REASON_NO_STAGED_CHANGES,
     REASON_NOT_ACTIVE,
@@ -55,6 +56,7 @@ class GitOperationSnapshot:
     # Only for a stopped rebase: exact displayed tracked inputs to the confirmation.
     evidence: DiscardState | None = None
     head: str | None = None
+    manual_evidence: ManualWriteEvidence | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -93,7 +95,8 @@ class GitOperationService:
         return self._git_repository_factory(repository.path).has_operation_markers()
 
     def get_snapshot(
-        self, repository: Repository, *, known_changes: tuple[ChangedFile, ...] | None = None
+        self, repository: Repository, *, known_changes: tuple[ChangedFile, ...] | None = None,
+        include_manual_evidence: bool = False,
     ) -> GitOperationSnapshot:
         """Читает status и состояние операции, рассчитывает возможности.
 
@@ -121,8 +124,14 @@ class GitOperationService:
                 branch = evidence.branch if evidence else git.get_current_branch()
                 if not head or branch is not None:
                     state = GitOperationState(kind=GitOperationKind.UNKNOWN, reason=REASON_NOT_ALLOWED)
+        manual = None
+        if include_manual_evidence:
+            try:
+                manual = git.manual_write_evidence(changes, active=state is not None)
+            except (AttributeError, GitError, OSError, ValueError):
+                pass
         return GitOperationSnapshot(changes=changes, state=self._with_capabilities(state, changes),
-                                    evidence=evidence, head=head)
+                                    evidence=evidence, head=head, manual_evidence=manual)
 
     def ensure_writes_allowed(self, repository: Repository) -> None:
         """Проверяет отсутствие операции непосредственно перед записью.
@@ -183,7 +192,7 @@ class GitOperationService:
         # путь сохранён в ``ChangedFile.old_path`` только для отображения.
         git.stage_conflict_paths(paths=(entry.path,), timeout=self._timeout)
 
-        snapshot = self.get_snapshot(repository)
+        snapshot = self.get_snapshot(repository, include_manual_evidence=True)
         resolved = not any(
             change.is_conflicted and change.path == path
             for change in snapshot.changes
@@ -272,11 +281,11 @@ class GitOperationService:
         except GitCommandError as error:
             if state.rebase is None or error.returncode != 1:
                 raise
-            after = self.get_snapshot(repository)
+            after = self.get_snapshot(repository, include_manual_evidence=True)
             if not self._next_conflict(state, after):
                 raise
             return after
-        after = self.get_snapshot(repository)
+        after = self.get_snapshot(repository, include_manual_evidence=True)
         if after.state is not None and not self._next_conflict(state, after):
             raise OperationIncompleteError(after.state)
         return after
@@ -297,7 +306,7 @@ class GitOperationService:
 
     def _completed_snapshot(self, repository: Repository) -> GitOperationSnapshot:
         """Перечитывает состояние после команды и проверяет завершение."""
-        snapshot = self.get_snapshot(repository)
+        snapshot = self.get_snapshot(repository, include_manual_evidence=True)
         if snapshot.state is not None:
             raise OperationIncompleteError(snapshot.state)
         return snapshot

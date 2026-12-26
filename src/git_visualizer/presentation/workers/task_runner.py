@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import traceback
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from itertools import count
 from enum import Enum
@@ -410,6 +411,7 @@ class TaskRunnerScope:
         self.generation = 0
         self._read_guard: Callable[[], None] | None = None
         self._journal_repository: str | None = None
+        self._foreground_check = None
 
     def set_journal_repository(self, name: str | None) -> None:
         self._journal_repository = safe_repository_name(name)
@@ -420,6 +422,15 @@ class TaskRunnerScope:
 
     def set_read_guard(self, guard: Callable[[], None] | None) -> None:
         self._read_guard = guard
+
+    @contextmanager
+    def foreground_check(self, check):
+        previous = self._foreground_check
+        self._foreground_check = check
+        try:
+            yield
+        finally:
+            self._foreground_check = previous
 
     def _local(self, key: str) -> str:
         return f"tab:{self.owner_id}:{key}"
@@ -434,9 +445,13 @@ class TaskRunnerScope:
         guard = reservation.validate if reservation is not None else self._read_guard
         if name in {"git-environment", "open-repository", "probe-repository", "init-repository", "clone-repository"}:
             guard = reservation.validate if reservation is not None else None
-        if guard is not None:
+        foreground = (self._foreground_check() if self._foreground_check is not None and reservation is not None and reservation.writing else None)
+        if guard is not None or foreground is not None:
             def checked():
-                guard()
+                if guard is not None:
+                    guard()
+                if foreground is not None:
+                    foreground()
                 return work()
         else:
             checked = work

@@ -26,6 +26,30 @@ class LocalRefreshService:
     def __init__(self, factory):
         self._factory = factory
 
+    def verify_manual_evidence(self, repository, fingerprint, snapshot, *,
+                               require_tree=False, require_index=True):
+        """One last local-only proof under the normal write reservation."""
+        try:
+            view = self._factory(repository.path).local_refresh_view()
+            if (view.get_head_commit() != repository.head_commit
+                    or view.get_current_branch() != repository.current_branch
+                    or view.remote_request_fingerprint() != fingerprint):
+                return False
+            fresh = GitOperationService(lambda _path: view).get_snapshot(
+                repository, include_manual_evidence=True)
+            expected, actual = snapshot.manual_evidence, fresh.manual_evidence
+            view.finish_local_refresh()
+            if (fresh != snapshot or expected is None or actual is None
+                    or expected.operation != actual.operation or expected.identity != actual.identity
+                    or require_index and expected.index != actual.index
+                    or view.remote_request_fingerprint() != fingerprint
+                    or view.get_head_commit() != repository.head_commit
+                    or view.get_current_branch() != repository.current_branch):
+                return False
+            return not require_tree or (expected.worktree is not None and expected.worktree == actual.worktree)
+        except (GitError, OSError, ValueError):
+            return False
+
     def collect(self, baseline, previous_refs, diff_target, history_limit):
         view = self._factory(baseline.repository.path).local_refresh_view()
         factory = lambda path: view
@@ -61,7 +85,7 @@ class LocalRefreshService:
                 repo, limit=max(history_limit, len(baseline.commits)))
             updates.update(commits=page.commits, has_more_history=page.has_more,
                            layout=GraphService().build_layout(page.commits))
-        snapshot = GitOperationService(factory).get_snapshot(repo)
+        snapshot = GitOperationService(factory).get_snapshot(repo, include_manual_evidence=True)
         stashes = view.get_stashes()
         diff = None
         if diff_target:

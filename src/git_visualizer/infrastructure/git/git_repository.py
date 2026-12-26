@@ -50,6 +50,7 @@ from git_visualizer.domain.models import (
     Tag,
 )
 from git_visualizer.domain.models.reset import ResetMode
+from git_visualizer.domain.models.manual_write import ManualWriteEvidence
 from .reset import reset_arguments, reset_evidence
 from .lease_push import parse_outcome, push_arguments, read_lease
 from git_visualizer.domain.models.lease import LeasePreview, LeasePushOutcome
@@ -77,6 +78,7 @@ from git_visualizer.domain.models.diff import (
     compute_source_fingerprint,
 )
 from git_visualizer.infrastructure.git.git_errors import (
+    GitError,
     GitCommandError,
     GitOutputParseError,
     GitReadLimitError,
@@ -1501,6 +1503,112 @@ class GitRepository:
                 (ref_data and not ref_data.endswith(b"\n"))):
             raise ValueError("Incomplete network request evidence")
         return hashlib.sha256(len(config_data).to_bytes(8, "big") + config_data + ref_data).hexdigest()
+
+    def manual_write_evidence(self, changes: Sequence[ChangedFile], *, active: bool) -> ManualWriteEvidence:
+        """Read only local evidence; bound optional content proof and never retain bytes.
+
+        Ref/config routing is established separately by remote_request_fingerprint.
+        Index entries are exact OIDs. Operation identity includes marker contents.
+        Worktree proof is optional: unsupported/large/sensitive paths fail closed
+        for delayed actions requiring that proof, without breaking normal status.
+        """
+        def raw(args, limit, *, empty=False):
+            if self._local_refresh_reader is not None:
+                result = self._local_refresh_reader.run(args, check=False)
+                output = result.raw_stdout
+            else:
+                result = self._runner.run_bytes(args, cwd=self._path, max_bytes=limit,
+                                                timeout=5, check=False)
+                output = result.stdout
+            if (output is None or len(output) > limit or
+                    (result.returncode != 0 and not
+                     (empty and result.returncode == 1 and not output))):
+                raise ValueError("Cannot verify foreground evidence")
+            return output
+
+        index = raw(["ls-files", "--stage", "-z"], 64 * 1024 * 1024)
+        identity = raw(["config", "--null", "--get-regexp", r"^user[.](name|email)$"],
+                       1024 * 1024, empty=True)
+        if ((index and not index.endswith(b"\0")) or (identity and not identity.endswith(b"\0"))):
+            raise ValueError("Incomplete foreground evidence")
+        operation = hashlib.sha256()
+        if active:
+            # Marker paths are resolved independently as in operation state.
+            paths = self._read_operation_markers(timeout=5)
+            for name in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD"):
+                path = paths.get(name)
+                if path is None:
+                    continue
+                try:
+                    info = path.lstat()
+                except FileNotFoundError:
+                    continue
+                if (not stat.S_ISREG(info.st_mode) or info.st_size > 65536
+                        or getattr(info, "st_reparse_tag", 0)):
+                    raise ValueError("Unverifiable operation marker")
+                with path.open("rb") as stream:
+                    if not os.path.samestat(info, os.fstat(stream.fileno())):
+                        raise ValueError("Operation marker changed")
+                    data = stream.read(65537)
+                after = path.lstat()
+                if (len(data) > 65536 or not os.path.samestat(info, after)
+                        or (info.st_size, info.st_mtime_ns) != (after.st_size, after.st_mtime_ns)):
+                    raise ValueError("Operation marker changed")
+                operation.update(name.encode("ascii") + b"\0" + data + b"\0")
+
+        worktree = None
+        try:
+            paths = {p for item in changes for p in (item.path, item.old_path) if p}
+            others = tuple(c.path for c in changes if c.is_untracked)
+            paths.update(self._eligible_untracked(others))
+            if len(paths) > 256:
+                raise ValueError("Too many changed paths for immediate evidence")
+            root = self._path.resolve()
+            budget = 8 * 1024 * 1024
+            digest = hashlib.sha256()
+            for name in sorted(paths):
+                path = self._untracked_target(name, root=root)
+                # No automatic content hashing of credential/private-key files.
+                lower = path.name.casefold()
+                if (any(part.casefold() in {".ssh", ".aws", ".gnupg", ".kube", "secrets", "credentials"} for part in Path(name).parts)
+                        or lower.startswith(".env") or lower.startswith("id_rsa")
+                        or lower.startswith("id_ed25519") or lower.endswith((".pem", ".key", ".pfx", ".p12"))
+                        or "credential" in lower or "password" in lower or "secret" in lower
+                        or "token" in lower):
+                    raise ValueError("Sensitive path has no automatic content proof")
+                try:
+                    info = path.lstat()
+                except FileNotFoundError:
+                    stamp = None
+                else:
+                    if (getattr(info, "st_reparse_tag", 0)
+                            or not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode))):
+                        raise ValueError("Unaddressable worktree path")
+                    stamp = (info.st_mode, info.st_dev, info.st_ino, info.st_size,
+                             info.st_mtime_ns, info.st_ctime_ns)
+                    if stat.S_ISREG(info.st_mode):
+                        budget -= info.st_size
+                        if budget < 0:
+                            raise ValueError("Worktree proof exceeds read budget")
+                        with path.open("rb") as stream:
+                            if not os.path.samestat(info, os.fstat(stream.fileno())):
+                                raise ValueError("Worktree file changed")
+                            content = stream.read(info.st_size + 1)
+                        if len(content) != info.st_size:
+                            raise ValueError("Worktree file changed")
+                        stamp += (hashlib.sha256(content).hexdigest(),)
+                    after = path.lstat()
+                    if (not os.path.samestat(info, after)
+                            or (info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+                               != (after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
+                        raise ValueError("Worktree file changed")
+                digest.update(repr((name, stamp)).encode("utf-8", "surrogatepass"))
+            worktree = digest.hexdigest()
+        except (GitError, OSError, ValueError):
+            pass
+        return ManualWriteEvidence(hashlib.sha256(index).hexdigest(),
+                                   operation.hexdigest(),
+                                   hashlib.sha256(identity).hexdigest(), worktree)
 
     def finish_local_refresh(self) -> None:
         if self._local_refresh_reader is None:
