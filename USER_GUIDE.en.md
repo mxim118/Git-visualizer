@@ -2,7 +2,7 @@
 
 > Russian version: [USER_GUIDE.md](USER_GUIDE.md)
 
-This guide covers Git Visualizer **v0.7.0**. The [README](README.en.md#installation) explains how to use the portable build or run from source.
+This guide covers Git Visualizer **v0.7.1**. The [README](README.en.md#installation) explains how to use the portable build or run from source.
 
 > Note: the application interface is currently in Russian. Interface element names in this
 > guide are English translations of the Russian labels.
@@ -11,7 +11,7 @@ This guide covers Git Visualizer **v0.7.0**. The [README](README.en.md#installat
 
 - The application runs on Windows 10/11 x64. Git 2.23 or newer is required in `PATH`; Python
   is not needed for the ready-made build.
-- Download the portable Windows ZIP from **Assets** on the [v0.7.0 release page](https://github.com/mxim118/Git-visualizer/releases/tag/v0.7.0).
+- Download the portable Windows ZIP from **Assets** on the [v0.7.1 release page](https://github.com/mxim118/Git-visualizer/releases/tag/v0.7.1).
   Extract the archive and run `GitVisualizer.exe` from the `GitVisualizer` folder.
 - On startup the application checks Git. If Git is not found or its version is lower than
   2.23, the start screen shows a message offering to install or update Git
@@ -602,7 +602,7 @@ there is no automatic rollback.
   errors are shown with a clear message, and the full Git output is available in the
   tooltip or under "Details".
 
-- If a local refresh is already running when you request regular Fetch, Pull,
+- Starting with v0.7.1, if a local refresh is already running when you request regular Fetch, Pull,
   Push (including the first Push), or Push tag, do not click again. The
   **Waiting for local refresh** notice means the original request may proceed
   once, within 12 seconds of the click, only if the tab, HEAD, refs and
@@ -734,7 +734,7 @@ invoke Git repeatedly.
 
 ## 18. Limitations
 
-See [Known 0.7.0 limitations](README.en.md#known-070-limitations) for the full list.
+See [Known 0.7.1 limitations](README.en.md#known-071-limitations) for the full list.
 Pull uses fast-forward only. Partial Stage and Unstage operate on whole hunks. Resolve
 conflicts in an external editor. Manage an ordinary stopped rebase in the Git operation window; use Git for interactive rebases with editing, Bisect and other multi-step sequences.
 Windows display and DPI checks and external Git authentication are outside the automated
