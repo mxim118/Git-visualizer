@@ -18,6 +18,7 @@ from git_visualizer.domain.models.reflog import ReflogEntry
 from git_visualizer.domain.models.snapshot import TreeEntry, BlameLine
 from git_visualizer.domain.models.reset import ResetMode
 from git_visualizer.domain.models.lease import LeasePreview, LeasePushOutcome
+from git_visualizer.domain.models.interactive_rebase import RebasePreview as InteractivePreview, InteractiveRebasePlan
 from git_visualizer.domain.models import (
     Branch,
     ChangedFile,
@@ -90,8 +91,12 @@ class GitRepositoryPort(Protocol):
         """
         ...
 
+    def preview_interactive_rebase(self, base_oid: str, *, timeout: float) -> InteractivePreview: ...
+
+    def start_interactive_rebase(self, plan: InteractiveRebasePlan, *, timeout: float) -> None: ...
+
     def stage_conflict_paths(
-        self, *, paths: Sequence[str], timeout: float
+        self, *, paths: Sequence[str], timeout: float, pre_write_check: Callable[[], object] | None = None
     ) -> None:
         """Отмечает разрешёнными ровно переданные конфликтные пути.
 
@@ -102,19 +107,19 @@ class GitRepositoryPort(Protocol):
         ...
 
     def continue_operation(
-        self, *, kind: GitOperationKind, timeout: float
+        self, *, kind: GitOperationKind, timeout: float, pre_write_check: Callable[[], object] | None = None
     ) -> None:
         """Продолжает операцию без интерактивного редактора."""
         ...
 
     def abort_operation(
-        self, *, kind: GitOperationKind, timeout: float
+        self, *, kind: GitOperationKind, timeout: float, pre_write_check: Callable[[], object] | None = None
     ) -> None:
         """Отменяет операцию соответствующей штатной командой Git."""
         ...
 
     def skip_operation(
-        self, *, kind: GitOperationKind, timeout: float
+        self, *, kind: GitOperationKind, timeout: float, pre_write_check: Callable[[], object] | None = None
     ) -> None:
         """Пропускает текущий шаг Cherry-pick/Revert/Rebase."""
         ...

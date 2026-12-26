@@ -40,6 +40,8 @@ _BOOL_FLAGS = {s: s for s in """
     --list --move --name-only --name-status --name-only --no-autostash
     --no-auto-maintenance --no-auto-gc --no-color --no-commit-id --no-edit
     --no-ext-diff --no-guess --no-rebase --no-renames --no-show-signature
+    --no-autosquash --no-rebase-merges --no-fork-point --keep-empty --no-merges
+    --contains --batch --no-recurse -i
     --no-textconv --no-track --no-tags --no-prune --no-recurse-submodules
     --no-write-fetch-head --null --numstat --others --parents --patch
     --perl-regexp --progress --push --quiet --recount --regexp-ignore-case

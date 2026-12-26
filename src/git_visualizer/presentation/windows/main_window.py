@@ -103,6 +103,7 @@ from git_visualizer.presentation.dialogs.repository_tree_dialog import Repositor
 from git_visualizer.presentation.dialogs.snapshot_file_dialog import SnapshotFileDialog
 from git_visualizer.presentation.dialogs.reset_dialog import ResetDialog
 from git_visualizer.presentation.dialogs.rebase_dialog import RebaseDialog
+from git_visualizer.presentation.dialogs.interactive_rebase_dialog import InteractiveRebaseDialog
 from git_visualizer.presentation.dialogs.lease_dialog import LeaseDialog
 from git_visualizer.presentation.dialogs.git_operation_dialog import GitOperationDialog
 from git_visualizer.presentation.dialogs.identity_dialog import IdentityDialog
@@ -975,8 +976,10 @@ class MainWindow(QMainWindow):
             self._on_load_older_history
         )
         self.workspace_page.graph_view.reset_block_reason = self._controller.reset_block_reason
+        self.workspace_page.graph_view.interactive_rebase_reason = self._controller.rebase_reason
         self.workspace_page.graph_view.tree_requested.connect(self._open_repository_tree)
         self.workspace_page.graph_view.reset_requested.connect(self._open_reset)
+        self.workspace_page.graph_view.interactive_rebase_requested.connect(self._open_interactive_rebase)
         self.workspace_page.graph_view.amend_requested.connect(
             self._write_action(self._on_amend_requested)
         )
@@ -3960,6 +3963,21 @@ class MainWindow(QMainWindow):
             self.action_problem(
                 "Другая операция с индексом или смена HEAD уже выполняется…"
             )
+
+    def _open_interactive_rebase(self, base_oid):
+        if self._branch_review_dialog:
+            self._branch_review_dialog.raise_()
+            self._branch_review_dialog.activateWindow()
+            return
+        view = self._controller.open_interactive_review(base_oid)
+        if view is None:
+            self.action_problem(self._controller.rebase_reason() or "Выбранный коммит недоступен.")
+            return
+        dialog = self._branch_review_dialog = InteractiveRebaseDialog(self._controller, view, self)
+        dialog.finished.connect(lambda: setattr(self, "_branch_review_dialog", None))
+        dialog.stopped.connect(self._open_operation_dialog)
+        dialog.show()
+        dialog.load()
 
     def _open_branch_rebase(self, ref):
         self._open_branch_review(ref, "rebase")

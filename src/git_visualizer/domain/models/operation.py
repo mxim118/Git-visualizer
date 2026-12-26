@@ -7,7 +7,7 @@
 расширять подтверждённый перечень ``GitOperationKind``.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 
 
@@ -55,6 +55,7 @@ class RebaseStep:
     commit: str
     number: int | None = None
     total: int | None = None
+    owned_plan: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, kw_only=True)

@@ -5,6 +5,13 @@
 """
 
 import sys
+
+# PyInstaller executes this entry script too. An internal helper must never
+# initialize Qt, logging, settings, or a second application window.
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--internal-git-helper":
+    from git_visualizer.infrastructure.git.replay_helper import main as helper_main
+    sys.exit(helper_main())
+
 from pathlib import Path
 
 from PySide6.QtCore import QSettings

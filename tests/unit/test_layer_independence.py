@@ -21,6 +21,7 @@ MODULES = [
     "git_visualizer.domain.enums",
     "git_visualizer.domain.models",
     "git_visualizer.domain.models.search",
+    "git_visualizer.domain.models.interactive_rebase",
     "git_visualizer.application.errors",
     "git_visualizer.application.ports",
     "git_visualizer.application.services.repository_service",
@@ -38,6 +39,10 @@ MODULES = [
     "git_visualizer.infrastructure.git.git_errors",
     "git_visualizer.infrastructure.git.git_parser",
     "git_visualizer.infrastructure.git.git_repository",
+    "git_visualizer.infrastructure.git.interactive_rebase",
+    "git_visualizer.infrastructure.git.replay_safety",
+    "git_visualizer.infrastructure.git.replay_helper",
+    "git_visualizer.infrastructure.git.replay_receipt",
 ]
 
 

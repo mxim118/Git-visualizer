@@ -119,6 +119,8 @@ def operation_title_text(state: GitOperationState) -> str:
     result = f"Операция Git: {operation_kind_text(state.kind)}"
     step = state.rebase
     if step is not None:
+        if step.owned_plan:
+            result = "Операция Git: Интерактивный Rebase"
         result += f" · Ветка: {step.branch}"
         if step.number is not None:
             result += f" · Шаг {step.number} из {step.total}"
@@ -221,7 +223,9 @@ def continue_confirmation(state: GitOperationState) -> OperationConfirmation:
     return OperationConfirmation(
         title="Продолжение Rebase", question="Продолжить перебазирование?",
         warning="Git запишет подготовленное разрешение и перейдёт к следующему коммиту. Возможен новый конфликт.",
-        details=f"{operation_title_text(state)}\nGit: git -c core.editor=true rebase --continue",
+        details=(f"{operation_title_text(state)}\n"
+                 + ("Git: Continue с доверенным внутренним редактором подтверждённого сообщения"
+                    if state.rebase and state.rebase.owned_plan else "Git: git -c core.editor=true rebase --continue")),
     )
 
 
@@ -258,7 +262,8 @@ def skip_confirmation(state: GitOperationState) -> OperationConfirmation:
         ),
         details=(
             f"{operation_title_text(state)}\nКонфликтующих файлов: {len(state.conflicted_paths)}\n"
-            f"Git: {_skip_command_text(state.kind)}"
+            + (f"Коммит: {state.rebase.commit}\n" if state.rebase else "")
+            + f"Git: {_skip_command_text(state.kind)}"
         ),
     )
 

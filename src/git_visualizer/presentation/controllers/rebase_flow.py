@@ -28,8 +28,17 @@ class RebaseFlow:
         self._branch_review_ticket = None
         return self._branch_review_view
 
+    def open_interactive_review(self, base_oid):
+        if self.rebase_reason() or not self._find_commit(base_oid):
+            return None
+        self._branch_review_view += 1
+        self._branch_review_target = base_oid
+        self._branch_review_kind = "interactive_rebase"
+        self._branch_review_ticket = None
+        return self._branch_review_view
+
     def close_branch_review(self, view):
-        if view == self._branch_review_view and self._confirmed_write_name not in ("rebase", "lease_push"):
+        if view == self._branch_review_view and self._confirmed_write_name not in ("rebase", "lease_push", "interactive_rebase"):
             self._branch_review_view += 1
             self._branch_review_target = self._branch_review_ticket = None
 
@@ -41,7 +50,9 @@ class RebaseFlow:
         self._branch_review_request += 1
         generation = self._branch_review_request
         kind = self._branch_review_kind
-        prepare = self._remote_service.prepare_lease if kind == "lease_push" else self._branch_service.prepare_rebase
+        prepare = (self._remote_service.prepare_lease if kind == "lease_push" else
+                   self._branch_service.preview_interactive_rebase if kind == "interactive_rebase" else
+                   self._branch_service.prepare_rebase)
         key = f"{kind}:{session}:{view}"
         def live():
             return (session == self._session and view == self._branch_review_view
@@ -71,6 +82,16 @@ class RebaseFlow:
             return False
         return self._submit_reviewed_write(
             "rebase", lambda repo: self._branch_service.start_rebase(repo, expected),
+            lambda _outcome, err, read_err: self.branch_review_finished.emit(view, err, read_err))
+
+    def perform_interactive_rebase(self, view, plan):
+        if (self._branch_review_kind != "interactive_rebase" or self.rebase_reason()
+                or view != self._branch_review_view or plan.preview is not self._branch_review_ticket
+                or plan.preview.base != self._branch_review_target):
+            return False
+        plan.validate()
+        return self._submit_reviewed_write(
+            "interactive_rebase", lambda repo: self._branch_service.start_interactive_rebase(repo, plan),
             lambda _outcome, err, read_err: self.branch_review_finished.emit(view, err, read_err))
 
     def perform_lease_push(self, view, expected, typed_branch):

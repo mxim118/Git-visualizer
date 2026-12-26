@@ -117,6 +117,13 @@ class BranchService:
             require_oid(oid)
         return pair
 
+    def preview_interactive_rebase(self, repository: Repository, base_oid: str):
+        return self._git_repository_factory(repository.path).preview_interactive_rebase(base_oid, timeout=30.0)
+
+    def start_interactive_rebase(self, repository: Repository, plan):
+        plan.validate()
+        self._git_repository_factory(repository.path).start_interactive_rebase(plan, timeout=120.0)
+
     def prepare_rebase(self, repository: Repository, onto_ref: str) -> RebasePreview:
         prefix = "refs/heads/"
         if not isinstance(onto_ref, str) or not onto_ref.startswith(prefix):

@@ -57,6 +57,7 @@ class GitOperationSnapshot:
     evidence: DiscardState | None = None
     head: str | None = None
     manual_evidence: ManualWriteEvidence | None = field(default=None, compare=False, repr=False)
+    owned_evidence: ManualWriteEvidence | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -112,6 +113,7 @@ class GitOperationService:
         if changes is None or state is not None:
             changes = git.get_status()
         evidence = None
+        owned_evidence = None
         head = None
         if state is not None and state.kind is GitOperationKind.REBASE:
             tracked = tuple(change for change in changes if not change.is_untracked)
@@ -119,7 +121,17 @@ class GitOperationService:
                 # The runner cannot round-trip this path with certainty.
                 state = GitOperationState(kind=GitOperationKind.UNKNOWN, reason=REASON_NOT_ALLOWED)
             else:
-                evidence = git.get_discard_state(tracked) if tracked else None
+                if state.rebase.owned_plan:
+                    # Do not stream arbitrary private or large conflict files.
+                    # Use the bounded exact index/path proof already used by the foreground gate.
+                    try:
+                        owned_evidence = git.manual_write_evidence(tracked, active=True)
+                    except (GitError, OSError, ValueError):
+                        pass
+                    if owned_evidence is None or owned_evidence.worktree is None:
+                        state = GitOperationState(kind=GitOperationKind.UNKNOWN, reason=REASON_NOT_ALLOWED)
+                else:
+                    evidence = git.get_discard_state(tracked) if tracked else None
                 head = evidence.head if evidence else git.get_head_commit()
                 branch = evidence.branch if evidence else git.get_current_branch()
                 if not head or branch is not None:
@@ -131,7 +143,7 @@ class GitOperationService:
             except (AttributeError, GitError, OSError, ValueError):
                 pass
         return GitOperationSnapshot(changes=changes, state=self._with_capabilities(state, changes),
-                                    evidence=evidence, head=head, manual_evidence=manual)
+                                    evidence=evidence, head=head, manual_evidence=manual, owned_evidence=owned_evidence)
 
     def ensure_writes_allowed(self, repository: Repository) -> None:
         """Проверяет отсутствие операции непосредственно перед записью.
@@ -190,7 +202,13 @@ class GitOperationService:
         # новый путь: Git снимает конфликт, хотя старый путь уже отсутствует в
         # index (передавать его в argv нельзя — pathspec не совпал бы). Старый
         # путь сохранён в ``ChangedFile.old_path`` только для отображения.
-        git.stage_conflict_paths(paths=(entry.path,), timeout=self._timeout)
+        options = {}
+        if state.rebase and state.rebase.owned_plan:
+            def check():
+                if self.get_snapshot(repository) != fresh:
+                    raise OperationNotAvailableError(reason=REASON_STEP_CHANGED)
+            options["pre_write_check"] = check
+        git.stage_conflict_paths(paths=(entry.path,), timeout=self._timeout, **options)
 
         snapshot = self.get_snapshot(repository, include_manual_evidence=True)
         resolved = not any(
@@ -221,7 +239,8 @@ class GitOperationService:
                 reason=state.reason or REASON_NOT_ALLOWED
             )
         git = self._git_repository_factory(repository.path)
-        return self._advance(repository, state, git.continue_operation)
+        check = self._late_owned_check(repository, state, expected_kind, expected_snapshot)
+        return self._advance(repository, state, git.continue_operation, pre_write_check=check)
 
     def skip_operation(
         self, repository: Repository, *, expected_kind: GitOperationKind | None = None,
@@ -237,7 +256,8 @@ class GitOperationService:
         if not state.can_skip:
             raise OperationNotAvailableError(reason=REASON_NOT_ALLOWED)
         git = self._git_repository_factory(repository.path)
-        return self._advance(repository, state, git.skip_operation)
+        check = self._late_owned_check(repository, state, expected_kind, expected_snapshot)
+        return self._advance(repository, state, git.skip_operation, pre_write_check=check)
 
     def abort_operation(
         self, repository: Repository, *, expected_kind: GitOperationKind | None = None,
@@ -253,7 +273,9 @@ class GitOperationService:
         if not state.can_abort:
             raise OperationNotAvailableError(reason=REASON_NOT_ALLOWED)
         git = self._git_repository_factory(repository.path)
-        git.abort_operation(kind=state.kind, timeout=self._timeout)
+        check = self._late_owned_check(repository, state, expected_kind, expected_snapshot)
+        options = {"pre_write_check": check} if check is not None else {}
+        git.abort_operation(kind=state.kind, timeout=self._timeout, **options)
         return self._completed_snapshot(repository)
 
     def _require_active_operation(
@@ -274,10 +296,16 @@ class GitOperationService:
             raise OperationNotAvailableError(reason=REASON_NOT_ALLOWED)
         return state
 
-    def _advance(self, repository: Repository, state: GitOperationState, command) -> GitOperationSnapshot:
+    def _late_owned_check(self, repository, state, expected_kind, expected_snapshot):
+        if state.rebase and state.rebase.owned_plan:
+            return lambda: self._require_active_operation(repository, expected_kind, expected_snapshot)
+        return None
+
+    def _advance(self, repository: Repository, state: GitOperationState, command, *, pre_write_check=None) -> GitOperationSnapshot:
         """A nonzero rebase can mean the next commit stopped, not that this step failed."""
         try:
-            command(kind=state.kind, timeout=self._timeout)
+            options = {"pre_write_check": pre_write_check} if pre_write_check is not None else {}
+            command(kind=state.kind, timeout=self._timeout, **options)
         except GitCommandError as error:
             if state.rebase is None or error.returncode != 1:
                 raise
@@ -296,8 +324,8 @@ class GitOperationService:
         nxt = after.state.rebase if after.state is not None else None
         if first is None or nxt is None or not after.state.conflicted_paths:
             return False
-        if (first.backend, first.branch, first.onto, first.original_head) != (
-                nxt.backend, nxt.branch, nxt.onto, nxt.original_head):
+        if (first.backend, first.branch, first.onto, first.original_head, first.owned_plan) != (
+                nxt.backend, nxt.branch, nxt.onto, nxt.original_head, nxt.owned_plan):
             return False
         if first.number is not None or nxt.number is not None:
             return (first.number is not None and nxt.number is not None

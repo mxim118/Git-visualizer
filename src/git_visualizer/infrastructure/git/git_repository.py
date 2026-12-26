@@ -82,6 +82,7 @@ from git_visualizer.infrastructure.git.git_errors import (
     GitCommandError,
     GitOutputParseError,
     GitReadLimitError,
+    GitLocalReadUnavailable,
     HistoricalParentUnavailable,
     BranchPairUnavailable,
     SearchPcreUnavailable,
@@ -2683,8 +2684,30 @@ class GitRepository:
             ),
         )
 
+    def preview_interactive_rebase(self, base_oid, *, timeout=30.0):
+        from git_visualizer.infrastructure.git.interactive_rebase import InteractiveRebase
+        return InteractiveRebase(self._runner, self._path).preview(base_oid, timeout=timeout)
+
+    def start_interactive_rebase(self, plan, *, timeout=120.0):
+        from git_visualizer.infrastructure.git.interactive_rebase import InteractiveRebase
+        InteractiveRebase(self._runner, self._path).start(plan, timeout=timeout)
+
+    def _active_owned_replay(self):
+        from git_visualizer.infrastructure.git.interactive_rebase import InteractiveRebase
+        from git_visualizer.infrastructure.git.replay_receipt import _private_directory
+        if _private_directory() is None:
+            return None
+        instance = InteractiveRebase(self._runner, self._path)
+        result = self._runner.run_bytes(["rev-parse", "--git-path", "rebase-merge"], cwd=self._path,
+                                        max_bytes=65536, read_only=True)
+        path = self._path / result.stdout.rstrip(b"\r\n").decode("utf-8", "strict")
+        if rebase_state.present(path, directory=True):
+            if instance._receipt().read() is not None:
+                return instance
+        return None
+
     def stage_conflict_paths(
-        self, *, paths: Sequence[str], timeout: float
+        self, *, paths: Sequence[str], timeout: float, pre_write_check=None
     ) -> None:
         """Отмечает разрешёнными ровно переданные конфликтные пути.
 
@@ -2696,40 +2719,71 @@ class GitRepository:
         :raises ValueError: список путей пуст или содержит пустой путь.
         :raises GitError: команда Git завершилась с ошибкой.
         """
+        owned = self._active_owned_replay()
+        if owned is not None:
+            from git_visualizer.infrastructure.git.replay_safety import local_environment
+            receipt, data, step = owned.guard_step()
+            if pre_write_check is not None:
+                pre_write_check()
+            if receipt.read() != data or owned._live_state(receipt) != step:
+                raise GitLocalReadUnavailable("The owned replay changed before Stage")
+            self._runner.run(build_stage_conflict_arguments(paths), cwd=self._path,
+                             timeout=timeout, _environment=local_environment())
+            return
+        if pre_write_check is not None:
+            raise GitLocalReadUnavailable("Owned replay approval is missing")
         self._run(
             build_stage_conflict_arguments(paths), timeout=timeout
         )
 
     def continue_operation(
-        self, *, kind: GitOperationKind, timeout: float
+        self, *, kind: GitOperationKind, timeout: float, pre_write_check=None
     ) -> None:
         """Продолжает поддерживаемую операцию без интерактивного редактора.
 
         :raises ValueError: тип операции не поддерживает Continue.
         :raises GitError: Git отказал (конфликты, hook, identity).
         """
+        owned = self._active_owned_replay() if kind is GitOperationKind.REBASE else None
+        if owned is not None:
+            owned.advance("continue", timeout=timeout, pre_write_check=pre_write_check)
+            return
+        if pre_write_check is not None:
+            raise GitLocalReadUnavailable("Owned replay approval is missing")
         self._run(
             build_operation_continue_arguments(kind), timeout=timeout
         )
 
     def abort_operation(
-        self, *, kind: GitOperationKind, timeout: float
+        self, *, kind: GitOperationKind, timeout: float, pre_write_check=None
     ) -> None:
         """Отменяет поддерживаемую операцию штатной командой Git.
 
         :raises ValueError: тип операции не поддерживает Abort.
         :raises GitError: Git отказал; маркеры и status перечитывает вызывающий.
         """
+        owned = self._active_owned_replay() if kind is GitOperationKind.REBASE else None
+        if owned is not None:
+            owned.advance("abort", timeout=timeout, pre_write_check=pre_write_check)
+            return
+        if pre_write_check is not None:
+            raise GitLocalReadUnavailable("Owned replay approval is missing")
         self._run(build_operation_abort_arguments(kind), timeout=timeout)
 
     def skip_operation(
-        self, *, kind: GitOperationKind, timeout: float
+        self, *, kind: GitOperationKind, timeout: float, pre_write_check=None
     ) -> None:
         """Пропускает текущий шаг Cherry-pick/Revert/Rebase без пустого коммита.
 
         :raises ValueError: для Merge Skip не поддерживается.
         :raises GitError: Git отказал в текущем состоянии.
         """
+        owned = self._active_owned_replay() if kind is GitOperationKind.REBASE else None
+        if owned is not None:
+            owned.advance("skip", timeout=timeout, pre_write_check=pre_write_check)
+            return
+        if pre_write_check is not None:
+            raise GitLocalReadUnavailable("Owned replay approval is missing")
         self._run(build_operation_skip_arguments(kind), timeout=timeout)
 
     def _classify_worktree_markers(self, markers: Mapping[str, Path]) -> GitOperationState | None:
@@ -2744,7 +2798,19 @@ class GitRepository:
                 return False
             return bool(companions) or not any(c.is_conflicted for c in self._read_status(timeout=30.0))
 
-        return _classify_operation_markers(markers, inactive_reference=inactive_reference)
+        def classify_owned_or_ordinary(paths, found):
+            from git_visualizer.infrastructure.git.interactive_rebase import InteractiveRebase, external_order_proof
+            if found <= {"rebase-merge", "REBASE_HEAD", "CHERRY_PICK_HEAD"} and "rebase-merge" in found:
+                owned = InteractiveRebase(self._runner, self._path).owned_state(paths)
+                if owned is not None:
+                    return owned
+            state = rebase_state.classify_rebase(paths, found)
+            if state.rebase and not external_order_proof(self._runner, self._path, paths, state.rebase):
+                return GitOperationState(kind=GitOperationKind.UNSUPPORTED, reason=rebase_state.REASON_REBASE)
+            return state
+
+        return _classify_operation_markers(markers, inactive_reference=inactive_reference,
+                                           rebase_classifier=classify_owned_or_ordinary)
 
     def _read_operation_markers(
         self, *, timeout: float | None
@@ -3499,6 +3565,7 @@ def _truncate_diff(text: str, max_chars: int) -> tuple[str, bool]:
 
 def _classify_operation_markers(
     markers: Mapping[str, Path], *, inactive_reference: Callable[[Path, set[str]], bool] | None = None,
+    rebase_classifier=None,
 ) -> GitOperationState | None:
     """The existing single-operation rules remain; classify rebase as a unit."""
     try:
@@ -3514,7 +3581,7 @@ def _classify_operation_markers(
             return rebase_state.unknown()
         present.remove("REBASE_HEAD")
     if present & {"rebase-merge", "rebase-apply"}:
-        return rebase_state.classify_rebase(markers, present)
+        return (rebase_classifier or rebase_state.classify_rebase)(markers, present)
     if "sequencer" in present:
         return GitOperationState(
             kind=GitOperationKind.UNSUPPORTED, reason=REASON_SEQUENCER

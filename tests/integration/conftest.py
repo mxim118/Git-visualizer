@@ -41,6 +41,9 @@ def _isolated_git_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
     # Глобальный и системный конфиг (алиасы, подпись коммитов, safe.directory) не читаются.
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    # Owned Git-operation receipts must never access the real user's app data.
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "app-local"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "app-local"))
     home = str(tmp_path / "home")
     for variable in ("HOME", "USERPROFILE", "XDG_CONFIG_HOME"):
         monkeypatch.setenv(variable, home)

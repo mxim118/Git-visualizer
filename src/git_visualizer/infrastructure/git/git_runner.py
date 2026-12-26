@@ -149,6 +149,7 @@ class GitRunner:
         _read_only: bool = False,
         _require_bytes: bool = False,
         _environment: Mapping[str, str] | None = None,
+        _owned_sequence_editor=None,
     ) -> GitResult | GitBytesResult:
         """One completion/refusal record per call, including run_bytes.
 
@@ -173,7 +174,8 @@ class GitRunner:
                 raise ValueError("Invalid byte output limit")
             result = self._execute(command, cwd=cwd, timeout=timeout,
                                    stdin_data=stdin_data, check=check,
-                                   byte_limit=_byte_limit, read_only=_read_only, environment=_environment)
+                                   byte_limit=_byte_limit, read_only=_read_only, environment=_environment,
+                                   owned_sequence_editor=_owned_sequence_editor)
             if type(result.returncode) is int:
                 outcome, code = GitCommandOutcome.EXIT, result.returncode
                 try:
@@ -223,6 +225,7 @@ class GitRunner:
     def _execute(
         self, command: list[str], *, cwd, timeout, stdin_data, check,
         byte_limit: int | None, read_only: bool, environment: Mapping[str, str] | None,
+        owned_sequence_editor=None,
     ) -> GitResult | GitBytesResult:
         working_dir = self._validate_cwd(cwd, command)
         kwargs: dict[str, Any] = {
@@ -233,6 +236,11 @@ class GitRunner:
             "timeout": self._default_timeout if timeout is None else timeout,
             "shell": False,
         }
+        if owned_sequence_editor is not None:
+            from git_visualizer.infrastructure.git.interactive_rebase import OwnedSequenceEditor, OwnedCommitEditor
+            if type(owned_sequence_editor) not in (OwnedSequenceEditor, OwnedCommitEditor) or read_only:
+                raise ValueError("Invalid internal Git editor scope")
+            kwargs["env"].update(owned_sequence_editor.environment_for(command[1:], working_dir))
         if read_only:
             kwargs["env"].update(GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1",
                                  GIT_ALLOW_PROTOCOL="")
