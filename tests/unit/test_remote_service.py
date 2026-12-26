@@ -562,3 +562,19 @@ def test_delete_remote_tag_propagates_server_error_unchanged(tmp_path: Path) -> 
 
     assert info.value is error
     assert fake.delete_tag_calls == [("origin", "v1", 42.0)]
+
+@pytest.mark.parametrize("operation", ["push", "pull", "push_initial"])
+def test_deferred_gate_sees_the_exact_preflight_branch_and_can_refuse(tmp_path, operation):
+    fake = FakeGit(branch="other")
+    service = service_for(fake)
+    seen = []
+
+    def refuse(branch):
+        seen.append(branch)
+        raise ValueError("confirmed branch changed")
+
+    args = (make_repository(tmp_path), "origin") if operation == "push_initial" else (make_repository(tmp_path),)
+    with pytest.raises(ValueError, match="confirmed branch changed"):
+        getattr(service, operation)(*args, before_transport=refuse)
+    assert seen == ["other"]
+    assert not (fake.pull_calls or fake.push_calls or fake.initial_push_calls)

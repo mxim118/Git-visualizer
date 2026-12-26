@@ -8,6 +8,7 @@ from git_visualizer.application.services.operation_service import GitOperationSe
 from git_visualizer.application.services.tag_service import TagService
 from git_visualizer.domain.models import Diff, StashEntry
 from git_visualizer.domain.models.local_refresh import LocalRefs
+from git_visualizer.infrastructure.git.git_errors import GitError
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,13 @@ class LocalRefreshService:
         view = self._factory(baseline.repository.path).local_refresh_view()
         factory = lambda path: view
         branches_service = BranchService(factory)
+        def evidence():
+            try:
+                return view.remote_request_fingerprint()
+            except (AttributeError, GitError, OSError, ValueError):
+                return None
+
+        remote_evidence = evidence()
         refs = view.local_refresh_refs()
         repo = replace(baseline.repository, head_commit=view.get_head_commit(),
                        current_branch=view.get_current_branch())
@@ -69,5 +77,7 @@ class LocalRefreshService:
         if (view.local_refresh_refs() != refs or view.get_head_commit() != repo.head_commit
                 or view.get_current_branch() != repo.current_branch):
             raise RuntimeError("Repository refs changed during local refresh")
+        updates["remote_request_fingerprint"] = (
+            remote_evidence if remote_evidence is not None and evidence() == remote_evidence else None)
         return LocalRefreshResult(replace(baseline, **updates), refs, graph_changed,
                                   snapshot, stashes, diff_target, diff)

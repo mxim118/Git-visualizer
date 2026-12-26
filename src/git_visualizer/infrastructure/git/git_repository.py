@@ -1471,6 +1471,37 @@ class GitRepository:
             raise RuntimeError("Not a guarded local view")
         return self._local_refresh_reader.ref_evidence()
 
+    def remote_request_fingerprint(self) -> str:
+        """Opaque evidence of exact refs and effective network routing.
+
+        Only read Git's local configuration and ref names/OIDs. Hash raw bytes,
+        including duplicate config entries in order; never show config values.
+        """
+        config = ["config", "--null", "--get-regexp",
+                  r"^(remote|branch|push|pull|url|fetch|protocol|submodule|transfer)[.]|^core[.](sshcommand|gitproxy|worktree|bare|hookspath)$"]
+        refs = ["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)"]
+
+        def raw(args, limit, *, allow_empty=False):
+            if self._local_refresh_reader is not None:
+                result = self._local_refresh_reader.run(args, check=False)
+                output = result.raw_stdout
+            else:
+                result = self._runner.run_bytes(args, cwd=self._path, max_bytes=limit,
+                                                timeout=5, check=False)
+                output = result.stdout
+            if (output is None or len(output) > limit or
+                    (result.returncode != 0 and not
+                     (allow_empty and result.returncode == 1 and not output))):
+                raise ValueError("Cannot verify network request evidence")
+            return output
+
+        config_data = raw(config, 1024 * 1024, allow_empty=True)
+        ref_data = raw(refs, 64 * 1024 * 1024)
+        if ((config_data and not config_data.endswith(b"\0")) or
+                (ref_data and not ref_data.endswith(b"\n"))):
+            raise ValueError("Incomplete network request evidence")
+        return hashlib.sha256(len(config_data).to_bytes(8, "big") + config_data + ref_data).hexdigest()
+
     def finish_local_refresh(self) -> None:
         if self._local_refresh_reader is None:
             raise RuntimeError("Not a guarded local view")

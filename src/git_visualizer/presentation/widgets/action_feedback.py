@@ -26,7 +26,9 @@ class ActionFeedback(QFrame):
         dismiss.setText("×")
         dismiss.setAccessibleName("Закрыть уведомление")
         dismiss.setToolTip("Закрыть уведомление")
-        dismiss.clicked.connect(self.hide)
+        self._dismiss_button = dismiss
+        self._on_dismiss = None
+        dismiss.clicked.connect(self.dismiss)
         text = QVBoxLayout()
         text.setSpacing(2)
         text.addWidget(self.heading)
@@ -38,9 +40,26 @@ class ActionFeedback(QFrame):
         self.hide()
         owner.installEventFilter(self)
 
-    def display(self, title, message):
-        if self.isVisible() and self.heading.text() == title and self.body.text() == message:
-            return
+    def dismiss(self):
+        callback, self._on_dismiss = self._on_dismiss, None
+        self.hide()
+        if callback is not None:
+            callback()
+
+    def clear_waiting(self):
+        if self._on_dismiss is not None:
+            self._on_dismiss = None
+            self.hide()
+
+    def display(self, title, message, *, on_dismiss=None):
+        old = self._on_dismiss
+        if old is not None and on_dismiss is None:
+            self._on_dismiss = None
+            old()
+        self._on_dismiss = on_dismiss
+        label = "Отменить запрос" if on_dismiss is not None else "Закрыть уведомление"
+        self._dismiss_button.setAccessibleName(label)
+        self._dismiss_button.setToolTip(label)
         self.heading.setText(title)
         self.body.setText(message)
         self.setAccessibleDescription(message)
@@ -61,11 +80,11 @@ class ActionFeedback(QFrame):
         return False
 
 
-def show_action_feedback(owner, title, message):
+def show_action_feedback(owner, title, message, *, on_dismiss=None):
     """Reuse one notice. Hidden/background dialogs must never raise their window."""
     if not owner.isVisible():
         return
     notice = owner.findChild(ActionFeedback, "action_feedback", Qt.FindChildOption.FindDirectChildrenOnly)
     if notice is None:
         notice = ActionFeedback(owner)
-    notice.display(title, message)
+    notice.display(title, message, on_dismiss=on_dismiss)

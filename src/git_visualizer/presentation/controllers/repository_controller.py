@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from functools import partial
 from os.path import normcase
 from pathlib import Path
+from threading import Lock
+from time import monotonic
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
@@ -129,6 +131,8 @@ class WorkspaceData:
     tracking_statuses: Mapping[str, BranchTrackingStatus | None] = field(
         default_factory=dict
     )
+    # Verification evidence is not displayed; changing it alone must not rebuild any UI.
+    remote_request_fingerprint: str | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -160,6 +164,54 @@ class StashOperationContext:
     operation: str
     entry: StashEntry | None = None
     message: str | None = None
+
+
+class RemoteRequestCancelled(ValueError):
+    """No network command was started for a deferred user request."""
+
+
+class RemoteRequestPermit:
+    """One-shot handoff: a GUI cancellation or transport claim wins, never both."""
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._available = True
+
+    def is_set(self) -> bool:
+        with self._lock:
+            return self._available
+
+    def clear(self) -> None:
+        with self._lock:
+            self._available = False
+
+    def claim(self, deadline: float) -> bool:
+        with self._lock:
+            if not self._available or monotonic() >= deadline:
+                return False
+            self._available = False
+            return True
+
+
+@dataclass(frozen=True)
+class PendingRemoteRequest:
+    context: RemoteOperationContext
+    repository: Repository
+    fingerprint: str
+    session: int
+    location: RepositoryLocation
+    deadline: float
+    permit: RemoteRequestPermit
+    work: Callable[..., object]
+
+
+# This is a one-click continuation behind an already running local sample,
+# not a persistent queue or a network retry policy.
+REMOTE_READ_WAIT_MS = 12000
+_REMOTE_STALE_TEXT = (
+    "Сетевой запрос отменён: HEAD, ссылки, upstream или настройки remote "
+    "изменились либо их не удалось проверить. Обновите данные и повторите действие."
+)
 
 
 class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QObject):
@@ -300,6 +352,8 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
     tag_operation_succeeded = Signal(str, str)  # операция, имя тега
     tag_operation_failed = Signal(str, str, object)  # операция, имя, TaskFailure
 
+    remote_operation_waiting = Signal(object)  # RemoteOperationContext
+    remote_operation_cancelled = Signal(str)
     remote_operation_started = Signal(object)  # RemoteOperationContext
     remote_operation_succeeded = Signal(object)  # RemoteOperationResult
     remote_operation_failed = Signal(object, object)  # контекст, TaskFailure
@@ -364,6 +418,12 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         self._history_limit = history_limit
         self._runner = task_runner or TaskRunner(self)
         self._location: RepositoryLocation | None = None
+        self._pending_remote: PendingRemoteRequest | None = None
+        self._remote_permit: RemoteRequestPermit | None = None
+        self.remote_request_guard: Callable[[RemoteOperationContext], bool] = lambda _context: False
+        self._remote_wait_timer = QTimer(self)
+        self._remote_wait_timer.setSingleShot(True)
+        self._remote_wait_timer.timeout.connect(self._expire_remote_request)
         self._init_tree(snapshot_service)
         self._init_snapshot_file()
         self._historical_diff_number = 0
@@ -424,7 +484,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
     @property
     def write_in_progress(self) -> bool:
         scope = self.task_scope
-        return bool((scope and scope.has_writes()) or self.confirmed_write_busy
+        return bool(self._pending_remote is not None or (scope and scope.has_writes()) or self.confirmed_write_busy
                     or self.recovery_busy or self.rebase_write_busy)
 
     def _set_location(self, location: RepositoryLocation | None) -> None:
@@ -588,6 +648,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         task.failed.connect(self.git_environment_failed)
 
     def _begin_repository_session(self) -> int:
+        self.cancel_pending_remote("Репозиторий изменился.")
         self.close_branch_review(self._branch_review_view)
         self.close_reset(self._reset_view)
         self.close_reflog(self._reflog_view)
@@ -2623,6 +2684,116 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         repository = self._repository
         if repository is None:
             return False
+        if self._pending_remote is not None:
+            return False
+        if self._start_remote_operation(repository, context, work):
+            return True
+        scope, baseline, location = self.task_scope, self._workspace, self._location
+        # A destructive remote delete needs a fresh explicit confirmation if
+        # it cannot run immediately; a real competing write is never queued.
+        if (scope is None or baseline is None or location is None
+                or baseline.remote_request_fingerprint is None
+                or context.operation in {"delete-branch", "delete-tag"}
+                or not self.remote_request_guard(context)):
+            return False
+        blockers = scope.blocking_tasks(self._write_key(repository))
+        if not blockers or any(task.writing or task.name != "local-refresh" for task in blockers):
+            return False
+        permit = RemoteRequestPermit()
+        request = PendingRemoteRequest(context, repository, baseline.remote_request_fingerprint,
+                                       self._session, location,
+                                       monotonic() + REMOTE_READ_WAIT_MS / 1000, permit, work)
+        self._pending_remote = request
+        self._remote_permit = permit
+        for blocker in blockers:
+            blocker.finished.connect(partial(self._resume_remote_request, request))
+            blocker.failed.connect(lambda _failure, r=request: self._cancel_if_pending(
+                r, "Локальное обновление завершилось ошибкой. Повторите действие."))
+        self._remote_wait_timer.start(REMOTE_READ_WAIT_MS)
+        self.remote_operation_waiting.emit(context)
+        return True
+
+    @property
+    def remote_request_waiting(self) -> bool:
+        return self._pending_remote is not None
+
+    def remote_busy_message(self) -> str:
+        scope, repository = self.task_scope, self._repository
+        if scope is not None and repository is not None:
+            blockers = scope.blocking_tasks(self._write_key(repository))
+            if blockers and all(not t.writing and t.name == "local-refresh" for t in blockers):
+                return "Идёт локальное обновление. Дождитесь его окончания и повторите действие."
+            if blockers and not any(
+                t.name == "auto-fetch" or (t.name.startswith("remote-") and not t.name.startswith("remote-config-"))
+                for t in blockers):
+                return "Другая операция Git уже выполняется. Дождитесь её окончания."
+        return "Другая сетевая операция уже выполняется…"
+
+    def cancel_pending_remote(self, reason: str) -> None:
+        if self._remote_permit is not None:
+            self._remote_permit.clear()
+            self._remote_permit = None
+        if self._pending_remote is None:
+            return
+        self._pending_remote = None
+        self._remote_wait_timer.stop()
+        self.remote_operation_cancelled.emit(reason)
+
+    def _cancel_if_pending(self, request: PendingRemoteRequest, reason: str) -> None:
+        if self._pending_remote is request:
+            self.cancel_pending_remote(reason)
+
+    def _expire_remote_request(self) -> None:
+        self.cancel_pending_remote("Не удалось дождаться локального обновления за 12 секунд. Повторите действие.")
+
+    def _resume_remote_request(self, request: PendingRemoteRequest) -> None:
+        if self._pending_remote is not request:
+            return
+        scope, baseline = self.task_scope, self._workspace
+        if (scope is None or baseline is None or self._session != request.session
+                or self._location != request.location or monotonic() >= request.deadline
+                or not self.remote_request_guard(request.context)
+                or baseline.repository != request.repository
+                or baseline.remote_request_fingerprint != request.fingerprint
+                or self._operation_state is not None):
+            self.cancel_pending_remote(_REMOTE_STALE_TEXT)
+            return
+        # If something else acquired the guard, never keep waiting or silently
+        # send after another operation. Current readers were selected at click.
+        if scope.blocking_tasks(self._write_key(request.repository)):
+            self.cancel_pending_remote("Другая операция Git заняла репозиторий. Повторите действие.")
+            return
+
+        def verify_before_transport(preflight_branch: str | None):
+            # For first Push the service captures the branch before forming an
+            # explicit refspec. Even a transient switch followed by restoration
+            # of HEAD must never send a different captured branch.
+            if preflight_branch is not None and preflight_branch != request.repository.current_branch:
+                raise RemoteRequestCancelled(_REMOTE_STALE_TEXT)
+            if not request.permit.is_set() or monotonic() >= request.deadline:
+                raise RemoteRequestCancelled("Запрос отменён либо истекло время ожидания. Повторите действие.")
+            # Repeat physical identity and operation guards after the service's
+            # local preflight, immediately before the network command.
+            self._repository_service.verify_location(request.location)
+            self._operation_service.ensure_writes_allowed(request.repository)
+            if not self._remote_service.request_matches(request.repository, request.fingerprint):
+                raise RemoteRequestCancelled(_REMOTE_STALE_TEXT)
+            if not request.permit.claim(request.deadline):
+                raise RemoteRequestCancelled("Запрос отменён либо истекло время ожидания. Повторите действие.")
+
+        def guarded():
+            return request.work(before_transport=verify_before_transport)
+
+        self._pending_remote = None
+        self._remote_wait_timer.stop()
+        if not self._start_remote_operation(request.repository, request.context, guarded,
+                                            permit=request.permit):
+            request.permit.clear()
+            self._remote_permit = None
+            self.remote_operation_cancelled.emit("Другая операция Git заняла репозиторий. Повторите действие.")
+
+    def _start_remote_operation(self, repository: Repository, context: RemoteOperationContext,
+                                work: Callable[[], object], *, permit: RemoteRequestPermit | None = None) -> bool:
         session = self._session
         task = self._runner.submit(
             partial(self._guard_write, repository, work),
@@ -2631,6 +2802,12 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         )
         if task is None:
             return False
+        if permit is not None:
+            def retire_permit():
+                if self._remote_permit is permit:
+                    self._remote_permit = None
+                permit.clear()
+            task.finished.connect(retire_permit)
         self.remote_operation_started.emit(context)
         task.succeeded.connect(
             partial(self._handle_remote_operation_succeeded, session)
@@ -2939,6 +3116,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         self, repository: Repository, *, history_limit: int | None = None
     ) -> WorkspaceData:
         """Worker-функция: выполняется вне GUI-потока, без обращения к виджетам."""
+        evidence = self._remote_service.request_fingerprint(repository) if self.task_scope is not None else None
         page = self._history_service.get_history(
             repository, limit=history_limit or self._history_limit
         )
@@ -2959,6 +3137,9 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
             tracking_statuses=self._branch_service.get_tracking_statuses(
                 repository, branches
             ),
+            remote_request_fingerprint=(evidence if evidence is not None and
+                                        self._remote_service.request_matches(repository, evidence)
+                                        else None),
         )
 
     def _load_older_history(
@@ -2991,6 +3172,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
             layout=self._graph_service.build_layout(commits),
             has_more_history=page.has_more,
             tracking_statuses=workspace.tracking_statuses,
+            remote_request_fingerprint=workspace.remote_request_fingerprint,
         )
 
     def _search_commits(

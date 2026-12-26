@@ -602,6 +602,17 @@ there is no automatic rollback.
   errors are shown with a clear message, and the full Git output is available in the
   tooltip or under "Details".
 
+- If a local refresh is already running when you request regular Fetch, Pull,
+  Push (including the first Push), or Push tag, do not click again. The
+  **Waiting for local refresh** notice means the original request may proceed
+  once, within 12 seconds of the click, only if the tab, HEAD, refs and
+  destination configuration have not changed. Its close button cancels the
+  request; switching or closing the tab also cancels it before the network
+  command starts. If the wait expires or the state is unknown or changed,
+  refresh the data and repeat the action. A competing network/write operation
+  is not queued. Remote deletion and explicit lease retain their separate
+  safety checks and confirmations.
+
 ### Automatic Fetch
 
 This is off by default. In the active tab open **"Actions" → "Settings…"**. Enable

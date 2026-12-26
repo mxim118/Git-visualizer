@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from git_visualizer.presentation.widgets.action_feedback import show_action_feedback
+from git_visualizer.presentation.widgets.action_feedback import ActionFeedback, show_action_feedback
 from git_visualizer.application.errors import (
     INIT_CONFIRMATION_DIRECTORY_NOT_EMPTY,
     IdentityRefreshError,
@@ -91,6 +91,7 @@ from git_visualizer.presentation.controllers.partial_stage import (
 from git_visualizer.presentation.controllers.repository_controller import (
     CommitSearchResults,
     RepositoryController,
+    RemoteRequestCancelled,
     StashOperationContext,
     WorkspaceData,
 )
@@ -526,6 +527,7 @@ class MainWindow(QMainWindow):
         self._operation_state: GitOperationState | None = None
         self.operation_dialog = GitOperationDialog(self)
 
+        self._controller.remote_request_guard = self._remote_request_still_visible
         self._connect_signals()
         self.statusBar().showMessage("Проверка Git…")
         self.stack.setCurrentWidget(self.start_screen)
@@ -543,6 +545,7 @@ class MainWindow(QMainWindow):
         """Hide owner-bound dialogs; invalidate write previews, not Git operations."""
         from shiboken6 import isValid
 
+        self._controller.cancel_pending_remote("Вкладка переключена. Повторите действие в нужной вкладке.")
         self._tab_hidden_dialogs.clear()
         visible = tuple(dialog for dialog in self.findChildren(QDialog) if dialog.isVisible())
         previews = (self._branch_review_dialog, self._reset_dialog)
@@ -618,6 +621,7 @@ class MainWindow(QMainWindow):
         идёт с живым событийным циклом и индикатором — окно не замирает до
         сетевого таймаута (120 с у Fetch/Pull/Push).
         """
+        self._controller.cancel_pending_remote("Окно закрывается.")
         if self._controller.confirmed_write_busy:
             self.action_problem("Дождитесь операции и обновления состояния.")
             event.ignore()
@@ -1138,6 +1142,8 @@ class MainWindow(QMainWindow):
         self._controller.tag_operation_failed.connect(
             self._on_tag_operation_failed
         )
+        self._controller.remote_operation_waiting.connect(self._on_remote_operation_waiting)
+        self._controller.remote_operation_cancelled.connect(self._on_remote_operation_cancelled)
         self._controller.remote_operation_started.connect(
             self._on_remote_operation_started
         )
@@ -2929,6 +2935,8 @@ class MainWindow(QMainWindow):
         """
         def guarded(*args, **kwargs):
             if not self._active_tab():
+                return None
+            if self._controller.remote_request_waiting:
                 return None
             if operation_blocks_writes(self._operation_state):
                 self._announce_operation_blocks_writes()
@@ -5075,9 +5083,47 @@ class MainWindow(QMainWindow):
         return True
 
     def _announce_remote_busy(self) -> None:
-        self.action_problem(
-            "Другая сетевая операция уже выполняется…"
-        )
+        if not self._controller.remote_request_waiting:
+            self.action_problem(self._controller.remote_busy_message())
+
+    def _remote_request_still_visible(self, context: RemoteOperationContext) -> bool:
+        if self._closing or not self.isVisible() or not self._active_tab() or QApplication.activeModalWidget() is not None:
+            return False
+        bar = self.workspace_page.top_bar
+        if context.tag is not None:
+            selected = self.workspace_page.branches_panel.selected_tag
+            if selected is None or selected.name != context.tag:
+                return False
+        if context.remote is not None and bar.selected_remote != context.remote:
+            return False
+        if context.operation in {"fetch", "fetch-tags"} and bar.include_tags != (context.operation == "fetch-tags"):
+            return False
+        return True
+
+    def _clear_remote_wait_notice(self):
+        notice = self.findChild(ActionFeedback, "action_feedback", Qt.FindChildOption.FindDirectChildrenOnly)
+        if notice is not None:
+            notice.clear_waiting()
+
+    def _on_remote_operation_waiting(self, context: RemoteOperationContext) -> None:
+        self.workspace_page.set_busy(True, "Ожидание локального обновления…")
+        self.workspace_page.changes_panel.set_busy(True)
+        target = context.tag or context.branch
+        target_text = f" «{target}»" if target else ""
+        remote_text = f" → «{context.remote}»" if context.remote else ""
+        description = (f"{remote_progress_short_text(context).rstrip(':')}{target_text}{remote_text}. "
+                       "Запрос ждёт локального обновления (до 12 секунд); при изменении данных "
+                       "будет отменён. Крестик отменяет запрос.")
+        show_action_feedback(
+            self, "Ожидание локального обновления", description,
+            on_dismiss=lambda: self._controller.cancel_pending_remote("Сетевой запрос отменён пользователем."))
+        self.statusBar().showMessage("Сетевой запрос ожидает локального обновления…")
+
+    def _on_remote_operation_cancelled(self, reason: str) -> None:
+        self._clear_remote_wait_notice()
+        self.workspace_page.set_busy(False)
+        self.workspace_page.changes_panel.set_busy(False)
+        self.action_problem(reason, title="Сетевой запрос отменён")
 
     def _confirm_initial_push(self, branch_name: str, remote: str) -> bool:
         """Спрашивает подтверждение первого Push с настройкой upstream (-u)."""
@@ -5098,6 +5144,7 @@ class MainWindow(QMainWindow):
         return box.exec() == QMessageBox.StandardButton.Yes
 
     def _on_remote_operation_started(self, context: RemoteOperationContext) -> None:
+        self._clear_remote_wait_notice()
         self._remote_context = context
         self._pending_remote_result = None
         # Pull меняет рабочую директорию, Fetch — remote-tracking refs: открытый diff
@@ -5132,6 +5179,11 @@ class MainWindow(QMainWindow):
         self._pending_remote_result = None
         self.workspace_page.set_busy(False)
         self.workspace_page.changes_panel.set_busy(False)
+        if isinstance(failure.exception, RemoteRequestCancelled):
+            self.workspace_page.top_bar.show_remote_result(
+                "Сетевой запрос отменён", short_text="Отменён", details=str(failure.exception), error=True)
+            self.action_problem(str(failure.exception), title="Сетевой запрос отменён")
+            return
         partial_success = isinstance(failure.exception, RemoteBranchCleanupError)
         if partial_success:
             title = "Ветка удалена на сервере, локальная ссылка не очищена"

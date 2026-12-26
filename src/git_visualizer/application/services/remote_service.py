@@ -17,6 +17,7 @@
 """
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -130,6 +131,22 @@ class RemoteService:
     @property
     def timeout(self) -> float:
         return self._timeout
+
+    def request_fingerprint(self, repository: Repository) -> str | None:
+        """A missing proof disables deferred requests, not ordinary remote commands."""
+        try:
+            return self._git_repository_factory(repository.path).remote_request_fingerprint()
+        except (AttributeError, GitError, OSError, ValueError):
+            return None
+
+    def request_matches(self, repository: Repository, expected: str) -> bool:
+        try:
+            git = self._git_repository_factory(repository.path)
+            return (git.get_head_commit() == repository.head_commit
+                    and git.get_current_branch() == repository.current_branch
+                    and git.remote_request_fingerprint() == expected)
+        except (AttributeError, GitError, OSError, ValueError):
+            return False
 
     # --- конфигурация remote ---
 
@@ -342,7 +359,8 @@ class RemoteService:
         return result(outcome, attempted=True, refs_changed=changed)
 
     def fetch(
-        self, repository: Repository, remote_name: str, *, tags: bool = False
+        self, repository: Repository, remote_name: str, *, tags: bool = False,
+        before_transport: Callable[[str | None], None] | None = None,
     ) -> RemoteOperationResult:
         """Получает изменения выбранного remote.
 
@@ -363,6 +381,8 @@ class RemoteService:
             raise ValueError("Remote name must not be empty")
         git = self._git_repository_factory(repository.path)
         self._ensure_configured(git, name)
+        if before_transport is not None:
+            before_transport(None)
         output = git.fetch(name, timeout=self._timeout, tags=tags)
         return RemoteOperationResult(
             operation="fetch-tags" if tags else "fetch",
@@ -370,7 +390,7 @@ class RemoteService:
             output=output,
         )
 
-    def pull(self, repository: Repository) -> RemoteOperationResult:
+    def pull(self, repository: Repository, *, before_transport: Callable[[str | None], None] | None = None) -> RemoteOperationResult:
         """Выполняет Pull текущей ветки только с ``--ff-only``.
 
         :raises NoCurrentBranchError: HEAD не указывает на локальную ветку.
@@ -385,6 +405,8 @@ class RemoteService:
         upstream = git.get_branch_upstream(branch)
         if upstream is None:
             raise UpstreamNotConfiguredError(branch)
+        if before_transport is not None:
+            before_transport(branch)
         output = git.pull_ff_only(timeout=self._timeout)
         return RemoteOperationResult(
             operation="pull",
@@ -423,7 +445,7 @@ class RemoteService:
         return git.push_with_lease(remote=expected.remote,branch=expected.branch,
             source_oid=expected.source_oid,expected_oid=expected.expected_oid,timeout=self._timeout)
 
-    def push(self, repository: Repository) -> RemoteOperationResult:
+    def push(self, repository: Repository, *, before_transport: Callable[[str | None], None] | None = None) -> RemoteOperationResult:
         """Отправляет текущую ветку в настроенный upstream (``git push``).
 
         :raises NoCurrentBranchError: HEAD не указывает на локальную ветку.
@@ -438,6 +460,8 @@ class RemoteService:
         upstream = git.get_branch_upstream(branch)
         if upstream is None:
             raise UpstreamNotConfiguredError(branch)
+        if before_transport is not None:
+            before_transport(branch)
         output = git.push(timeout=self._timeout)
         return RemoteOperationResult(
             operation="push",
@@ -447,7 +471,7 @@ class RemoteService:
         )
 
     def push_initial(
-        self, repository: Repository, remote_name: str
+        self, repository: Repository, remote_name: str, *, before_transport: Callable[[str | None], None] | None = None,
     ) -> RemoteOperationResult:
         """Первый Push текущей ветки с явным remote и настройкой upstream (``-u``).
 
@@ -463,6 +487,8 @@ class RemoteService:
         if branch is None:
             raise NoCurrentBranchError()
         self._ensure_configured(git, name)
+        if before_transport is not None:
+            before_transport(branch)
         output = git.push_set_upstream(name, branch, timeout=self._timeout)
         # Первый push настраивает branch.<имя>.remote/merge. Читаем фактическое
         # значение: у remote может быть нестандартный fetch refspec.
@@ -526,7 +552,8 @@ class RemoteService:
         )
 
     def push_tag(
-        self, repository: Repository, remote_name: str, tag_name: str
+        self, repository: Repository, remote_name: str, tag_name: str, *,
+        before_transport: Callable[[str | None], None] | None = None,
     ) -> RemoteOperationResult:
         """Отправляет один выбранный локальный тег на remote (FR-TAG-05).
 
@@ -549,6 +576,8 @@ class RemoteService:
         self._ensure_configured(git, name)
         if not any(tag_item.name == tag for tag_item in git.get_tags()):
             raise TagNotFoundError(tag)
+        if before_transport is not None:
+            before_transport(None)
         output = git.push_tag(name, tag, timeout=self._timeout)
         return RemoteOperationResult(
             operation="push-tag", remote=name, tag=tag, output=output

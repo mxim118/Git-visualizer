@@ -335,6 +335,14 @@ class TaskRunner(QObject):
             return True
         return any(resource in self._resources for resource in resources)
 
+    def blocking_tasks(self, resources: tuple[str, ...], *, exclusive=False) -> tuple[BackgroundTask, ...]:
+        """Actual holders of the same reservations; never release or bypass one."""
+        holders = set(self._resources.values()) if exclusive else {
+            self._resources[r] for r in resources if r in self._resources}
+        if (resources or exclusive) and self._exclusive is not None:
+            holders.add(self._exclusive)
+        return tuple(holders)
+
     def active_task(self, key: str) -> BackgroundTask | None:
         """Активная (pending/running) задача с данным ключом."""
         return self._by_key.get(key)
@@ -456,6 +464,9 @@ class TaskRunnerScope:
 
     def active_tasks(self) -> tuple[BackgroundTask, ...]:
         return tuple(task for task in self.runner.active_tasks() if task.owner_id == self.owner_id)
+
+    def blocking_tasks(self, key: ResourceKey) -> tuple[BackgroundTask, ...]:
+        return self.runner.blocking_tasks(key.resources, exclusive=key.exclusive)
 
     def has_writes(self) -> bool:
         return any(task.writing for task in self.active_tasks())
