@@ -12,6 +12,10 @@
 
 from __future__ import annotations
 
+from git_visualizer.presentation.widgets.window_style import (
+    style_backdrop, style_card, style_title, card_layout as make_card_layout, fit_overlay,
+)
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
@@ -44,7 +48,6 @@ from git_visualizer.presentation.file_history_texts import (
 _INFO_COLOR = "#64748b"
 _ERROR_COLOR = "#b91c1c"
 _CARD_WIDTH = 1040
-_CARD_MIN_WIDTH = 620
 _CARD_MIN_HEIGHT = 460
 
 _COLUMNS = ("Дата", "Автор", "Коммит", "Сообщение", "Статус", "Путь")
@@ -66,10 +69,7 @@ class FileHistoryOverlay(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("file_history_overlay")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setStyleSheet(
-            "#file_history_overlay { background: rgba(15, 23, 42, 110); }"
-        )
+        style_backdrop(self)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         self._start_commit: Commit | None = None
@@ -81,32 +81,18 @@ class FileHistoryOverlay(QWidget):
 
         self.card = QFrame(self)
         self.card.setObjectName("file_history_overlay_card")
-        self.card.setStyleSheet(
-            "#file_history_overlay_card {"
-            "  background: #ffffff;"
-            "  border: 1px solid #94a3b8;"
-            "  border-radius: 8px;"
-            "}"
-        )
+        style_card(self.card)
         self.card.setFixedWidth(_CARD_WIDTH)
         self.card.setMinimumHeight(_CARD_MIN_HEIGHT)
 
         self.title_label = QLabel(file_history_overlay_title(), self.card)
         self.title_label.setObjectName("file_history_overlay_title")
-        self.title_label.setStyleSheet("font-weight: 600; font-size: 14px;")
+        style_title(self.title_label)
 
-        self.close_button = QPushButton("✕", self.card)
+        self.close_button = QPushButton("Закрыть", self.card)
         self.close_button.setObjectName("file_history_overlay_close")
-        self.close_button.setFixedSize(28, 28)
         self.close_button.setToolTip("Закрыть историю файла (Esc)")
         self.close_button.clicked.connect(self._close)
-
-        header = QHBoxLayout()
-        header.setContentsMargins(0, 0, 0, 0)
-        header.setSpacing(8)
-        header.addWidget(self.title_label)
-        header.addStretch(1)
-        header.addWidget(self.close_button)
 
         self.path_label = QLabel(self.card)
         self.path_label.setObjectName("file_history_path")
@@ -167,11 +153,10 @@ class FileHistoryOverlay(QWidget):
         buttons.addWidget(self.open_diff_button)
         buttons.addWidget(self.load_more_button)
         buttons.addStretch(1)
+        buttons.addWidget(self.close_button)
 
-        card_layout = QVBoxLayout(self.card)
-        card_layout.setContentsMargins(16, 14, 16, 14)
-        card_layout.setSpacing(8)
-        card_layout.addLayout(header)
+        card_layout = make_card_layout(self.card)
+        card_layout.addWidget(self.title_label)
         card_layout.addWidget(self.path_label)
         card_layout.addWidget(self.start_label)
         card_layout.addWidget(self.status_label)
@@ -399,12 +384,8 @@ class FileHistoryOverlay(QWidget):
         self.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _fit_parent(self) -> None:
-        parent = self.parentWidget()
-        if parent is None:
-            return
-        self.setGeometry(parent.rect())
-        width = max(_CARD_MIN_WIDTH, min(_CARD_WIDTH, parent.rect().width() - 40))
-        self.card.setFixedWidth(width)
+        fit_overlay(self, self.card, preferred_width=_CARD_WIDTH,
+                    preferred_min_height=_CARD_MIN_HEIGHT)
 
     def showEvent(self, event) -> None:  # noqa: N802 (Qt API)
         self._fit_parent()

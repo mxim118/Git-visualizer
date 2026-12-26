@@ -1376,7 +1376,7 @@ class MainWindow(QMainWindow):
         self._remote_settings_dialog = None
         self._pending_remote_configuration_refresh = False
         if dialog is not None:
-            dialog.close()
+            dialog.close_for_owner()
             dialog.deleteLater()
 
     def _on_remote_settings_dialog_finished(self, _result: int) -> None:
@@ -1495,7 +1495,7 @@ class MainWindow(QMainWindow):
         dialog = self._identity_dialog
         self._identity_dialog = None
         if dialog is not None:
-            dialog.close()
+            dialog.close_for_owner()
             dialog.deleteLater()
 
     def _on_identity_dialog_finished(self, _result: int) -> None:

@@ -1,8 +1,10 @@
 """Modeless, read-only view over the application-owned safe in-memory ring."""
+
+from git_visualizer.presentation.widgets.window_style import action_row, large_dialog_layout
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QTimer
 from PySide6.QtWidgets import (
-    QAbstractItemView, QDialog, QHBoxLayout, QHeaderView, QLabel, QPushButton,
-    QTabBar, QTableView, QVBoxLayout,
+    QAbstractItemView, QDialog, QHeaderView, QLabel, QPushButton,
+    QTabBar, QTableView,
 )
 from git_visualizer.domain.models.git_journal import (
     GitCommandOutcome, GitCommandSource, JOURNAL_PAGE_SIZE,
@@ -141,15 +143,14 @@ class GitJournalDialog(QDialog):
         self.clear_button.setObjectName("git_journal_clear")
         self.clear_button.setToolTip("Очистить журнал в памяти приложения")
         self.clear_button.clicked.connect(self._clear)
-        self.close_button = QPushButton("Закрыть", self)
-        self.close_button.clicked.connect(self.reject)
+        self.more_button.setAutoDefault(False)
+        self.clear_button.setAutoDefault(False)
 
-        row = QHBoxLayout()
+        row = action_row()
         row.addWidget(self.more_button)
         row.addStretch()
         row.addWidget(self.clear_button)
-        row.addWidget(self.close_button)
-        layout = QVBoxLayout(self)
+        layout = large_dialog_layout(self)
         layout.addWidget(self.filters)
         layout.addWidget(self.empty_label)
         layout.addWidget(self.table, 1)

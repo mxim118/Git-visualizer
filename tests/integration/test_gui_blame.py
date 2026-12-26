@@ -198,7 +198,7 @@ def test_blame_and_text_preserve_frame_at_right_edge(qt_app,app_settings,make_re
             d.blame_button.click()
             wait_until(qt_app,lambda:bool(d.model.blame))
             assert d.frameGeometry()==original and d.table.currentIndex().row()==1
-            buttons=(d.blame_button,d.reveal_button,d.copy_button,d.retry_button,d.dismiss)
+            buttons=(d.blame_button,d.reveal_button,d.copy_button,d.retry_button)
             for button in buttons:
                 assert d.actions.rect().contains(button.geometry())
                 assert button.width()>=button.minimumSizeHint().width()

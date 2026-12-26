@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from git_visualizer.presentation.widgets.window_style import large_dialog_layout
+
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog,
     QCheckBox,
@@ -11,7 +14,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QSpinBox,
-    QVBoxLayout,
     QWidget,
 )
 
@@ -45,9 +47,9 @@ class SettingsDialog(QDialog):
         self.setObjectName("settings_dialog")
         self.setWindowTitle("Настройки")
         self.setModal(True)
+        self.resize(620, 390 if auto_fetch_remotes is not None else 300)
 
         title = QLabel("Настройки приложения")
-        title.setStyleSheet("font-size: 16px; font-weight: 600;")
 
         hint = QLabel(
             "Лимит загрузки коммитов ограничивает историю, которая загружается "
@@ -80,7 +82,11 @@ class SettingsDialog(QDialog):
             self.auto_fetch_check.setObjectName("auto_fetch_enabled")
             self.auto_fetch_remote = QComboBox(self)
             self.auto_fetch_remote.setObjectName("auto_fetch_remote")
+            self.auto_fetch_remote.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            self.auto_fetch_remote.setMinimumContentsLength(18)
             self.auto_fetch_remote.addItems(auto_fetch_remotes)
+            for index, name in enumerate(auto_fetch_remotes):
+                self.auto_fetch_remote.setItemData(index, name, Qt.ItemDataRole.ToolTipRole)
             self.auto_fetch_interval = QComboBox(self)
             self.auto_fetch_interval.setObjectName("auto_fetch_interval")
             for interval in FETCH_INTERVALS:
@@ -136,13 +142,10 @@ class SettingsDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 20, 20, 20)
-        layout.setSpacing(12)
-        layout.addWidget(title)
+        layout = large_dialog_layout(self, title=title, scrollable=True, footer=buttons)
         layout.addWidget(hint)
         layout.addLayout(form)
-        layout.addWidget(buttons)
+        layout.addStretch(1)
 
     def auto_refresh_enabled(self) -> bool:
         return self.auto_refresh_check.isChecked()

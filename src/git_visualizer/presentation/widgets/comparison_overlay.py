@@ -9,6 +9,10 @@
 
 from __future__ import annotations
 
+from git_visualizer.presentation.widgets.window_style import (
+    style_backdrop, style_card, style_title, card_layout as make_card_layout, fit_overlay,
+)
+
 import html
 
 from PySide6.QtCore import QEvent, Qt, Signal
@@ -42,7 +46,6 @@ from git_visualizer.presentation.comparison_texts import (
 _INFO_COLOR = "#64748b"
 _ERROR_COLOR = "#b91c1c"
 _CARD_WIDTH = 980
-_CARD_MIN_WIDTH = 560
 _CARD_MIN_HEIGHT = 440
 
 _COLUMNS = ("Файл", "Статус", "+", "−", "Бинарный")
@@ -60,10 +63,7 @@ class ComparisonOverlay(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("comparison_overlay")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setStyleSheet(
-            "#comparison_overlay { background: rgba(15, 23, 42, 110); }"
-        )
+        style_backdrop(self)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         self._base: Commit | BranchTip | None = None
@@ -74,31 +74,18 @@ class ComparisonOverlay(QWidget):
 
         self.card = QFrame(self)
         self.card.setObjectName("comparison_overlay_card")
-        self.card.setStyleSheet(
-            "#comparison_overlay_card {"
-            "  background: #ffffff;"
-            "  border: 1px solid #94a3b8;"
-            "  border-radius: 8px;"
-            "}"
-        )
+        style_card(self.card)
         self.card.setFixedWidth(_CARD_WIDTH)
         self.card.setMinimumHeight(_CARD_MIN_HEIGHT)
 
         self.title_label = QLabel(comparison_overlay_title(), self.card)
         self.title_label.setObjectName("comparison_overlay_title")
-        self.title_label.setStyleSheet("font-weight: 600; font-size: 14px;")
+        style_title(self.title_label)
 
         self.close_button = QPushButton("Закрыть сравнение", self.card)
         self.close_button.setToolTip("Вернуться в рабочую область, не закрывая репозиторий")
         self.close_button.setObjectName("comparison_overlay_close")
         self.close_button.clicked.connect(self._close)
-
-        header = QHBoxLayout()
-        header.setContentsMargins(0, 0, 0, 0)
-        header.setSpacing(8)
-        header.addWidget(self.title_label)
-        header.addStretch(1)
-        header.addWidget(self.close_button)
 
         self.base_label = QLabel(self.card)
         self.base_label.setObjectName("comparison_base_label")
@@ -164,11 +151,10 @@ class ComparisonOverlay(QWidget):
         buttons.addWidget(self.open_diff_button)
         buttons.addWidget(self.repeat_button)
         buttons.addStretch(1)
+        buttons.addWidget(self.close_button)
 
-        card_layout = QVBoxLayout(self.card)
-        card_layout.setContentsMargins(16, 14, 16, 14)
-        card_layout.setSpacing(8)
-        card_layout.addLayout(header)
+        card_layout = make_card_layout(self.card)
+        card_layout.addWidget(self.title_label)
         card_layout.addWidget(self.base_label)
         card_layout.addWidget(self.target_label)
         card_layout.addWidget(self.summary_label)
@@ -413,12 +399,8 @@ class ComparisonOverlay(QWidget):
         self.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _fit_parent(self) -> None:
-        parent = self.parentWidget()
-        if parent is None:
-            return
-        self.setGeometry(parent.rect())
-        width = max(_CARD_MIN_WIDTH, min(_CARD_WIDTH, parent.rect().width() - 40))
-        self.card.setFixedWidth(width)
+        fit_overlay(self, self.card, preferred_width=_CARD_WIDTH,
+                    preferred_min_height=_CARD_MIN_HEIGHT)
 
     def showEvent(self, event) -> None:  # noqa: N802 (Qt API)
         self._fit_parent()

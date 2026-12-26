@@ -46,6 +46,8 @@ def test_pinned_tree_lazy_pages_cache_links_enter(qt_app,app_settings,make_repo,
     c=window._controller
     try:
         wait_until(qt_app,lambda: () in d._levels)
+        assert d.property('largeWindow') is True
+        assert not hasattr(d, 'dismiss')
         assert d.tree.hasFocus()
         QTest.keyClick(d.tree, Qt.Key.Key_Tab)
         assert d.open_button.hasFocus()

@@ -39,8 +39,10 @@ def test_tree_file_pinned_copy_numbered_nonediting_and_parent_focus(qt_app,app_s
         d=w._snapshot_file_dialog
         assert d is not None and d.parent() is tree
         wait_until(qt_app,lambda:d.result is not None)
+        assert d.property('largeWindow') is True
+        assert not hasattr(d, 'dismiss')
         assert d.target.commit_oid==old and d.target.path=="file0.txt"
-        assert old in d.heading.text()
+        assert d.heading.toPlainText() == f'{old}\nfile0.txt'
         assert d.result.text=="0\n" and d.model.rowCount()==1
         assert d.model.data(d.model.index(0,0))==1
         assert d.model.data(d.model.index(0,1))=="0"
@@ -162,3 +164,62 @@ def test_timeout_retry_refresh_close_late_callback(qt_app,app_settings,make_repo
         assert w._snapshot_file_dialog is None
     finally:
         w.close()
+
+
+def test_large_tree_snapshot_and_reflog_fit_and_have_one_exit(qt_app, app_settings, make_repo, git):
+    from pathlib import Path
+    import os
+    from PySide6.QtGui import QFont, QFontDatabase
+    from PySide6.QtWidgets import QFrame, QPushButton
+
+    font = qt_app.font()
+    fonts = []
+    for name in ("segoeui.ttf", "segoeuib.ttf", "consola.ttf"):
+        path = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / name
+        if path.is_file():
+            index = QFontDatabase.addApplicationFont(str(path))
+            if index >= 0:
+                fonts.append(index)
+    if fonts:
+        qt_app.setFont(QFont("Segoe UI", 9))
+
+    def verify(dialog):
+        qt_app.processEvents()
+        assert dialog.screen().availableGeometry().contains(dialog.frameGeometry())
+        card = dialog.findChild(QFrame, "large_window_card")
+        assert card is not None and card.isVisible()
+        assert not any(b.text().strip() in ("Закрыть", "Close", "✕", "×")
+                       for b in dialog.findChildren(QPushButton))
+        for button in card.findChildren(QPushButton):
+            if button.isVisible():
+                assert button.width() >= button.minimumSizeHint().width(), button.text()
+                assert card.rect().contains(button.mapTo(card, button.rect().bottomRight())), button.text()
+
+    w=None
+    try:
+        path=make_repo(commits=2)
+        oid=git(path,"rev-parse","HEAD").strip()
+        w,tree=show_tree(qt_app,app_settings,path,oid)
+        wait_until(qt_app,lambda:(b"file0.txt",) in tree._nodes)
+        verify(tree)
+        tree.tree.setCurrentItem(tree._nodes[(b"file0.txt",)])
+        tree.open_button.click()
+        viewer=w._snapshot_file_dialog
+        wait_until(qt_app,lambda:viewer.result is not None)
+        verify(viewer)
+        QTest.keyClick(viewer,Qt.Key.Key_Escape)
+        assert w._snapshot_file_dialog is None
+        assert tree.close()
+        menu=w.workspace_page.graph_view.build_background_menu()
+        menu.actions()[0].trigger()
+        reflog=w._reflog_dialog
+        wait_until(qt_app,lambda:reflog.table.topLevelItemCount()>=2)
+        verify(reflog)
+        QTest.keyClick(reflog,Qt.Key.Key_Escape)
+        assert w._reflog_dialog is None
+    finally:
+        if w is not None:
+            w.close()
+        qt_app.setFont(font)
+        for index in reversed(fonts):
+            QFontDatabase.removeApplicationFont(index)

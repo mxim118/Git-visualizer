@@ -9,12 +9,15 @@
 
 from __future__ import annotations
 
+from git_visualizer.presentation.widgets.window_style import (
+    style_card, style_title, card_layout as make_card_layout,
+)
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
-    QVBoxLayout,
     QWidget,
 )
 
@@ -52,23 +55,18 @@ class DiffOverlay(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("diff_overlay")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setStyleSheet(
-            "#diff_overlay {"
-            "  background: #ffffff;"
-            "  border: 1px solid #94a3b8;"
-            "}"
-        )
+        style_card(self)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         title = QLabel("Diff файла")
         title.setObjectName("diff_overlay_title")
-        title.setStyleSheet("font-weight: 600; font-size: 14px;")
+        style_title(title)
 
         self.close_button = QPushButton("✕", self)
         self.close_button.setObjectName("diff_overlay_close")
         self.close_button.setFixedSize(28, 28)
         self.close_button.setToolTip("Закрыть diff (Esc)")
+        self.close_button.setAccessibleName("Закрыть diff")
         self.close_button.clicked.connect(self._close)
 
         header = QHBoxLayout()
@@ -80,9 +78,7 @@ class DiffOverlay(QWidget):
 
         self.diff_view = DiffView(self)
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 12)
-        layout.setSpacing(6)
+        layout = make_card_layout(self)
         layout.addLayout(header)
         layout.addWidget(self.diff_view, 1)
         self._layout = layout

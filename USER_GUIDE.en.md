@@ -141,6 +141,19 @@ Panels can be widened and narrowed with the mouse by dragging the splitters. If 
 "Changes" panel or the graph area is moved completely off the edge, a button to bring the
 panel back appears in the freed space.
 
+### Large windows
+
+Search, comparison and file history use the same card design. Their **Close**
+action (**Close comparison** for comparisons) is at the bottom with the
+other actions. The full-size Diff has a close cross in its header. Separate
+large windows (Git command journal, HEAD reflog, Git Identity, remote
+settings, operations and conflicts, commit tree, file/Blame) close with the
+system window cross or Esc; there is no second Close button. A busy operation
+may block closing and explain why. Closing a window does not abort a Git
+operation. Editable settings retain separate **Save** and **Cancel** actions.
+Forms scroll at smaller sizes and long paths/OIDs in viewers wrap without
+altering the selectable text.
+
 ## 4. History and graph
 
 - The commit list is built from all local and remote-tracking branches, tags and `HEAD`, in

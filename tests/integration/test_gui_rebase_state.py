@@ -124,7 +124,7 @@ def test_stale_confirmation_and_late_error_from_closed_view(qt_app, app_settings
         monkeypatch.setattr(ctrl, "_load_changes_with_revert_availability", late_read)
         dialog.refresh_button.click()
         wait_until(qt_app, called.is_set)
-        dialog.close_button.click()
+        assert dialog.close()
         assert not dialog.isVisible()
         release.set()
         wait_until(qt_app, lambda: not ctrl._runner.active_tasks(), timeout=45)

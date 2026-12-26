@@ -10,14 +10,14 @@
 
 from __future__ import annotations
 
+from git_visualizer.presentation.widgets.window_style import BusyGuardedDialog, large_dialog_layout
+
 import re
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QDialog,
     QFormLayout,
     QGroupBox,
-    QHBoxLayout,
     QLabel,
     QLineEdit,
     QMessageBox,
@@ -36,7 +36,7 @@ _ERROR_COLOR = "#b91c1c"
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
 
-class IdentityDialog(QDialog):
+class IdentityDialog(BusyGuardedDialog):
     """Окно просмотра и изменения Local/Global Git Identity."""
 
     local_save_requested = Signal(str, str)  # имя, email
@@ -47,14 +47,13 @@ class IdentityDialog(QDialog):
         self.setObjectName("identity_dialog")
         self.setWindowTitle("Git Identity")
         self.setModal(False)
-        self.resize(640, 600)
+        self.resize(640, 660)
 
         self._busy = False
         self._identity: GitIdentity | None = None
 
         title = QLabel("Git Identity", self)
         title.setObjectName("identity_title")
-        title.setStyleSheet("font-size: 16px; font-weight: 600;")
 
         hint = QLabel(
             "Local хранится в текущем репозитории и имеет приоритет над Global. "
@@ -148,25 +147,12 @@ class IdentityDialog(QDialog):
         self.status_label.setWordWrap(True)
         self.status_label.hide()
 
-        self.close_button = QPushButton("Закрыть", self)
-        self.close_button.setObjectName("identity_close_button")
-        self.close_button.clicked.connect(self.reject)
-
-        actions = QHBoxLayout()
-        actions.setContentsMargins(0, 0, 0, 0)
-        actions.addStretch(1)
-        actions.addWidget(self.close_button)
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 20, 20, 20)
-        layout.setSpacing(12)
-        layout.addWidget(title)
+        layout = large_dialog_layout(self, title=title, scrollable=True)
         layout.addWidget(hint)
         layout.addWidget(self.local_group)
         layout.addWidget(self.global_group)
         layout.addWidget(self.effective_group)
         layout.addWidget(self.status_label)
-        layout.addLayout(actions)
 
         for edit in (
             self.local_name_edit,
@@ -208,7 +194,6 @@ class IdentityDialog(QDialog):
             self.effective_group,
         ):
             group.setEnabled(not busy)
-        self.close_button.setEnabled(not busy)
         if busy:
             self._set_status(message or "Выполняется операция Git…", color=_OPERATION_COLOR)
         self._update_actions()
@@ -322,7 +307,6 @@ class IdentityDialog(QDialog):
             if global_valid
             else "Заполните имя и email: пустые значения и переводы строк недопустимы."
         )
-        self.close_button.setEnabled(ready)
 
     def _set_status(self, text: str, *, color: str) -> None:
         self.status_label.setText(text)

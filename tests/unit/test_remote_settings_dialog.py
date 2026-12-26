@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from PySide6.QtWidgets import QDialog, QMessageBox
+from PySide6.QtWidgets import QDialog, QMessageBox, QWidget
 
 from git_visualizer.domain.models import Remote
 from git_visualizer.presentation.dialogs.remote_edit_dialog import (
@@ -128,7 +128,11 @@ def test_busy_state_blocks_actions_and_shows_progress(qt_app) -> None:
         assert not dialog.add_button.isEnabled()
         assert not dialog.edit_button.isEnabled()
         assert not dialog.remove_button.isEnabled()
-        assert not dialog.close_button.isEnabled()
+        dialog.show()
+        qt_app.processEvents()
+        assert not dialog.close()
+        assert dialog.isVisible()
+        assert dialog.findChild(QWidget, "action_feedback") is not None
         assert not dialog.table.isEnabled()
         assert not dialog.status_label.isHidden()
         assert "Удаление" in dialog.status_label.text()
@@ -137,7 +141,8 @@ def test_busy_state_blocks_actions_and_shows_progress(qt_app) -> None:
         assert not dialog.is_busy
         assert dialog.add_button.isEnabled()
         assert dialog.edit_button.isEnabled()
-        assert dialog.close_button.isEnabled()
+        assert dialog.close()
+        assert not dialog.isVisible()
     finally:
         dialog.close()
 

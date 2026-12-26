@@ -1,12 +1,14 @@
 """Modeless HEAD journal. The confirmed target is an OID, never a row index."""
 
+from git_visualizer.presentation.widgets.window_style import ResponsiveActions, large_dialog_layout
+
 from git_visualizer.presentation.widgets.action_feedback import show_action_feedback
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QDialog, QHBoxLayout, QHeaderView, QInputDialog,
-    QLabel, QMessageBox, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
+    QAbstractItemView, QApplication, QDialog, QHeaderView, QInputDialog,
+    QLabel, QMessageBox, QPushButton, QTreeWidget, QTreeWidgetItem,
 )
 
 from git_visualizer.domain.models.reflog import validate_recovery_target
@@ -33,10 +35,12 @@ class ReflogDialog(QDialog):
         self.controller = controller
         self.view = controller.open_reflog()
         self.writing = self.loading = self.has_more = False
-        layout = QVBoxLayout(self)
+        layout = large_dialog_layout(self)
         self.table = QTreeWidget()
         self.table.setHeaderLabels(["Селектор", "OID", "Время изменения ссылки", "Описание"])
         self.table.setRootIsDecorated(False)
+        self.table.setUniformRowHeights(True)
+        self.table.setAlternatingRowColors(True)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.header().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         layout.addWidget(self.table)
@@ -44,21 +48,16 @@ class ReflogDialog(QDialog):
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
-        buttons = QHBoxLayout()
-        layout.addLayout(buttons)
         self.copy = QPushButton("Копировать полный OID")
         self.recover = QPushButton("Восстановить в новой ветке…")
         self.more = QPushButton("Ещё 100")
         self.refresh = QPushButton("Обновить")
-        self.dismiss = QPushButton("Закрыть")
-        for button in (self.copy, self.recover, self.more, self.refresh, self.dismiss):
-            button.setAutoDefault(False)
-            buttons.addWidget(button)
+        self.actions = ResponsiveActions((self.copy, self.recover, self.more, self.refresh))
+        layout.addWidget(self.actions)
         self.copy.clicked.connect(self._copy)
         self.recover.clicked.connect(self._restore)
         self.more.clicked.connect(lambda: controller.request_reflog(self.view, more=True))
         self.refresh.clicked.connect(lambda: controller.request_reflog(self.view))
-        self.dismiss.clicked.connect(self.reject)
         self.table.itemSelectionChanged.connect(self._buttons)
         self.table.itemActivated.connect(lambda *_: self._restore())
         shortcut = QShortcut(QKeySequence.StandardKey.Copy, self.table)
@@ -91,7 +90,6 @@ class ReflogDialog(QDialog):
         self.recover.setToolTip("" if allowed else "Выберите запись и дождитесь чтения. Во время Git-операции запись недоступна.")
         self.more.setEnabled(self.has_more and not self.writing and not self.loading)
         self.refresh.setEnabled(not self.writing)
-        self.dismiss.setEnabled(not self.writing)
 
     def _copy(self):
         if (oid := self._oid()) is not None:

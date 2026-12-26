@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QMessageBox, QWidget
 
 from git_visualizer.domain.models import GitIdentity, GitIdentityValue
 from git_visualizer.presentation.dialogs.identity_dialog import IdentityDialog
@@ -167,13 +167,18 @@ def test_busy_state_blocks_fields_and_actions(qt_app) -> None:
         assert not dialog.effective_group.isEnabled()
         assert not dialog.local_save_button.isEnabled()
         assert not dialog.global_save_button.isEnabled()
-        assert not dialog.close_button.isEnabled()
+        dialog.show()
+        qt_app.processEvents()
+        assert not dialog.close()
+        assert dialog.isVisible()
+        assert dialog.findChild(QWidget, "action_feedback") is not None
         assert "Сохранение Local" in dialog.status_label.text()
 
         dialog.set_busy(False)
         assert not dialog.is_busy
         assert dialog.local_group.isEnabled()
-        assert dialog.close_button.isEnabled()
+        assert dialog.close()
+        assert not dialog.isVisible()
         assert dialog.local_save_button.isEnabled()
     finally:
         dialog.close()

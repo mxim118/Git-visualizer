@@ -149,7 +149,7 @@ def test_operation_dialog_opens_above_graph_and_blocked_actions_show_popups(
         assert not dialog.skip_operation_button.isEnabled()
         assert dialog.abort_operation_button.isEnabled()
 
-        dialog.close_button.click()
+        assert dialog.close()
         assert not dialog.isVisible()
         messages: list[tuple[str, str]] = []
 

@@ -224,10 +224,10 @@ def test_escape_hides_overlay_and_requests_close(qt_app) -> None:
     assert calls == [True]
 
 
-def test_close_button_is_a_cross_with_a_hint(qt_app) -> None:
+def test_single_close_button_follows_search_footer_and_has_hint(qt_app) -> None:
     overlay = FileHistoryOverlay()
 
-    assert overlay.close_button.text() == "✕"
+    assert overlay.close_button.text() == "Закрыть"
     assert "Esc" in overlay.close_button.toolTip()
 
 

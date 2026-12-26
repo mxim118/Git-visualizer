@@ -2,12 +2,13 @@
 import html
 
 from git_visualizer.presentation.widgets.action_feedback import show_action_feedback
+from git_visualizer.presentation.widgets.window_style import ResponsiveActions, WindowMetadata, large_dialog_layout
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
 from PySide6.QtGui import QFontDatabase, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QDialog, QGridLayout, QLabel, QPlainTextEdit,
-    QPushButton, QSizePolicy, QStackedWidget, QTableView, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QDialog, QLabel, QPlainTextEdit,
+    QPushButton, QStackedWidget, QTableView,
 )
 
 from git_visualizer.domain.models.snapshot import MAX_BLAME_LINES, MAX_BLOB_BYTES, MAX_SNAPSHOT_LINES, display_git_name
@@ -86,42 +87,6 @@ class SnapshotLineModel(QAbstractTableModel):
         return None
 
 
-class _SnapshotActions(QWidget):
-    """Wrap controls within the current width rather than growing the dialog."""
-
-    def __init__(self, buttons):
-        super().__init__()
-        self._grid = QGridLayout(self)
-        self._grid.setContentsMargins(0, 0, 0, 0)
-        self._buttons = buttons
-        self._columns = 0
-        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
-        for button in buttons:
-            button.setAutoDefault(False)
-        self.reflow()
-
-    def reflow(self):
-        widths = [button.sizeHint().width() for button in self._buttons]
-        spacing = self._grid.horizontalSpacing()
-        # A QGridLayout shares column widths between rows.
-        for columns in range(len(widths), 0, -1):
-            required = sum(max(widths[i::columns]) for i in range(columns))
-            if required + (columns - 1) * spacing <= self.width() or columns == 1:
-                break
-        if columns == self._columns:
-            return
-        self._columns = columns
-        for button in self._buttons:
-            self._grid.removeWidget(button)
-        for i, button in enumerate(self._buttons):
-            self._grid.addWidget(button, *divmod(i, columns))
-        self.updateGeometry()
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self.reflow()
-
-
 class SnapshotFileDialog(QDialog):
     show_on_graph_requested = Signal(int, str)
     reveal_cancelled = Signal(int)
@@ -133,11 +98,8 @@ class SnapshotFileDialog(QDialog):
         self._reveal_oid = None
         self.setWindowTitle("Файл в коммите")
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        layout = QVBoxLayout(self)
-        self.heading = QLabel(f"{target.commit_oid}\n{display_git_name(b'/'.join(target.components))}")
-        self.heading.setTextFormat(Qt.TextFormat.PlainText)
-        self.heading.setWordWrap(True)
-        self.heading.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout = large_dialog_layout(self)
+        self.heading = WindowMetadata(f"{target.commit_oid}\n{display_git_name(b'/'.join(target.components))}")
         layout.addWidget(self.heading)
         self.stack = QStackedWidget()
         layout.addWidget(self.stack, 1)
@@ -154,6 +116,7 @@ class SnapshotFileDialog(QDialog):
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ContiguousSelection)
         self.table.setWordWrap(False)
+        self.table.setAlternatingRowColors(True)
         self.table.setTextElideMode(Qt.TextElideMode.ElideNone)
         self.table.verticalHeader().hide()
         font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
@@ -173,16 +136,14 @@ class SnapshotFileDialog(QDialog):
         self.reveal_button = QPushButton("Показать на графе")
         self.copy_button = QPushButton("Копировать текст")
         self.retry_button = QPushButton("Повторить чтение")
-        self.dismiss = QPushButton("Закрыть")
-        self.actions = _SnapshotActions((self.blame_button, self.reveal_button,
-                                         self.copy_button, self.retry_button, self.dismiss))
+        self.actions = ResponsiveActions((self.blame_button, self.reveal_button,
+                                          self.copy_button, self.retry_button))
         layout.addWidget(self.actions)
         self.blame_button.clicked.connect(self._toggle_blame)
         self.reveal_button.clicked.connect(self._request_reveal)
         self.table.selectionModel().currentChanged.connect(self._selection_changed)
         self.copy_button.clicked.connect(self.copy_all)
         self.retry_button.clicked.connect(lambda: controller.request_snapshot_file(self.view))
-        self.dismiss.clicked.connect(self.reject)
         shortcut = QShortcut(QKeySequence.StandardKey.Copy, self.table)
         shortcut.activated.connect(self.copy_selected)
         controller.snapshot_file_loading.connect(self._loading)
@@ -241,7 +202,7 @@ class SnapshotFileDialog(QDialog):
         self.notice.setText("Загрузка…")
         self.status.setText("Загрузка…")
         self._buttons()
-        self.dismiss.setFocus()
+        self.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _loaded(self, view, target, result):
         if not self._matches(view, target):

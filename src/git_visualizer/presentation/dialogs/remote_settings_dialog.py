@@ -10,13 +10,14 @@ remote в локальной конфигурации Git, сервер и фа�
 
 from __future__ import annotations
 
+from git_visualizer.presentation.widgets.window_style import BusyGuardedDialog, action_row, large_dialog_layout
+
 from collections.abc import Iterable
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
-    QHBoxLayout,
     QHeaderView,
     QLabel,
     QMenu,
@@ -24,7 +25,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
-    QVBoxLayout,
     QWidget,
 )
 
@@ -38,7 +38,7 @@ _ERROR_COLOR = "#b91c1c"
 _EMPTY_URL = "—"
 
 
-class RemoteSettingsDialog(QDialog):
+class RemoteSettingsDialog(BusyGuardedDialog):
     """Список remote и действия над ними.
 
     ``add_requested(name, url)`` — добавить remote; ``edit_requested(old_name,
@@ -68,7 +68,6 @@ class RemoteSettingsDialog(QDialog):
 
         title = QLabel("Настройки remote", self)
         title.setObjectName("remote_settings_title")
-        title.setStyleSheet("font-size: 16px; font-weight: 600;")
 
         hint = QLabel(
             "Remote хранятся в локальной конфигурации Git. Добавлять, изменять "
@@ -112,31 +111,22 @@ class RemoteSettingsDialog(QDialog):
         self.add_button = self._make_button("Добавить", "remote_add_button")
         self.edit_button = self._make_button("Изменить", "remote_edit_button")
         self.remove_button = self._make_button("Удалить", "remote_delete_button")
-        self.close_button = self._make_button("Закрыть", "remote_close_button")
 
         self.add_button.clicked.connect(self._open_add_dialog)
         self.edit_button.clicked.connect(self._open_edit_dialog)
         self.remove_button.clicked.connect(self._confirm_remove)
-        self.close_button.clicked.connect(self.reject)
 
         self.status_label = QLabel(self)
         self.status_label.setObjectName("remote_settings_status")
         self.status_label.setWordWrap(True)
         self.status_label.hide()
 
-        actions = QHBoxLayout()
-        actions.setContentsMargins(0, 0, 0, 0)
-        actions.setSpacing(8)
+        actions = action_row()
         actions.addWidget(self.add_button)
         actions.addWidget(self.edit_button)
         actions.addWidget(self.remove_button)
         actions.addStretch(1)
-        actions.addWidget(self.close_button)
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 20, 20, 20)
-        layout.setSpacing(12)
-        layout.addWidget(title)
+        layout = large_dialog_layout(self, title=title)
         layout.addWidget(hint)
         layout.addWidget(self.table, 1)
         layout.addLayout(actions)
@@ -319,7 +309,6 @@ class RemoteSettingsDialog(QDialog):
         self.add_button.setEnabled(ready)
         self.edit_button.setEnabled(ready and has_selection)
         self.remove_button.setEnabled(ready and has_selection)
-        self.close_button.setEnabled(ready)
 
     def _set_status(self, text: str, *, color: str) -> None:
         self.status_label.setText(text)

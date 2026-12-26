@@ -14,6 +14,10 @@ Git из Presentation не запускается. Состояния окна �
 
 from __future__ import annotations
 
+from git_visualizer.presentation.widgets.window_style import (
+    style_backdrop, style_card, style_title, card_layout as make_card_layout, fit_overlay,
+)
+
 from collections.abc import Sequence
 import html
 
@@ -56,7 +60,6 @@ from git_visualizer.presentation.widgets.commit_details_panel import _format_ref
 _INFO_COLOR = "#64748b"
 _ERROR_COLOR = "#b91c1c"
 _CARD_WIDTH = 980
-_CARD_MIN_WIDTH = 460
 _CARD_MIN_HEIGHT = 520
 
 _RESULT_COLUMNS = ("Коммит", "Сообщение", "Автор", "Дата", "Refs", "Совпадение")
@@ -78,8 +81,7 @@ class SearchOverlay(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("search_overlay")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setStyleSheet("#search_overlay { background: rgba(15, 23, 42, 110); }")
+        style_backdrop(self)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         self._results: tuple[Commit, ...] = ()
@@ -91,19 +93,13 @@ class SearchOverlay(QWidget):
 
         self.card = QFrame(self)
         self.card.setObjectName("search_overlay_card")
-        self.card.setStyleSheet(
-            "#search_overlay_card {"
-            "  background: #ffffff;"
-            "  border: 1px solid #94a3b8;"
-            "  border-radius: 8px;"
-            "}"
-        )
+        style_card(self.card)
         self.card.setFixedWidth(_CARD_WIDTH)
         self.card.setMinimumHeight(_CARD_MIN_HEIGHT)
 
         title = QLabel("Поиск коммитов", self.card)
         title.setObjectName("search_overlay_title")
-        title.setStyleSheet("font-weight: 600; font-size: 14px;")
+        style_title(title)
 
         self.query_edit = QLineEdit(self.card)
         self.query_edit.setObjectName("search_overlay_query")
@@ -238,9 +234,7 @@ class SearchOverlay(QWidget):
         buttons.addStretch(1)
         buttons.addWidget(self.close_button)
 
-        card_layout = QVBoxLayout(self.card)
-        card_layout.setContentsMargins(16, 14, 16, 14)
-        card_layout.setSpacing(10)
+        card_layout = make_card_layout(self.card)
         card_layout.addWidget(title)
         card_layout.addLayout(query_row)
         card_layout.addWidget(self.filters_panel)
@@ -591,12 +585,8 @@ class SearchOverlay(QWidget):
         return super().eventFilter(watched, event)
 
     def _fit_parent(self) -> None:
-        parent = self.parentWidget()
-        if parent is None:
-            return
-        self.setGeometry(parent.rect())
-        width = max(_CARD_MIN_WIDTH, min(_CARD_WIDTH, parent.rect().width() - 40))
-        self.card.setFixedWidth(width)
+        fit_overlay(self, self.card, preferred_width=_CARD_WIDTH,
+                    preferred_min_height=_CARD_MIN_HEIGHT)
 
     def showEvent(self, event) -> None:  # noqa: N802 (Qt API)
         self._fit_parent()

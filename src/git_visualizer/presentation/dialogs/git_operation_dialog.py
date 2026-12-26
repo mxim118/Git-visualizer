@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from git_visualizer.presentation.widgets.window_style import action_row, large_dialog_layout
+
 from collections.abc import Sequence
 
 from git_visualizer.presentation.widgets.action_feedback import show_action_feedback
@@ -10,13 +12,11 @@ from PySide6.QtCore import QPoint, QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
     QDialog,
     QHeaderView,
-    QHBoxLayout,
     QLabel,
     QMenu,
     QPushButton,
     QTreeWidget,
     QTreeWidgetItem,
-    QVBoxLayout,
     QWidget,
 )
 
@@ -56,6 +56,7 @@ class GitOperationDialog(QDialog):
         self.operation_title_label = QLabel(self)
         self.operation_details_label = QLabel(self)
         self.operation_title_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.operation_title_label.setWordWrap(True)
         self.operation_details_label.setTextFormat(Qt.TextFormat.PlainText)
         self.operation_details_label.setWordWrap(True)
         self.operation_status_label = QLabel(self)
@@ -85,16 +86,12 @@ class GitOperationDialog(QDialog):
         self.skip_operation_button.clicked.connect(self.skip_requested)
         self.abort_operation_button = QPushButton("Отменить операцию", self)
         self.abort_operation_button.clicked.connect(self.abort_requested)
-        self.close_button = QPushButton("Закрыть", self)
-        self.close_button.clicked.connect(self.reject)
-        self.close_button.setDefault(True)
-
-        file_actions = QHBoxLayout()
+        file_actions = action_row()
         file_actions.addWidget(self.mark_resolved_button)
         file_actions.addStretch(1)
         file_actions.addWidget(self.refresh_button)
 
-        operation_actions = QHBoxLayout()
+        operation_actions = action_row()
         for button in (
             self.continue_operation_button,
             self.skip_operation_button,
@@ -102,11 +99,10 @@ class GitOperationDialog(QDialog):
         ):
             operation_actions.addWidget(button)
         operation_actions.addStretch(1)
-        operation_actions.addWidget(self.close_button)
         for button in self.findChildren(QPushButton):
             button.setAutoDefault(False)
 
-        layout = QVBoxLayout(self)
+        layout = large_dialog_layout(self)
         layout.addWidget(self.operation_title_label)
         layout.addWidget(self.operation_details_label)
         layout.addWidget(self.conflicts_tree, 1)
@@ -212,7 +208,6 @@ class GitOperationDialog(QDialog):
         state = self._state
         supported = state is not None and state.is_supported
         available = supported and self._status_available and not self._busy
-        self.close_button.setEnabled(not self._locked_rebase())
         self.refresh_button.setEnabled(
             state is not None and not self._loading and not self._busy
         )

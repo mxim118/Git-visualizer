@@ -69,6 +69,8 @@ def test_selection_copy_enter_cancel_confirm_busy_and_branch_refresh(qt_app, app
     c = window._controller
     try:
         wait_until(qt_app, lambda: d.table.topLevelItemCount() == 2)
+        assert d.property('largeWindow') is True
+        assert not hasattr(d, 'dismiss')
         assert d.table.hasFocus()
         d.table.setCurrentItem(d.table.topLevelItem(1))
         wanted = git(path,"rev-parse","HEAD^").strip()

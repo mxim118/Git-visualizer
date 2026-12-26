@@ -1,10 +1,12 @@
 """Repository tree at a pinned commit; lazy per-directory display, no checkout."""
+
+from git_visualizer.presentation.widgets.window_style import WindowMetadata, action_row, large_dialog_layout
 from git_visualizer.presentation.widgets.action_feedback import show_action_feedback
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QAbstractItemView, QDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
-    QTreeWidget, QTreeWidgetItem, QVBoxLayout,
+    QAbstractItemView, QDialog, QLabel, QPlainTextEdit, QPushButton,
+    QTreeWidget, QTreeWidgetItem,
 )
 
 from git_visualizer.domain.models.snapshot import TREE_DISPLAY_PAGE, display_git_name, validate_snapshot_path
@@ -61,16 +63,15 @@ class RepositoryTreeDialog(QDialog):
         self._link_pending = None
         self._errors = {}
         self._paths = {}
-        layout = QVBoxLayout(self)
-        heading = QLabel(f"Снимок: {oid} · /")
-        heading.setTextFormat(Qt.TextFormat.PlainText)
-        heading.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout = large_dialog_layout(self)
+        heading = WindowMetadata(f"Снимок: {oid} · /")
         layout.addWidget(heading)
         self.tree = _TreeWidget()
         self.tree.setHeaderLabels(["Имя", "Тип", "Размер, байт", "OID"])
         self.tree.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.tree.setExpandsOnDoubleClick(False)
         self.tree.setUniformRowHeights(True)
+        self.tree.setAlternatingRowColors(True)
         self.tree.setColumnWidth(0, 340)
         self.tree.setColumnWidth(1, 150)
         self.tree.setColumnWidth(2, 120)
@@ -85,19 +86,18 @@ class RepositoryTreeDialog(QDialog):
         self.link_text.setPlaceholderText("Текст символической ссылки (не разыменовывается)")
         self.link_text.hide()
         layout.addWidget(self.link_text)
-        buttons = QHBoxLayout()
+        buttons = action_row()
         layout.addLayout(buttons)
         self.open_button = QPushButton("Открыть")
         self.retry_button = QPushButton("Повторить чтение")
         self.refresh_button = QPushButton("Обновить")
-        self.dismiss = QPushButton("Закрыть")
-        for button in (self.open_button, self.retry_button, self.refresh_button, self.dismiss):
+        for button in (self.open_button, self.retry_button, self.refresh_button):
             button.setAutoDefault(False)
             buttons.addWidget(button)
+        buttons.addStretch(1)
         self.open_button.clicked.connect(self._activate_current)
         self.retry_button.clicked.connect(self._retry)
         self.refresh_button.clicked.connect(lambda: controller.refresh_repository_tree(view))
-        self.dismiss.clicked.connect(self.reject)
         self.tree.itemExpanded.connect(self._expanded)
         self.tree.itemDoubleClicked.connect(lambda item, _column: self._activate(item))
         self.tree.enter_pressed.connect(self._activate_current)
