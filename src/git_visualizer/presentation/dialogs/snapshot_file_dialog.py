@@ -1,6 +1,8 @@
 """Plain text snapshot viewer with virtualized line rows and exact copy."""
 import html
 
+from git_visualizer.presentation.widgets.action_feedback import show_action_feedback
+
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
 from PySide6.QtGui import QFontDatabase, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
@@ -282,6 +284,7 @@ class SnapshotFileDialog(QDialog):
         self._clear()
         self.notice.setText(_message(error))
         self.status.setText("Не удалось прочитать файл выбранного снимка.")
+        show_action_feedback(self, self.status.text(), self.notice.text())
         self._buttons()
         self.retry_button.setFocus()
 
@@ -346,6 +349,7 @@ class SnapshotFileDialog(QDialog):
         if view == self.view and self.result is not None:
             self.blame_loading = False
             self.status.setText("Blame недоступен. " + _message(error))
+            show_action_feedback(self, "Blame недоступен", _message(error))
             self._buttons()
 
     def _selected_blame(self):
@@ -383,6 +387,7 @@ class SnapshotFileDialog(QDialog):
 
     def show_reveal_error(self, message, error):
         self.show_reveal_status(message + " " + _message(error), done=True)
+        show_action_feedback(self, message, _message(error))
 
     def copy_all(self):
         if self.result is not None and self.result.kind in ("text", "link"):

@@ -118,6 +118,13 @@ class GitCommandJournal:
         with self._lock:
             return self._revision, tuple(reversed(self._rows))
 
+    def snapshot_after(self, revision: int) -> tuple[int, tuple[GitJournalEntry, ...]] | None:
+        """Avoid copying the ring on idle UI timer ticks."""
+        with self._lock:
+            if revision == self._revision:
+                return None
+            return self._revision, tuple(reversed(self._rows))
+
     def clear(self) -> None:
         with self._lock:
             self._rows.clear()

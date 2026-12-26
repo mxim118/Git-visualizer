@@ -132,7 +132,7 @@ class RepositoryDropFilter(QObject):
         if not self.host.can_drop_repositories():
             self._release_hover()
             if not self.host.drop_in_progress:
-                self.host.show_drop_feedback(BUSY + ".", persistent=True)
+                self.host.show_drop_feedback(BUSY + ".", persistent=True, problem=True)
             event.ignore()
             return True
         if kind == QEvent.Type.DragMove and self._hover is watched:
@@ -142,7 +142,7 @@ class RepositoryDropFilter(QObject):
         batch = read_drop_batch(event.mimeData())
         if not batch.allowed:
             self._release_hover()
-            self.host.show_drop_feedback(DropProgress(batch, None).summary(), persistent=True)
+            self.host.show_drop_feedback(DropProgress(batch, None).summary(), persistent=True, problem=True)
             event.ignore()
             return True
         if kind == QEvent.Type.Drop:

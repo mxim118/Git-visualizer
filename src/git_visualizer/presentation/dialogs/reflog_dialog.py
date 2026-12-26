@@ -1,5 +1,7 @@
 """Modeless HEAD journal. The confirmed target is an OID, never a row index."""
 
+from git_visualizer.presentation.widgets.action_feedback import show_action_feedback
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
@@ -122,6 +124,7 @@ class ReflogDialog(QDialog):
         if view == self.view:
             self.loading = False
             self.status.setText(_message(error))
+            show_action_feedback(self, "Не удалось прочитать журнал HEAD", self.status.text())
             self._buttons()
 
     def _writing(self, view):
@@ -138,6 +141,8 @@ class ReflogDialog(QDialog):
         if read_error:
             result += " Запись заблокирована до обновления. " + _message(read_error)
         self.status.setText(result)
+        if error or read_error:
+            show_action_feedback(self, "Проверьте результат восстановления", result)
         self._buttons()
 
     def _confirm(self, name, oid):
@@ -156,6 +161,7 @@ class ReflogDialog(QDialog):
         oid = self._oid()
         if not self.controller.prepare_recovery(self.view, oid):
             self.status.setText("Запись недоступна. Обновите журнал и проверьте состояние Git.")
+            show_action_feedback(self, "Восстановление не начато", self.status.text())
             return
         name, ok = QInputDialog.getText(self, "Восстановление коммита", "Имя новой локальной ветки:")
         if not ok:
@@ -164,16 +170,21 @@ class ReflogDialog(QDialog):
             validate_recovery_target(name, oid)
         except ValueError as exc:
             self.status.setText(str(exc))
+            show_action_feedback(self, "Ветка не создана", self.status.text())
             return
         if self._confirm(name, oid) and not self.controller.recover_reflog(self.view, name, oid):
             self.status.setText("Операция недоступна. Обновите журнал и повторите.")
+            show_action_feedback(self, "Восстановление не начато", self.status.text())
 
     def reject(self):
         if not self.writing:
             super().reject()
+        else:
+            show_action_feedback(self, "Окно нельзя закрыть", "Дождитесь завершения создания ветки и обновления состояния.")
 
     def closeEvent(self, event):
         if self.writing:
+            show_action_feedback(self, "Окно нельзя закрыть", "Дождитесь завершения создания ветки и обновления состояния.")
             event.ignore()
         else:
             super().closeEvent(event)

@@ -203,6 +203,7 @@ class AutoFetchCoordinator(QObject):
             self._reset()
             return
         if interval not in FETCH_INTERVALS or remote not in (self._names(pane) or ()):
+            pane.action_problem("Выбранный remote или интервал больше недоступен. Проверьте настройки авто-Fetch.")
             return
         same = existing is not None and existing.matches(location) and existing.remote == remote
         if (same and existing.interval == interval and not resume
@@ -236,6 +237,7 @@ class AutoFetchCoordinator(QObject):
                     self._pause(pane, old, AutoFetchOutcome.RECONFIRM)
                 else:
                     self._status(pane, "Авто-Fetch не включён: используйте ручной Fetch.", error=True)
+                pane.action_problem("Безопасность назначения не подтверждена. Проверьте настройки или используйте ручной Fetch.", title="Авто-Fetch не включён")
             finish()
 
         def checked(evidence):

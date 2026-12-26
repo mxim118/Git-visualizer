@@ -1,5 +1,7 @@
 """Explicit lease confirmation, local refresh only, no automatic send/retry."""
 
+from git_visualizer.presentation.widgets.action_feedback import show_action_feedback
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog,QHBoxLayout,QLabel,QLineEdit,QPushButton,QVBoxLayout
 
@@ -79,6 +81,7 @@ class LeaseDialog(QDialog):
         self.preview=value
         if error:
             self.status.setText(message(error))
+            show_action_feedback(self, "Не удалось подготовить Push с lease", message(error))
         else:
             self.details.setText(
                 f"Локальная ветка: {value.current}\nЛокальный OID: {value.source_oid}\n"
@@ -98,6 +101,7 @@ class LeaseDialog(QDialog):
                 w.setEnabled(False)
         else:
             self.load()
+            show_action_feedback(self, "Отправка не начата", "Проверьте обновлённые данные и подтвердите отправку заново.")
 
     def done_write(self,view,outcome,err,read_err):
         if view!=self.view:
@@ -119,13 +123,18 @@ class LeaseDialog(QDialog):
         if read_err:
             text+=" Не удалось перечитать локальное состояние. Запись заблокирована до обновления."
         self.status.setText(text)
+        if err or read_err or outcome not in (LeasePushOutcome.UPDATED, LeasePushOutcome.UP_TO_DATE):
+            show_action_feedback(self, "Проверьте результат отправки", text)
 
     def reject(self):
         if not self.writing:
             super().reject()
+        else:
+            show_action_feedback(self, "Окно нельзя закрыть", "Дождитесь завершения операции и обновления данных.")
 
     def closeEvent(self,event):
         if self.writing:
+            show_action_feedback(self, "Окно нельзя закрыть", "Дождитесь завершения операции и обновления данных.")
             event.ignore()
         else:
             super().closeEvent(event)

@@ -81,7 +81,11 @@ new destination.
 - Open tabs and unfinished drafts exist only in the current session; a new launch starts
   on the start screen.
 
+If an action cannot proceed (for example, all 12 slots are used, or a write is still running), the window shows a notice explaining why. Close a tab before opening a thirteenth different repository, or wait for the write before closing a busy tab. Use × to dismiss the notice; you do not need the status bar to find the reason. Routine background checks do not raise these notices.
+
 ### Favorite repositories
+
+The start screen shows only the folder name in both lists. Long names are elided; hover over a row to see its full path. Repositories with the same name retain separate paths and actions.
 
 Right-click a particular repository tab and select **"Add to favorites"** (also
 available for the active tab in the **"Actions"** menu). On the start screen select

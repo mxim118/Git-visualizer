@@ -131,12 +131,19 @@ class TabbedMainWindow(QMainWindow):
     def can_drop_repositories(self) -> bool:
         return self.can_choose_repository() and QApplication.activeModalWidget() is None
 
-    def show_drop_feedback(self, message: str, *, persistent=False) -> None:
+    def _open_problem(self, message: str):
+        # A mixed drop has one aggregate popup at the end, not one per path.
+        if not self.drop_in_progress and not self._closing_requested and self._active is not None:
+            self._active.action_problem(message, title="Не удалось открыть репозиторий")
+
+    def show_drop_feedback(self, message: str, *, persistent=False, problem=False) -> None:
         if persistent:
             self._drop_feedback = message
         bar = self.statusBar()
         bar.showMessage(message)
         bar.setToolTip(message)
+        if problem and self._active is not None and not self._closing_requested:
+            self._active.action_problem(message, title="Не все каталоги открыты")
 
     def restore_drop_feedback(self):
         bar = self.statusBar()
@@ -167,7 +174,7 @@ class TabbedMainWindow(QMainWindow):
             if last is not None:
                 self._select(self._tabs.index(last))
             self._sync_open_controls()
-            self.show_drop_feedback(progress.summary(), persistent=True)
+            self.show_drop_feedback(progress.summary(), persistent=True, problem=bool(progress.failures))
             return
         if not self.request_open(path, drop=progress):
             self._record_drop(progress, None, "открытие сейчас недоступно", False)
@@ -199,14 +206,15 @@ class TabbedMainWindow(QMainWindow):
             return
         if self._journal_dialog is None:
             self._journal_dialog = GitJournalDialog(self.git_journal, self.current_journal_tab_key, self)
-        self._journal_dialog.refresh(force=True)
+        if self._journal_dialog.isVisible():
+            self._journal_dialog.refresh()
         self._journal_dialog.show()
         self._journal_dialog.raise_()
         self._journal_dialog.activateWindow()
 
     def _refresh_journal_context(self):
         if self._journal_dialog is not None and self._journal_dialog.isVisible():
-            self._journal_dialog.refresh(force=True)
+            self._journal_dialog.refresh()
 
     def request_local_refresh(self, pane, fallback=None):
         return self.refresh_coordinator.manual(pane, fallback)
@@ -352,7 +360,7 @@ class TabbedMainWindow(QMainWindow):
             self.remove_favorite(existing)
             return
         if not pane.controller.verify_opened_directories(location):
-            self._active.statusBar().showMessage('Нельзя добавить в избранное: фактическая рабочая копия изменилась.')
+            self._active.action_problem('Нельзя добавить в избранное: фактическая рабочая копия изменилась.')
             return
         result = self._settings.add_favorite(location)
         if result is FavoriteMutation.CONFLICT:
@@ -361,7 +369,7 @@ class TabbedMainWindow(QMainWindow):
                 self._replace_confirmed_favorite(previous, location)
             return
         if result is FavoriteMutation.LIMIT:
-            self._active.statusBar().showMessage(f'Достигнут лимит избранного: {MAX_FAVORITE_REPOSITORIES}. Сначала уберите одну запись.')
+            self._active.action_problem(f'Достигнут лимит избранного: {MAX_FAVORITE_REPOSITORIES}. Сначала уберите одну запись.')
             return
         if result is FavoriteMutation.ADDED:
             self._settings.sync()
@@ -453,6 +461,7 @@ class TabbedMainWindow(QMainWindow):
 
     def request_open_favorite(self, entry: FavoriteRepository) -> bool:
         if entry not in self._settings.favorite_repositories():
+            self._open_problem("Этой записи больше нет в избранном. Выберите актуальную запись.")
             self.sync_favorites()
             return False
         if not entry.openable_path:
@@ -466,9 +475,10 @@ class TabbedMainWindow(QMainWindow):
     ) -> bool:
         """Shared opening entry for picker, favorites, recents and queued drop."""
         if self._pending_open or self._closing_requested or self._drop_progress is not drop:
+            self._open_problem("Дождитесь завершения предыдущего открытия и повторите.")
             return False
         if self._start_pane and self._start_pane.controller.write_in_progress:
-            self._active.statusBar().showMessage("Дождитесь открытия создаваемого репозитория.")
+            self._open_problem("Дождитесь открытия создаваемого репозитория.")
             return False
         # An explicitly saved path must not bypass its identity guard by
         # being opened from Recents or the normal folder picker instead.
@@ -507,6 +517,7 @@ class TabbedMainWindow(QMainWindow):
         if drop is not None:
             callbacks["local_drop"] = True
         if not self._probe.probe_repository(path, **callbacks):
+            self._open_problem("Репозиторий пока нельзя проверить: дождитесь текущей операции и повторите.")
             self._finish_open()
             return False
         return True
@@ -528,6 +539,7 @@ class TabbedMainWindow(QMainWindow):
         favorite = favorite or self._settings.favorite_for_path(str(result.location.worktree.path))
         if favorite is not None and favorite not in self._settings.favorite_repositories():
             self.sync_favorites()
+            self._open_problem("Пока папка проверялась, запись удалили из избранного. Выберите актуальную запись.")
             return None, "запись избранного удалена", False
         existing_pane = None
         for pane in self._tabs:
@@ -539,11 +551,10 @@ class TabbedMainWindow(QMainWindow):
                 message = 'Рабочая копия по этому пути изменилась. Закройте прежнюю вкладку.'
                 if favorite is not None:
                     self._mark_favorite_unavailable(favorite, message)
-                else:
-                    self._active.statusBar().showMessage(message)
+                self._open_problem(message)
                 return None, "рабочая копия изменилась", False
         if existing_pane is None and len(self._tabs) >= MAX_OPEN_TABS:
-            self._active.statusBar().showMessage(f'Достигнут предел: {MAX_OPEN_TABS} открытых вкладок.')
+            self._open_problem(f"Достигнут предел: {MAX_OPEN_TABS} открытых вкладок. Закройте одну из них и повторите.")
             return None, "предел открытых вкладок", False
         if favorite is not None:
             if not favorite.matches(result.location):
@@ -571,6 +582,7 @@ class TabbedMainWindow(QMainWindow):
         if self._closing_requested:
             return None, "приложение закрывается", False
         if len(self._tabs) >= MAX_OPEN_TABS:
+            self._open_problem(f"Достигнут предел: {MAX_OPEN_TABS} открытых вкладок. Закройте одну из них и повторите.")
             return None, "предел открытых вкладок", False
         pane = self._get_start() if not self._tabs else self._new_pane(check_git=False)
         pane.controller.adopt_repository(result)
@@ -609,11 +621,12 @@ class TabbedMainWindow(QMainWindow):
 
     def begin_init(self, path: str, *, confirmed: bool = False) -> None:
         if len(self._tabs) >= MAX_OPEN_TABS or self._pending_open or self.drop_in_progress or self._closing_requested:
-            self._active.statusBar().showMessage("Сейчас нельзя добавить новую вкладку.")
+            self._open_problem(f"Достигнут предел: {MAX_OPEN_TABS} открытых вкладок. Закройте одну из них и повторите." if len(self._tabs) >= MAX_OPEN_TABS
+                               else "Дождитесь окончания текущего открытия и повторите.")
             return
         pane = self._get_start()
-        if not pane.controller.write_in_progress:
-            pane.controller.init_repository(path, confirmed=confirmed)
+        if pane.controller.write_in_progress or not pane.controller.init_repository(path, confirmed=confirmed):
+            self._open_problem("Создание не началось: дождитесь завершения текущей операции и повторите.")
 
     def _register_opened(self, pane: RepositoryPane) -> None:
         if pane in self._tabs:
@@ -676,15 +689,25 @@ class TabbedMainWindow(QMainWindow):
         return (pane in self._tabs and pane not in self._pending_closes
                 and not self._closing_requested and not pane.controller.write_in_progress)
 
+    def explain_close_refusal(self, pane):
+        if pane not in self._tabs or self._closing_requested:
+            return
+        name = pane.controller.repository.name
+        if pane.controller.write_in_progress:
+            message = f"Во вкладке «{name}» выполняется запись. Дождитесь её завершения и повторите."
+        elif pane in self._pending_closes:
+            message = f"Во вкладке «{name}» ещё проверяется состояние Git перед закрытием."
+        else:
+            message = f"Вкладку «{name}» пока нельзя закрыть. Дождитесь обновления состояния и повторите."
+        self._active.action_problem(message, title="Вкладка не закрыта")
+
     def request_close_tab(self, index: int) -> None:
         if 0 <= index < len(self._tabs):
             self.request_close_pane(self._tabs[index])
 
     def request_close_pane(self, pane: RepositoryPane) -> bool:
         if not self.can_close_pane(pane):
-            if (pane in self._tabs and pane not in self._pending_closes
-                    and not self._closing_requested and pane.controller.write_in_progress):
-                self._active.statusBar().showMessage("Во вкладке выполняется запись; её нельзя закрыть.")
+            self.explain_close_refusal(pane)
             return False
         self._pending_closes.add(pane)
         self.action_registry.sync()
@@ -694,6 +717,7 @@ class TabbedMainWindow(QMainWindow):
         ):
             self._pending_closes.discard(pane)
             self.action_registry.sync()
+            self.explain_close_refusal(pane)
             return False
         return True
 
@@ -709,7 +733,7 @@ class TabbedMainWindow(QMainWindow):
         if pane not in self._tabs or self._closing_requested:
             return
         if pane.controller.write_in_progress:
-            self._active.statusBar().showMessage("Во вкладке выполняется запись; её нельзя закрыть.")
+            self.explain_close_refusal(pane)
             return
         name = pane.controller.repository.name
         if pane.has_tab_draft() and not self._confirm(
@@ -723,6 +747,7 @@ class TabbedMainWindow(QMainWindow):
         ):
             return
         if pane.controller.write_in_progress:
+            self.explain_close_refusal(pane)
             return
         self._remove_pane(pane)
 
@@ -770,7 +795,7 @@ class TabbedMainWindow(QMainWindow):
             return
         owners = [p for p in [*self._tabs, self._start_pane] if p is not None]
         if any(p.controller.write_in_progress for p in owners):
-            self._active.statusBar().showMessage("Дождитесь завершения записи перед выходом.")
+            self._active.action_problem("Дождитесь завершения записи перед выходом.", title="Приложение не закрыто")
             event.ignore()
             return
         if any(p.has_tab_draft() for p in self._tabs) and not self._confirm(

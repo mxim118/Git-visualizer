@@ -1,5 +1,7 @@
 """Confirmation for an ordinary, local rebase; no automatic retries."""
 
+from git_visualizer.presentation.widgets.action_feedback import show_action_feedback
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
@@ -58,6 +60,7 @@ class RebaseDialog(QDialog):
         self.preview = value
         if error:
             self.status.setText(message(error))
+            show_action_feedback(self, "Не удалось подготовить Rebase", message(error))
             return
         self.details.setText(
             f"Переносимая текущая ветка: {value.current}\n{value.current_oid}\n"
@@ -73,6 +76,7 @@ class RebaseDialog(QDialog):
         if not self.apply.isEnabled() or not self.preview:
             return
         if not self.controller.perform_branch_rebase(self.view, self.preview):
+            show_action_feedback(self, "Rebase не начат", "Данные или доступность операции изменились. Проверьте обновлённый план.")
             self.load()
             return
         self.writing = True
@@ -91,6 +95,7 @@ class RebaseDialog(QDialog):
         if read_err:
             self.status.setText((message(err) + " " if err else "") +
                 "Не удалось перечитать результат. Запись заблокирована до обновления. " + message(read_err))
+            show_action_feedback(self, "Не удалось проверить результат", self.status.text())
         elif self.controller.operation_state and self.controller.operation_state.kind is GitOperationKind.REBASE:
             # Switch to FR-GITOPS-04 even if the command timed out after starting.
             owner = self.parent()
@@ -98,20 +103,24 @@ class RebaseDialog(QDialog):
             self.stopped.emit()
             if err:
                 owner.operation_dialog.set_status(message(err))
-                owner.statusBar().showMessage(message(err))
+                owner.action_problem(message(err), title="Rebase остановлен")
         elif err:
             self.notice = message(err)
             self.load()
             self.status.setText(self.notice)
+            show_action_feedback(self, "Не удалось завершить Rebase", self.notice)
         else:
             self.status.setText("Перенос завершён. Граф и журнал обновлены.")
 
     def reject(self):
         if not self.writing:
             super().reject()
+        else:
+            show_action_feedback(self, "Окно нельзя закрыть", "Дождитесь завершения операции и обновления данных.")
 
     def closeEvent(self, event):
         if self.writing:
+            show_action_feedback(self, "Окно нельзя закрыть", "Дождитесь завершения операции и обновления данных.")
             event.ignore()
         else:
             super().closeEvent(event)

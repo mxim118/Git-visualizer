@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+from git_visualizer.presentation.widgets.action_feedback import show_action_feedback
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QDialog,
@@ -92,6 +94,7 @@ class CloneRepositoryDialog(QDialog):
             clone_user_message(error, destination=self.destination_edit.text())
         )
         self.status_label.show()
+        show_action_feedback(self, "Не удалось клонировать", self.status_label.text())
 
     def done(self, result: int) -> None:
         if not self._running:
@@ -100,9 +103,12 @@ class CloneRepositoryDialog(QDialog):
     def reject(self) -> None:
         if not self._running:
             super().reject()
+        else:
+            show_action_feedback(self, "Окно нельзя закрыть", "Дождитесь завершения клонирования.")
 
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt API)
         if self._running:
+            show_action_feedback(self, "Окно нельзя закрыть", "Дождитесь завершения клонирования.")
             event.ignore()
         else:
             super().closeEvent(event)

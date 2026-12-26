@@ -172,6 +172,25 @@ class ActionRegistry(QObject):
         if (kind == QEvent.Type.EnabledChange and isinstance(watched, QWidget)
                 and self.host.isAncestorOf(watched)):
             self.schedule_sync()
+        if kind == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+            # A disabled QAction/button cannot emit triggered/clicked. Explain an
+            # actual attempt on Close without ever enabling or executing a write guard.
+            pane = self.host.active_pane
+            if (pane is not None and self.host.tab_count and self.host.isVisible()
+                    and QApplication.activeModalWidget() is None):
+                bar = pane.workspace_page.top_bar
+                button = bar.close_button
+                on_button = (watched is button or
+                             watched is bar and bar.childAt(event.position().toPoint()) is button)
+                menu_refusal = (watched is self.menu and self.menu.isVisible()
+                                and self.menu.actionAt(event.position().toPoint()) is self.actions["close"]
+                                and not self.actions["close"].isEnabled())
+                if menu_refusal or (on_button and button.isVisible() and not button.isEnabled()):
+                    if menu_refusal:
+                        self.menu.close()
+                    self.host.explain_close_refusal(pane)
+                    event.accept()
+                    return True
         if kind not in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress):
             return False
         if not isinstance(watched, QWidget) or watched.window() is not self.host or not watched.isVisible():
@@ -194,6 +213,8 @@ class ActionRegistry(QObject):
             action = self.actions[name]
             if action.isEnabled():
                 action.trigger()
+            elif name == "close" and self.host.tab_count:
+                self.host.explain_close_refusal(self.host.active_pane)
         # Even disabled recognized commands must not accidentally fall
         # through to a tab widget's own Ctrl+Tab handling.
         return True

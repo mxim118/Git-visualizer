@@ -14,9 +14,9 @@ from .test_repository_tabs import ui_open, window
 
 
 def table_strings(dialog):
-    return [dialog.table.item(r,c).text()
-            for r in range(dialog.table.rowCount())
-            for c in range(dialog.table.columnCount())]
+    return [dialog.table.model().index(r,c).data()
+            for r in range(dialog.table.model().rowCount())
+            for c in range(dialog.table.model().columnCount())]
 
 
 def test_modeless_journal_start_current_tab_and_all_session(window,qt_app,monkeypatch,make_repo):
@@ -29,9 +29,9 @@ def test_modeless_journal_start_current_tab_and_all_session(window,qt_app,monkey
     dialog=win._journal_dialog
     qt_app.processEvents()
     assert dialog.isVisible() and not dialog.isModal() and QApplication.activeModalWidget() is None
-    assert dialog.filters.currentIndex()==0 and dialog.table.rowCount()==0 and dialog.empty_label.isVisible()
+    assert dialog.filters.currentIndex()==0 and dialog.table.model().rowCount()==0 and dialog.empty_label.isVisible()
     dialog.filters.setCurrentIndex(1)
-    assert dialog.table.rowCount()>0 and "Без репозитория" in table_strings(dialog)
+    assert dialog.table.model().rowCount()>0 and "Без репозитория" in table_strings(dialog)
     assert win.git_journal.snapshot()==before
     QTest.keyClick(dialog,Qt.Key.Key_Escape)
     assert not dialog.isVisible()
@@ -44,15 +44,15 @@ def test_modeless_journal_start_current_tab_and_all_session(window,qt_app,monkey
     before=win.git_journal.snapshot()
     win.actions["journal"].trigger()
     dialog.filters.setCurrentIndex(0)
-    assert dialog.table.rowCount()>0
-    assert all(dialog.table.item(i,2).text()=="same" for i in range(dialog.table.rowCount()))
-    assert all(dialog.table.item(i,3).text().startswith(f"{second[0]}:{second[1]}:") for i in range(dialog.table.rowCount()))
+    assert dialog.table.model().rowCount()>0
+    assert all(dialog.table.model().index(i,2).data()=="same" for i in range(dialog.table.model().rowCount()))
+    assert all(dialog.table.model().index(i,3).data().startswith(f"{second[0]}:{second[1]}:") for i in range(dialog.table.model().rowCount()))
     win.tab_bar.setCurrentIndex(0)
-    wait_until(qt_app,lambda: dialog.table.rowCount()>0 and
-               dialog.table.item(0,3).text().startswith(f"{first[0]}:{first[1]}:"),timeout=10)
-    assert all(dialog.table.item(i,3).text().startswith(f"{first[0]}:{first[1]}:") for i in range(dialog.table.rowCount()))
+    wait_until(qt_app,lambda: dialog.table.model().rowCount()>0 and
+               dialog.table.model().index(0,3).data().startswith(f"{first[0]}:{first[1]}:"),timeout=10)
+    assert all(dialog.table.model().index(i,3).data().startswith(f"{first[0]}:{first[1]}:") for i in range(dialog.table.model().rowCount()))
     dialog.filters.setCurrentIndex(1)
-    ids=[dialog.table.item(i,3).text() for i in range(dialog.table.rowCount())]
+    ids=[dialog.table.model().index(i,3).data() for i in range(dialog.table.model().rowCount())]
     assert any(i.startswith(f"{first[0]}:{first[1]}:") for i in ids)
     assert any(i.startswith(f"{second[0]}:{second[1]}:") for i in ids)
     assert win.git_journal.snapshot()==before and not errors
@@ -90,25 +90,25 @@ def test_paging_ring_limit_outcomes_clear_and_no_secrets_in_ui(window,qt_app,mon
     win.actions["journal"].trigger()
     dialog=win._journal_dialog
     dialog.filters.setCurrentIndex(1)
-    assert dialog.table.rowCount()==100 and dialog.more_button.isVisible()
-    assert [dialog.table.item(i,6).text() for i in range(4)]==["72","Лимит вывода","Не запущена","Таймаут"]
-    assert dialog.table.item(0,3).text()=="99:1:1"
-    assert dialog.table.item(0,4).text()=="Ручной"
-    assert dialog.table.item(0,1).text().isdigit()
+    assert dialog.table.model().rowCount()==100 and dialog.more_button.isVisible()
+    assert [dialog.table.model().index(i,6).data() for i in range(4)]==["72","Лимит вывода","Не запущена","Таймаут"]
+    assert dialog.table.model().index(0,3).data()=="99:1:1"
+    assert dialog.table.model().index(0,4).data()=="Ручной"
+    assert dialog.table.model().index(0,1).data().isdigit()
     for expected in (200,300,400,500):
         dialog.more_button.click()
-        assert dialog.table.rowCount()==expected
+        assert dialog.table.model().rowCount()==expected
     assert not dialog.more_button.isVisible()
     values="\n".join(table_strings(dialog))
     assert secret not in values and "example.invalid" not in values and "http.extraHeader" not in values
-    assert all(secret not in dialog.table.item(r,c).toolTip()
-               for r in range(dialog.table.rowCount()) for c in range(dialog.table.columnCount()))
+    assert all(secret not in (dialog.table.model().index(r,c).data(Qt.ItemDataRole.ToolTipRole) or "")
+               for r in range(dialog.table.model().rowCount()) for c in range(dialog.table.model().columnCount()))
     assert win.git_journal.snapshot()==before
     dialog.clear_button.click()
-    assert not win.git_journal.snapshot()[1] and dialog.table.rowCount()==0 and dialog.empty_label.isVisible()
+    assert not win.git_journal.snapshot()[1] and dialog.table.model().rowCount()==0 and dialog.empty_label.isVisible()
     QTest.keyClick(dialog,Qt.Key.Key_Escape)
     win.actions["journal"].trigger()
-    assert dialog.table.rowCount()==0 and not errors
+    assert dialog.table.model().rowCount()==0 and not errors
     QTest.keyClick(dialog,Qt.Key.Key_Escape)
 
 

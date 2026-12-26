@@ -187,6 +187,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
     local_refresh_started = Signal()
     local_refresh_applied = Signal(object)
     local_refresh_failed = Signal(bool)
+    manual_local_refresh_failed = Signal(bool)
     load_failed = Signal(object)  # TaskFailure
 
     older_history_loading = Signal()
@@ -630,7 +631,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         task.succeeded.connect(partial(self._handle_repository_opened, session))
         task.failed.connect(partial(self._handle_open_failed, session))
 
-    def init_repository(self, path: str, *, confirmed: bool = False) -> None:
+    def init_repository(self, path: str, *, confirmed: bool = False) -> bool:
         """Создаёт новый репозиторий и загружает его данные в фоне.
 
         Проверки пути и подтверждение непустой/отсутствующей папки выполняет
@@ -641,23 +642,24 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         обычном открытии: сохраняет модель и загружает историю, ветки и remote.
         """
         if self._rebase_busy or self.recovery_busy or self.confirmed_write_busy:
-            return
+            return False
         key = self._destination_key(path, f"init:{self._session+1}")
         if self._runner.is_running(key):
-            return
+            return False
         session = self._begin_repository_session()
-        self.repository_init_started.emit(path)
 
         task = self._runner.submit(
             partial(self._init_candidate, path, confirmed=confirmed),
             name="init-repository", key=key,
         )
         if task is None:
-            return
+            return False
+        self.repository_init_started.emit(path)
         task.succeeded.connect(
             partial(self._handle_repository_initialized, session)
         )
         task.failed.connect(partial(self._handle_init_failed, session))
+        return True
 
     def clone_repository(self, *, source: str, destination: str) -> bool:
         """Клонирует в фоне и передаёт открытую модель обычному обработчику."""
@@ -708,7 +710,10 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
                 self.local_refresh_applying = False
         def failed(failure):
             if session == self._session and accept():
-                self.local_refresh_failed.emit(isinstance(failure.exception, GitLocalReadUnavailable))
+                unavailable = isinstance(failure.exception, GitLocalReadUnavailable)
+                self.local_refresh_failed.emit(unavailable)
+                if journal_source is GitCommandSource.MANUAL:
+                    self.manual_local_refresh_failed.emit(unavailable)
         refs, limit = self._local_refs, self._history_limit
         def work():
             result = self._local_refresh_service.collect(baseline, refs, diff_target, limit)

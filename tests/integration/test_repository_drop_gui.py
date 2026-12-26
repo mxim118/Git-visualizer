@@ -72,6 +72,10 @@ def test_drop_mixed_start_screen_orders_real_probes_reuses_tabs_and_reports_reas
     assert not errors and not (plain / ".git").exists()
     msg = win.statusBar().currentMessage()
     assert "Открыто новых: 2" in msg and "уже открыто: 1" in msg and "пропущено: 5" in msg
+    from git_visualizer.presentation.widgets.action_feedback import ActionFeedback
+    notice = win.active_pane.findChild(ActionFeedback)
+    assert notice is not None and notice.isVisible() and notice.body.text() == msg
+    assert QApplication.activeModalWidget() is None
     for reason in ("не каталог", "не рабочая копия Git", "bare-репозиторий", "не локальный файловый URL", "сетевой путь"):
         assert reason in msg
     wait_until(qt_app, lambda: not win.runner.active_tasks(), timeout=60)

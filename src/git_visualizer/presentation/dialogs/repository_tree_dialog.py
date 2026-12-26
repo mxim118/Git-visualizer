@@ -1,4 +1,6 @@
 """Repository tree at a pinned commit; lazy per-directory display, no checkout."""
+from git_visualizer.presentation.widgets.action_feedback import show_action_feedback
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView, QDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
@@ -306,6 +308,7 @@ class RepositoryTreeDialog(QDialog):
             self._nodes[path].setText(1, "Ошибка чтения")
         if self._path(self.tree.currentItem()) == path:
             self.status.setText(self._errors[path])
+            show_action_feedback(self, "Не удалось прочитать каталог", self._errors[path])
         self._buttons()
 
     def _link_loading(self, view, path):
@@ -328,4 +331,5 @@ class RepositoryTreeDialog(QDialog):
             self._link_pending = None
             self._errors[path] = _message(error)
             self.status.setText(self._errors[path])
+            show_action_feedback(self, "Не удалось прочитать ссылку", self._errors[path])
             self._buttons()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from pathlib import PureWindowsPath
 
 from PySide6.QtCore import Qt, Signal, QSignalBlocker
 from PySide6.QtGui import QAction, QKeySequence, QColor, QBrush
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QPushButton,
     QSizePolicy,
+    QStyledItemDelegate,
     QVBoxLayout,
     QWidget,
 )
@@ -39,6 +41,20 @@ _CONTENT_WIDTH = _CARD_WIDTH - 2 * (_CARD_PADDING + _CARD_BORDER)
 _MIN_STATUS_HEIGHT = 12
 # Список недавних показывается не выше этого числа строк; дальше — прокрутка.
 _MAX_RECENT_VISIBLE_ROWS = 5
+
+
+class _RepositoryNameDelegate(QStyledItemDelegate):
+    """Measure height normally but fit even a very long name to the viewport."""
+    def sizeHint(self, option, index):
+        size = super().sizeHint(option, index)
+        size.setWidth(1)  # QListView stretches a list-mode row to the available width.
+        return size
+
+
+def _repository_label(path: str) -> str:
+    # Both separators are accepted by the Windows application; no disk access.
+    name = PureWindowsPath(path).name or path
+    return "".join(char if char.isprintable() else "�" for char in name)
 
 
 class StartScreen(QWidget):
@@ -191,7 +207,7 @@ class StartScreen(QWidget):
         selected = previous.data(Qt.ItemDataRole.UserRole) if previous is not None else None
         self.recent_list.clear()
         for path in items:
-            item = QListWidgetItem(path)
+            item = QListWidgetItem(_repository_label(path))
             item.setToolTip(f"Открыть репозиторий: {path}")
             item.setData(Qt.ItemDataRole.UserRole, path)
             self.recent_list.addItem(item)
@@ -211,7 +227,7 @@ class StartScreen(QWidget):
     def recent_repositories(self) -> tuple[str, ...]:
         """Пути недавних репозиториев в порядке показа."""
         return tuple(
-            self.recent_list.item(index).text()
+            self.recent_list.item(index).data(Qt.ItemDataRole.UserRole)
             for index in range(self.recent_list.count())
         )
 
@@ -226,12 +242,14 @@ class StartScreen(QWidget):
         title.setStyleSheet("font-weight: 600;")
 
         self.recent_list = QListWidget(section)
+        self.recent_list.setItemDelegate(_RepositoryNameDelegate(self.recent_list))
         self.recent_list.setObjectName("recent_repositories_list")
         self.recent_list.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.recent_list.setSelectionMode(
             QAbstractItemView.SelectionMode.SingleSelection
         )
         self.recent_list.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.recent_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.recent_list.setAlternatingRowColors(True)
         self.recent_list.itemActivated.connect(self._on_recent_item_activated)
         self.recent_remove_button = QPushButton('Убрать из недавних', section)
@@ -306,10 +324,12 @@ class StartScreen(QWidget):
         self.favorite_empty.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         self.favorite_empty.setStyleSheet('color: #64748b;')
         self.favorite_list = QListWidget(section)
+        self.favorite_list.setItemDelegate(_RepositoryNameDelegate(self.favorite_list))
         self.favorite_list.setObjectName('favorite_repositories_list')
         self.favorite_list.setAccessibleName('Избранные репозитории')
         self.favorite_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.favorite_list.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.favorite_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.favorite_list.setAlternatingRowColors(True)
         self.favorite_list.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.favorite_list.itemActivated.connect(self._on_favorite_activated)
@@ -349,7 +369,7 @@ class StartScreen(QWidget):
                 if entry.location is None or not entry.openable_path:
                     reason = reason or 'Идентичность не подтверждена.'
                 path = ''.join(char if char.isprintable() else '�' for char in entry.path)
-                item = QListWidgetItem(('Недоступно — ' if reason else '') + path)
+                item = QListWidgetItem(('Недоступно — ' if reason else '') + _repository_label(path))
                 item.setData(Qt.ItemDataRole.UserRole, entry)
                 item.setToolTip(path + chr(10) + reason if reason else f'Проверить и открыть: {path}')
                 if reason:

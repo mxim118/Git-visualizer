@@ -16,7 +16,7 @@ Common everyday operations are available without a terminal.
 ## Features
 
 - open a repository by folder (a nested folder opens its root), up to 12 session tabs with independent graph, selection, search, point A and drafts; linked worktrees have separate tabs and duplicates activate existing tabs;
-- recent repositories (up to 10), favorites (up to 50) with saved-directory identity checks, and external local directory drag and drop (up to 12 items per batch);
+- recent repositories (up to 10), favorites (up to 50) with names in the list, full paths on hover and saved-directory identity checks, and external local directory drag and drop (up to 12 items per batch);
 - guarded automatic local refresh of the active tab on file/ref changes or focus return, with a 10-second fallback poll and no hidden Fetch;
 - shared Actions menu and keyboard shortcuts for opening, closing, switching tabs, refreshing and searching;
 - modeless in-memory Git command journal (up to 500 records), current-tab/all-session filters, manual/background source, outcome and safe descriptions without raw argv or output;

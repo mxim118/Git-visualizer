@@ -1,0 +1,71 @@
+"""Owner-bound, nonmodal feedback for a rejected user action."""
+from PySide6.QtCore import QEvent, Qt
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QToolButton, QVBoxLayout
+
+
+class ActionFeedback(QFrame):
+    """One dismissible overlay per interaction surface, never a nested event loop."""
+
+    def __init__(self, owner):
+        super().__init__(owner)
+        self.setObjectName("action_feedback")
+        self.setAccessibleName("Уведомление о действии")
+        self.setStyleSheet(
+            "QFrame#action_feedback {background:#fff4dd;color:#382900;"
+            "border:1px solid #976718;border-radius:5px;}"
+            "QFrame#action_feedback QLabel {color:#382900;}"
+        )
+        self.heading = QLabel(self)
+        self.heading.setTextFormat(Qt.TextFormat.PlainText)
+        self.heading.setStyleSheet("font-weight:600")
+        self.body = QLabel(self)
+        self.body.setWordWrap(True)
+        self.body.setTextFormat(Qt.TextFormat.PlainText)
+        dismiss = QToolButton(self)
+        dismiss.setObjectName("dismiss_action_feedback")
+        dismiss.setText("×")
+        dismiss.setAccessibleName("Закрыть уведомление")
+        dismiss.setToolTip("Закрыть уведомление")
+        dismiss.clicked.connect(self.hide)
+        text = QVBoxLayout()
+        text.setSpacing(2)
+        text.addWidget(self.heading)
+        text.addWidget(self.body)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(12, 7, 8, 7)
+        layout.addLayout(text, 1)
+        layout.addWidget(dismiss, 0, Qt.AlignmentFlag.AlignTop)
+        self.hide()
+        owner.installEventFilter(self)
+
+    def display(self, title, message):
+        if self.isVisible() and self.heading.text() == title and self.body.text() == message:
+            return
+        self.heading.setText(title)
+        self.body.setText(message)
+        self.setAccessibleDescription(message)
+        self._place()
+        self.show()
+        self.raise_()
+
+    def _place(self):
+        owner = self.parentWidget()
+        margin = min(12, owner.width() // 8)
+        width = max(1, min(560, owner.width() - 2 * margin))
+        height = max(self.layout().minimumSize().height(), self.layout().heightForWidth(width))
+        self.setGeometry((owner.width() - width) // 2, margin, width, height)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.Resize and watched is self.parentWidget() and self.isVisible():
+            self._place()
+        return False
+
+
+def show_action_feedback(owner, title, message):
+    """Reuse one notice. Hidden/background dialogs must never raise their window."""
+    if not owner.isVisible():
+        return
+    notice = owner.findChild(ActionFeedback, "action_feedback", Qt.FindChildOption.FindDirectChildrenOnly)
+    if notice is None:
+        notice = ActionFeedback(owner)
+    notice.display(title, message)

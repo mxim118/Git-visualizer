@@ -1,5 +1,7 @@
 """Explicit mode and single-use confirmation for Reset."""
 
+from git_visualizer.presentation.widgets.action_feedback import show_action_feedback
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit,
                                QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout)
@@ -86,6 +88,7 @@ class ResetDialog(QDialog):
         self.preview = preview
         if error:
             self.status.setText(message(error))
+            show_action_feedback(self, "Не удалось подготовить Reset", message(error))
         else:
             p = preview
             groups = (("Staged", [c.path for c in p.changes if c.is_staged]),
@@ -131,6 +134,7 @@ class ResetDialog(QDialog):
                 widget.setEnabled(False)
         else:
             self.load()
+            show_action_feedback(self, "Reset не начат", "Проверьте обновлённое состояние и подтвердите операцию заново.")
 
     def finished_write(self, view, err, read_err):
         if view != self.view:
@@ -144,19 +148,24 @@ class ResetDialog(QDialog):
         if read_err:
             prefix = message(err) if err else "Сброс выполнен."
             self.status.setText(prefix + " Запись заблокирована до обновления. " + message(read_err))
+            show_action_feedback(self, "Не удалось проверить результат", self.status.text())
         elif err:
             self.notice = message(err)
             self.load()
             self.status.setText(self.notice)
+            show_action_feedback(self, "Не удалось завершить Reset", self.notice)
         else:
             self.status.setText("Сброс выполнен. Граф, изменения и журнал обновлены.")
 
     def reject(self):
         if not self.writing:
             super().reject()
+        else:
+            show_action_feedback(self, "Окно нельзя закрыть", "Дождитесь завершения операции и обновления данных.")
 
     def closeEvent(self, event):
         if self.writing:
+            show_action_feedback(self, "Окно нельзя закрыть", "Дождитесь завершения операции и обновления данных.")
             event.ignore()
         else:
             super().closeEvent(event)

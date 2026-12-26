@@ -119,10 +119,14 @@ def test_ring_keeps_latest_500_clear_is_memory_only():
         journal.append(GitJournalEntry(datetime.now(timezone.utc),i,GitCommandContext(),
                                        safe_git_operation(["status"]),GitCommandOutcome.EXIT,0,None))
     revision,rows=journal.snapshot()
+    assert journal.snapshot_after(revision) is None
+    assert journal.snapshot_after(revision - 1) == (revision, rows)
     assert revision==512 and len(rows)==500
     assert rows[0].duration_ms==511 and rows[-1].duration_ms==12
     journal.clear()
     assert journal.snapshot()==(513,())
+    assert journal.snapshot_after(revision) == (513, ())
+    assert journal.snapshot_after(513) is None
 
 
 def test_threaded_contexts_and_ring_are_isolated():

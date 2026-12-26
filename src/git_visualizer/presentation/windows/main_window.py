@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from git_visualizer.presentation.widgets.action_feedback import show_action_feedback
 from git_visualizer.application.errors import (
     INIT_CONFIRMATION_DIRECTORY_NOT_EMPTY,
     IdentityRefreshError,
@@ -369,6 +370,7 @@ class MainWindow(QMainWindow):
         super().__init__(parent)
         self._tab_host = tab_host
         self._tab_notifications = []
+        self._pending_action_feedback = None
         self._tab_hidden_dialogs = []
         if tab_host is not None:
             self.setWindowFlags(Qt.WindowType.Widget)
@@ -571,6 +573,10 @@ class MainWindow(QMainWindow):
     def _flush_tab_notifications(self) -> None:
         if self._closing or not self._active_tab():
             return
+        if self._pending_action_feedback:
+            title, message = self._pending_action_feedback
+            self._pending_action_feedback = None
+            self.action_problem(message, title=title)
         if self._tab_notifications:
             callback = self._tab_notifications.pop(0)
             callback()
@@ -613,15 +619,15 @@ class MainWindow(QMainWindow):
         сетевого таймаута (120 с у Fetch/Pull/Push).
         """
         if self._controller.confirmed_write_busy:
-            self.statusBar().showMessage("Дождитесь операции и обновления состояния.")
+            self.action_problem("Дождитесь операции и обновления состояния.")
             event.ignore()
             return
         if self._controller.recovery_busy:
-            self.statusBar().showMessage("Дождитесь восстановления и обновления состояния.")
+            self.action_problem("Дождитесь восстановления и обновления состояния.")
             event.ignore()
             return
         if self._controller.rebase_write_busy:
-            self.statusBar().showMessage("Дождитесь окончания операции Rebase и обновления состояния.")
+            self.action_problem("Дождитесь окончания операции Rebase и обновления состояния.")
             event.ignore()
             return
         if self._clone_dialog is not None and self._clone_dialog.is_running:
@@ -1003,6 +1009,7 @@ class MainWindow(QMainWindow):
         self._controller.repository_loaded.connect(self._on_workspace_loaded)
         self._controller.local_refresh_applied.connect(self._on_local_refresh_applied)
         self._controller.local_refresh_failed.connect(self._on_local_refresh_failed)
+        self._controller.manual_local_refresh_failed.connect(self._manual_refresh_refused)
         self._controller.load_failed.connect(self._on_load_failed)
         self._controller.older_history_loading.connect(
             self._on_older_history_loading
@@ -1199,6 +1206,7 @@ class MainWindow(QMainWindow):
 
     def _show_clone_dialog(self) -> None:
         if self._tab_host is not None and self._tab_host.drop_in_progress:
+            self.action_problem("Дождитесь завершения открытия перетащенных папок и повторите.")
             return
         if self._clone_dialog is not None:
             self._clone_dialog.raise_()
@@ -1215,6 +1223,7 @@ class MainWindow(QMainWindow):
 
     def _start_repository_clone(self, source: str, destination: str) -> None:
         if self._tab_host is not None and self._tab_host.drop_in_progress:
+            self.action_problem("Дождитесь завершения открытия перетащенных папок и повторите.")
             return
         dialog = self._clone_dialog
         if dialog is None or dialog.is_running:
@@ -1222,12 +1231,16 @@ class MainWindow(QMainWindow):
         if self._controller.clone_repository(source=source, destination=destination):
             dialog.start_clone(destination)
             self.statusBar().showMessage("Клонирование репозитория…")
+        else:
+            self.action_problem("Клонирование не началось: дождитесь завершения текущей операции и повторите.")
 
     def _on_clone_failed(self, failure: TaskFailure) -> None:
         self.start_screen.set_open_enabled(True)
         self.statusBar().showMessage("Не удалось клонировать репозиторий.")
         if self._clone_dialog is not None:
             self._clone_dialog.clone_failed(failure.exception)
+        else:
+            self._show_error("Не удалось клонировать репозиторий", failure.exception)
 
     def _start_repository_init(
         self, path: str, *, confirmed: bool = False
@@ -1238,11 +1251,12 @@ class MainWindow(QMainWindow):
         путём; сама проверка непустой папки остаётся в Application Service.
         """
         if self._tab_host is not None and self._tab_host.drop_in_progress:
+            self.action_problem("Дождитесь завершения открытия перетащенных папок и повторите.")
             return
         if self._tab_host is not None and self._controller.repository is not None:
             self._tab_host.begin_init(path, confirmed=confirmed)
-        else:
-            self._controller.init_repository(path, confirmed=confirmed)
+        elif not self._controller.init_repository(path, confirmed=confirmed):
+            self.action_problem("Создание не началось: дождитесь завершения текущей операции и повторите.")
 
     def _open_favorite_repository(self, entry) -> None:
         if self._tab_host is not None:
@@ -1336,7 +1350,7 @@ class MainWindow(QMainWindow):
             return
         data = self.workspace_page.workspace_data
         if data is None:
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Данные репозитория ещё загружаются: повторите через мгновение."
             )
             return
@@ -1396,7 +1410,7 @@ class MainWindow(QMainWindow):
         if dialog is not None:
             dialog.set_busy(False)
             dialog.show_status(message, error=True)
-        self.statusBar().showMessage(message)
+        self.action_problem(message)
 
     def _on_remote_configuration_started(
         self, context: RemoteConfigurationContext
@@ -1505,7 +1519,7 @@ class MainWindow(QMainWindow):
         if dialog is not None:
             dialog.set_busy(False)
             dialog.show_status(message, error=True)
-        self.statusBar().showMessage(message)
+        self.action_problem(message)
 
     def _on_identity_loading(self) -> None:
         text = "Чтение Git Identity…"
@@ -1574,9 +1588,9 @@ class MainWindow(QMainWindow):
             dialog.show_status(message, error=True)
         self.statusBar().showMessage("Не удалось сохранить Git Identity.")
         if dialog is not None:
-            self._show_error(
-                "Не удалось сохранить Git Identity", error, message=message
-            )
+            self._show_error("Не удалось сохранить Git Identity", error, message=message)
+        else:
+            self.action_problem(message, title="Не удалось сохранить Git Identity")
 
     # --- положение графа ---
 
@@ -1679,7 +1693,7 @@ class MainWindow(QMainWindow):
 
     def _show_snapshot_file(self, source, parent, initiator):
         if source is None:
-            self.statusBar().showMessage("Файл больше недоступен в выбранном снимке.")
+            self.action_problem("Файл больше недоступен в выбранном снимке.")
             return
         view, target = source
         dialog = self._snapshot_file_dialog = SnapshotFileDialog(self._controller, view, target, parent)
@@ -1716,7 +1730,7 @@ class MainWindow(QMainWindow):
         if self._tab_host is not None and self._tab_host.request_local_refresh(self, self._controller.refresh):
             return
         if not self._controller.refresh():
-            self.statusBar().showMessage("История уже загружается…")
+            self.action_problem("История уже загружается…")
 
     def _close_repository(self) -> None:
         if self._tab_host is not None:
@@ -1731,7 +1745,7 @@ class MainWindow(QMainWindow):
         if self._tab_host is not None and self._tab_host.request_local_refresh(self, self._controller.load_changes):
             return
         if not self._controller.load_changes():
-            self.statusBar().showMessage("Изменения уже загружаются…")
+            self.action_problem("Изменения уже загружаются…")
 
     # --- состояние окружения Git ---
 
@@ -1961,6 +1975,11 @@ class MainWindow(QMainWindow):
         self.workspace_page.set_busy(True)
         self.statusBar().showMessage("Загрузка истории…")
 
+    def _manual_refresh_refused(self, unavailable):
+        self.action_problem("Безопасное локальное чтение недоступно при текущей конфигурации Git."
+                            if unavailable else "Не удалось обновить данные. Повторите обновление.",
+                            title="Обновление не выполнено")
+
     def _on_local_refresh_failed(self, unavailable: bool) -> None:
         self._auto_refresh_unavailable = unavailable
         self._auto_refresh_failed = True
@@ -2123,7 +2142,7 @@ class MainWindow(QMainWindow):
         if self._controller.repository is None:
             return
         if not self._controller.load_more_history():
-            self.statusBar().showMessage(
+            self.action_problem(
                 "История уже загружается или загружена полностью."
             )
 
@@ -2297,7 +2316,7 @@ class MainWindow(QMainWindow):
         if self._find_commit(commit_hash) is None:
             return
         if not self._controller.load_file_diff(commit_hash, file_change):
-            self.statusBar().showMessage("Diff этого файла уже загружается…")
+            self.action_problem("Diff этого файла уже загружается…")
 
     def _on_file_diff_loading(self, commit_hash: str, path: str) -> None:
         if not self._is_current_file(commit_hash, path):
@@ -2401,7 +2420,7 @@ class MainWindow(QMainWindow):
     def _on_compare_base_requested(self, commit_hash: str) -> None:
         """Запоминает точку A, выбранную в контекстном меню узла графа."""
         if self._find_commit(commit_hash) is None:
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Коммит не найден в загруженной истории."
             )
             return
@@ -2425,7 +2444,7 @@ class MainWindow(QMainWindow):
         try:
             validate_branch_pair(refs)
         except ValueError:
-            self.statusBar().showMessage("Выберите две разные ветки с коммитами.")
+            self.action_problem("Выберите две разные ветки с коммитами.")
             return
         if (self._branch_comparison_refs == refs and not self.comparison_overlay.isHidden()
                 and self.comparison_overlay.is_loading):
@@ -2438,6 +2457,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Сравнение вершин веток…")
         if not self._controller.compare_branches(refs):
             self.comparison_overlay.show_branch_error(refs, "Не удалось запустить сравнение веток.")
+            self.action_problem("Не удалось запустить сравнение веток. Обновите список веток и повторите.")
 
     def _on_branch_comparison_loaded(self, refs, result: BranchComparison) -> None:
         if self._branch_comparison_refs != refs or self.comparison_overlay.isHidden():
@@ -2455,26 +2475,26 @@ class MainWindow(QMainWindow):
                   if isinstance(failure.exception, GitTimeoutError) else user_message(failure.exception))
         message = "Не удалось сравнить ветки. " + reason
         self.comparison_overlay.show_branch_error(refs, message)
-        self.statusBar().showMessage(message)
+        self.action_problem(message)
 
     def _on_compare_with_base_requested(self, commit_hash: str) -> None:
         """Запускает сравнение A → B для узла, выбранного в контекстном меню."""
         base_hash = self._compare_base_hash
         if base_hash is None:
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Сначала выберите точку A в контекстном меню коммита."
             )
             return
         if base_hash == commit_hash:
             # UI отключает это действие, но обработчик защищён и от прямого вызова.
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Нельзя сравнить коммит с самим собой."
             )
             return
         base = self._find_commit(base_hash)
         target = self._find_commit(commit_hash)
         if base is None or target is None:
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Коммит не найден в загруженной истории."
             )
             return
@@ -2492,7 +2512,7 @@ class MainWindow(QMainWindow):
             self.comparison_overlay.show_error(
                 base, target, "Не удалось запустить сравнение коммитов."
             )
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Не удалось запустить сравнение коммитов."
             )
 
@@ -2553,7 +2573,7 @@ class MainWindow(QMainWindow):
         if not self._controller.load_comparison_diff(
             base.hash, target.hash, compared.change
         ):
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Diff этого файла уже загружается…"
             )
 
@@ -2667,7 +2687,7 @@ class MainWindow(QMainWindow):
         """
         commit = self._find_commit(commit_hash)
         if commit is None:
-            self.statusBar().showMessage("Коммит не найден в загруженной истории.")
+            self.action_problem("Коммит не найден в загруженной истории.")
             return
         path = file_change.path
         self._hide_diff_overlay()
@@ -2679,7 +2699,7 @@ class MainWindow(QMainWindow):
         if not self._controller.load_file_history(commit.hash, path):
             message = "Не удалось запустить загрузку истории файла."
             self.file_history_overlay.show_error(commit, path, message)
-            self.statusBar().showMessage(message)
+            self.action_problem(message)
 
     def _on_file_history_loading(
         self, start_commit_hash: str, path: str, skip: int
@@ -2740,14 +2760,14 @@ class MainWindow(QMainWindow):
         self.file_history_overlay.set_loading_more(True)
         if not self._controller.load_file_history(commit.hash, path, skip=skip):
             self.file_history_overlay.set_loading_more(False)
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Не удалось запустить загрузку следующей страницы истории файла."
             )
 
     def _on_file_history_entry_requested(self, entry: FileHistoryEntry) -> None:
         """Открывает исторический diff записи в существующем ``DiffOverlay``."""
         if entry.change_type is None:
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Для изменения при слиянии diff не предлагается."
             )
             return
@@ -2762,7 +2782,7 @@ class MainWindow(QMainWindow):
         self.partial_stage.clear()
         self.diff_overlay.show_file_history_loading(entry.commit, file_change)
         if not self._controller.load_file_history_diff(entry.commit, file_change):
-            self.statusBar().showMessage("Diff этой записи уже загружается…")
+            self.action_problem("Diff этой записи уже загружается…")
 
     def _on_file_history_diff_loading(
         self, commit_hash: str, path: str
@@ -3039,7 +3059,10 @@ class MainWindow(QMainWindow):
         message = conflict_resolution_status_text(path, resolved=resolved)
         self.operation_dialog.set_busy(self._controller.rebase_write_busy)
         self.operation_dialog.set_status(message, error=not resolved)
-        self.statusBar().showMessage(message)
+        if resolved:
+            self.statusBar().showMessage(message)
+        else:
+            self.action_problem(message, title="Конфликт не разрешён")
 
     def _on_mark_resolved_requested(self, path: str) -> None:
         if not self._active_tab():
@@ -3113,7 +3136,7 @@ class MainWindow(QMainWindow):
     def _announce_changes_busy(self) -> None:
         message = "Другая операция Git уже выполняется…"
         self.operation_dialog.set_status(message, error=True)
-        self.statusBar().showMessage(message)
+        self.action_problem(message)
 
     # --- stage/unstage: действия пользователя ---
 
@@ -3162,7 +3185,7 @@ class MainWindow(QMainWindow):
             self.partial_stage.set_error(
                 "Другая операция с индексом уже выполняется."
             )
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Другая операция с индексом уже выполняется…"
             )
 
@@ -3253,7 +3276,7 @@ class MainWindow(QMainWindow):
         if not submit(files):
             self._changes_operation = None
             self._pending_worktree_diff_refresh = None
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Другая операция с индексом уже выполняется…"
             )
 
@@ -3293,7 +3316,7 @@ class MainWindow(QMainWindow):
         )
         if not submit():
             self._changes_operation = None
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Другая операция с индексом уже выполняется…"
             )
 
@@ -3352,7 +3375,7 @@ class MainWindow(QMainWindow):
         if repository is None or not files:
             return
         if not self._controller.prepare_discard(files):
-            self.statusBar().showMessage("Другая операция уже выполняется…")
+            self.action_problem("Другая операция уже выполняется…")
 
     def _on_discard_prepare_failed(self, failure: TaskFailure) -> None:
         self._show_error("Не удалось подготовить отмену изменений", failure.exception)
@@ -3376,7 +3399,7 @@ class MainWindow(QMainWindow):
         )
         if not self._controller.discard_confirmed(plan):
             self._changes_operation = None
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Другая операция с индексом уже выполняется…"
             )
 
@@ -3489,7 +3512,7 @@ class MainWindow(QMainWindow):
         if self._controller.repository is None:
             return
         if not self._controller.load_stashes():
-            self.statusBar().showMessage("Список Stash уже загружается…")
+            self.action_problem("Список Stash уже загружается…")
 
     def _on_stash_create_requested(self, message: str) -> None:
         """Сохраняет staged/unstaged/untracked изменения в новый Stash."""
@@ -3499,7 +3522,7 @@ class MainWindow(QMainWindow):
         self._pending_stash_success = None
         self._pending_stash_partial = None
         if not self._controller.create_stash(message):
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Другая операция с индексом уже выполняется…"
             )
 
@@ -3508,7 +3531,7 @@ class MainWindow(QMainWindow):
         if self._controller.repository is None:
             return
         if not self._controller.load_stash_content(entry):
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Содержимое этой записи Stash уже загружается…"
             )
 
@@ -3517,7 +3540,7 @@ class MainWindow(QMainWindow):
         if self._controller.repository is None:
             return
         if not self._stash_worktree_is_clean():
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Перед восстановлением Stash сохраните или уберите текущие "
                 "изменения."
             )
@@ -3526,7 +3549,7 @@ class MainWindow(QMainWindow):
         self._pending_stash_success = None
         self._pending_stash_partial = None
         if not self._controller.apply_stash(entry):
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Другая операция с индексом уже выполняется…"
             )
 
@@ -3535,7 +3558,7 @@ class MainWindow(QMainWindow):
         if self._controller.repository is None:
             return
         if not self._stash_worktree_is_clean():
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Перед восстановлением Stash сохраните или уберите текущие "
                 "изменения."
             )
@@ -3544,7 +3567,7 @@ class MainWindow(QMainWindow):
         self._pending_stash_success = None
         self._pending_stash_partial = None
         if not self._controller.pop_stash(entry):
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Другая операция с индексом уже выполняется…"
             )
 
@@ -3557,7 +3580,7 @@ class MainWindow(QMainWindow):
         self._pending_stash_success = None
         self._pending_stash_partial = None
         if not self._controller.drop_stash(entry):
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Другая операция с индексом уже выполняется…"
             )
 
@@ -3778,7 +3801,7 @@ class MainWindow(QMainWindow):
         if self._controller.prepare_amend(head_hash):
             self.statusBar().showMessage("Проверка возможности Amend…")
         else:
-            self.statusBar().showMessage("Подождите завершения текущей операции.")
+            self.action_problem("Подождите завершения текущей операции.")
 
     def _on_amend_prepared(self, preview: AmendPreview) -> None:
         self._hide_diff_overlay()
@@ -3805,7 +3828,7 @@ class MainWindow(QMainWindow):
         )
         if not submitted:
             self.commit_overlay.set_busy(False)
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Другая операция с индексом уже выполняется…"
             )
 
@@ -3860,7 +3883,7 @@ class MainWindow(QMainWindow):
         if start_hash is not None:
             commit = self._find_commit(start_hash)
             if commit is None:
-                self.statusBar().showMessage(
+                self.action_problem(
                     "Выбранный коммит больше не найден: обновите историю."
                 )
                 return
@@ -3871,7 +3894,7 @@ class MainWindow(QMainWindow):
         self._branch_start_point = start_hash
         if not self._controller.create_branch(name, start_point=start_hash):
             self._reset_branch_operation()
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Другая операция с индексом или смена HEAD уже выполняется…"
             )
 
@@ -3948,7 +3971,7 @@ class MainWindow(QMainWindow):
             None,
         )
         if branch is None or branch.is_current:
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Ветка не найдена или уже текущая: обновите список веток."
             )
             return
@@ -3958,7 +3981,7 @@ class MainWindow(QMainWindow):
         self._reset_branch_operation()
         if not self._controller.switch_branch(name):
             self._reset_branch_operation()
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Другая операция с индексом или смена HEAD уже выполняется…"
             )
 
@@ -3984,7 +4007,7 @@ class MainWindow(QMainWindow):
             None,
         )
         if branch is None:
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Remote-tracking ветка не найдена: обновите список веток."
             )
             return
@@ -3993,7 +4016,7 @@ class MainWindow(QMainWindow):
         self._branch_tracking_remote = remote_branch
         if not self._controller.create_tracking_branch(remote_branch, local_name):
             self._reset_branch_operation()
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Другая операция с индексом или смена HEAD уже выполняется…"
             )
 
@@ -4018,7 +4041,7 @@ class MainWindow(QMainWindow):
             None,
         )
         if branch is None:
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Ветка не найдена: обновите список веток и повторите."
             )
             return
@@ -4026,7 +4049,7 @@ class MainWindow(QMainWindow):
         self._branch_upstream = upstream
         if not self._controller.set_upstream(name, upstream):
             self._reset_branch_operation()
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Другая операция с индексом или смена HEAD уже выполняется…"
             )
 
@@ -4044,14 +4067,14 @@ class MainWindow(QMainWindow):
             None,
         )
         if branch is None or branch.upstream is None:
-            self.statusBar().showMessage(
+            self.action_problem(
                 "У выбранной ветки нет настроенного upstream: обновите список веток."
             )
             return
         self._reset_branch_operation()
         if not self._controller.unset_upstream(name):
             self._reset_branch_operation()
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Другая операция с индексом или смена HEAD уже выполняется…"
             )
 
@@ -4076,13 +4099,13 @@ class MainWindow(QMainWindow):
             None,
         )
         if branch is None:
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Ветка не найдена: обновите список веток и повторите."
             )
             return
         new_name = new_name.strip()
         if not new_name or new_name == old_name:
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Новое имя должно отличаться от текущего имени ветки."
             )
             return
@@ -4091,7 +4114,7 @@ class MainWindow(QMainWindow):
         self._branch_rename_new_name = new_name
         if not self._controller.rename_branch(old_name, new_name):
             self._reset_branch_operation()
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Другая операция с индексом или смена HEAD уже выполняется…"
             )
 
@@ -4114,7 +4137,7 @@ class MainWindow(QMainWindow):
             None,
         )
         if branch is None:
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Ветка не найдена: обновите список веток и повторите."
             )
             return
@@ -4132,7 +4155,7 @@ class MainWindow(QMainWindow):
         self._reset_branch_operation()
         if not self._controller.delete_branch(name):
             self._reset_branch_operation()
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Другая операция с индексом или смена HEAD уже выполняется…"
             )
 
@@ -4371,7 +4394,7 @@ class MainWindow(QMainWindow):
             return
         commit = self._find_commit(commit_hash)
         if commit is None:
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Выбранный коммит больше не найден: обновите историю."
             )
             return
@@ -4384,7 +4407,7 @@ class MainWindow(QMainWindow):
             submitted = self._controller.create_lightweight_tag(name, commit.hash)
         if not submitted:
             self._tag_commit_hash = None
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Другая операция с refs или сетью уже выполняется…"
             )
 
@@ -4395,7 +4418,7 @@ class MainWindow(QMainWindow):
             return
         tag = self._find_tag(name)
         if tag is None:
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Тег не найден: обновите список тегов и повторите."
             )
             return
@@ -4403,7 +4426,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Удаление тега отменено.")
             return
         if not self._controller.delete_tag(name):
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Другая операция с refs или сетью уже выполняется…"
             )
 
@@ -4411,7 +4434,7 @@ class MainWindow(QMainWindow):
         """Отправляет один тег на выбранный в TopBar remote (FR-TAG-05)."""
         tag = self._find_tag(name)
         if tag is None:
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Тег не найден: обновите список тегов и повторите."
             )
             return
@@ -4435,7 +4458,7 @@ class MainWindow(QMainWindow):
         """
         tag = self._find_tag(name)
         if tag is None:
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Тег не найден: обновите список тегов и повторите."
             )
             return
@@ -4479,7 +4502,7 @@ class MainWindow(QMainWindow):
         """
         data = self.workspace_page.workspace_data
         if data is None:
-            self.statusBar().showMessage(
+            self.action_problem(
                 "Данные репозитория ещё загружаются: повторите через мгновение."
             )
             return
@@ -4707,11 +4730,13 @@ class MainWindow(QMainWindow):
         pending = self._pending_reveal
         dialog = self._blame_reveal_dialog(pending)
         self._pending_reveal = None
-        self.statusBar().showMessage(message)
         if dialog is not None:
             dialog.show_reveal_status(message, done=True)
+            self.statusBar().showMessage(message)
+            show_action_feedback(dialog, "Не удалось перейти к коммиту", message)
         elif pending is None or not pending.is_blame:
             self.search_overlay.set_error(message)
+            self.action_problem(message, title="Не удалось перейти к коммиту")
 
     def _on_graph_ready(self) -> None:
         """Возобновляет отложенный переход к тегу или коммиту из поиска."""
@@ -4735,11 +4760,11 @@ class MainWindow(QMainWindow):
     def _open_search_overlay(self) -> None:
         """Open the existing search; an already-open window keeps its state."""
         if self._controller.repository is None:
-            self.statusBar().showMessage("Сначала откройте репозиторий.")
+            self.action_problem("Сначала откройте репозиторий.")
             return
         data = self.workspace_page.workspace_data
         if data is None:
-            self.statusBar().showMessage("Данные репозитория ещё загружаются: повторите через мгновение.")
+            self.action_problem("Данные репозитория ещё загружаются: повторите через мгновение.")
             return
         if self.search_overlay.isHidden():
             self._cancel_search_view()
@@ -4788,7 +4813,7 @@ class MainWindow(QMainWindow):
         if not self._controller.search_commits(query):
             message = "Не удалось начать поиск. Проверьте репозиторий и выбранную ветку."
             self.search_overlay.set_error(message)
-            self.statusBar().showMessage(message)
+            self.action_problem(message)
 
     def _on_search_started(self) -> None:
         self.statusBar().showMessage("Поиск коммитов…")
@@ -4827,7 +4852,7 @@ class MainWindow(QMainWindow):
             self._show_error("Не удалось выполнить поиск", error)
             return
         self.search_overlay.set_error(message)
-        self.statusBar().showMessage(message)
+        self.action_problem(message)
 
     def _on_search_load_more_requested(self) -> None:
         query = self._search_query
@@ -4837,16 +4862,16 @@ class MainWindow(QMainWindow):
         self.search_overlay.set_loading_more(True)
         if not self._controller.search_commits(query, skip=skip, append=True):
             self.search_overlay.set_loading_more(False)
-            self.statusBar().showMessage("Поиск уже выполняется или запрос устарел.")
+            self.action_problem("Поиск уже выполняется или запрос устарел.")
 
     def _on_search_show_on_graph_requested(self, commit_hash: str) -> None:
         """Reuse graph reveal with a local-only chain for an advanced result."""
         if self.workspace_page.workspace_data is None:
-            self.statusBar().showMessage("Данные репозитория ещё загружаются: повторите через мгновение.")
+            self.action_problem("Данные репозитория ещё загружаются: повторите через мгновение.")
             return
         local_only = isinstance(self._search_query, SearchQuery)
         if local_only and not self.search_overlay.contains_commit(commit_hash):
-            self.statusBar().showMessage("Выберите результат текущего поиска.")
+            self.action_problem("Выберите результат текущего поиска.")
             return
         self._show_graph_screen()
         self._cancel_pending_blame(message="Переход отменён новым запросом.")
@@ -5050,7 +5075,7 @@ class MainWindow(QMainWindow):
         return True
 
     def _announce_remote_busy(self) -> None:
-        self.statusBar().showMessage(
+        self.action_problem(
             "Другая сетевая операция уже выполняется…"
         )
 
@@ -5187,6 +5212,19 @@ class MainWindow(QMainWindow):
         self._remote_context = None
         self._pending_remote_result = None
 
+    def action_problem(self, message: str, *, title: str = "Действие не выполнено") -> None:
+        """User-triggered refusal: status is secondary; do not steal keyboard focus."""
+        self.statusBar().showMessage(message)
+        if self._closing:
+            return
+        if not self._active_tab():
+            self._pending_action_feedback = (title, message)
+            self._tab_host.mark_attention(self)
+            return
+        active = QApplication.activeModalWidget() or QApplication.activeWindow()
+        owner = active if isinstance(active, QDialog) and self.isAncestorOf(active) else self
+        show_action_feedback(owner, title, message)
+
     def _show_notice(self, title: str, message: str) -> None:
         """Информационное сообщение: действие не запущено."""
         if self._closing:
@@ -5249,7 +5287,7 @@ class MainWindow(QMainWindow):
             self.diff_overlay.show_untracked(changed_file, staged)
             return
         if not self._controller.load_worktree_diff(changed_file, staged=staged):
-            self.statusBar().showMessage("Diff этого файла уже загружается…")
+            self.action_problem("Diff этого файла уже загружается…")
 
     def _on_worktree_diff_loading(self, path: str, staged: bool) -> None:
         if not self._is_current_worktree_file(path, staged):

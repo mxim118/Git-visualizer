@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from git_visualizer.presentation.widgets.action_feedback import show_action_feedback
+
 from PySide6.QtCore import QPoint, QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
     QDialog,
@@ -116,9 +118,12 @@ class GitOperationDialog(QDialog):
     def reject(self) -> None:
         if not self._locked_rebase():
             super().reject()
+        else:
+            show_action_feedback(self, "Окно нельзя закрыть", "Дождитесь завершения операции Rebase и обновления состояния.")
 
     def closeEvent(self, event) -> None:  # noqa: N802
         if self._locked_rebase():
+            show_action_feedback(self, "Окно нельзя закрыть", "Дождитесь завершения операции Rebase и обновления состояния.")
             event.ignore()
         else:
             super().closeEvent(event)

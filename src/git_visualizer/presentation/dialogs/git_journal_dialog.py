@@ -1,8 +1,8 @@
 """Modeless, read-only view over the application-owned safe in-memory ring."""
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractItemView, QDialog, QHBoxLayout, QHeaderView, QLabel, QPushButton,
-    QTabBar, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QTabBar, QTableView, QVBoxLayout,
 )
 from git_visualizer.domain.models.git_journal import (
     GitCommandOutcome, GitCommandSource, JOURNAL_PAGE_SIZE,
@@ -14,6 +14,87 @@ _RESULT_LABELS = {
     GitCommandOutcome.TIMEOUT: "Таймаут",
     GitCommandOutcome.OUTPUT_LIMIT: "Лимит вывода",
 }
+
+
+_HEADERS = ("Время", "Длительность, мс", "Репозиторий", "Scoped ID",
+            "Источник", "Операция", "Результат")
+_ROOT = QModelIndex()
+_DISPLAY = Qt.ItemDataRole.DisplayRole
+_TOOLTIP = Qt.ItemDataRole.ToolTipRole
+
+
+class JournalTableModel(QAbstractTableModel):
+    """Virtual rows over safe, immutable entries. Unchanged rows keep their indexes."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._rows = ()
+        self._times = {}
+
+    def rowCount(self, parent=_ROOT):
+        return 0 if parent.isValid() else len(self._rows)
+
+    def columnCount(self, parent=_ROOT):
+        return 0 if parent.isValid() else len(_HEADERS)
+
+    def headerData(self, section, orientation, role=_DISPLAY):
+        if role == _DISPLAY and orientation == Qt.Orientation.Horizontal and 0 <= section < len(_HEADERS):
+            return _HEADERS[section]
+        return None
+
+    def data(self, index, role=_DISPLAY):
+        if role not in (_DISPLAY, _TOOLTIP) or not index.isValid():
+            return None
+        entry = self._rows[index.row()]
+        column = index.column()
+        if role == _TOOLTIP:
+            return entry.operation.display if column == 5 else None
+        if column == 0:
+            # On Windows, resolving the local zone for every offscreen row
+            # on each tick can take seconds. Format only painted timestamps.
+            key = id(entry)
+            if key not in self._times:
+                self._times[key] = entry.completed_at.astimezone().strftime("%d.%m %H:%M:%S.%f")[:-3]
+            return self._times[key]
+        if column == 1:
+            return str(entry.duration_ms)
+        if column == 2:
+            return entry.context.repository_name or "Без репозитория"
+        if column == 3:
+            return entry.context.scope.display if entry.context.scope is not None else "—"
+        if column == 4:
+            return "Ручной" if entry.context.source is GitCommandSource.MANUAL else "Фоновый"
+        if column == 5:
+            return entry.operation.display
+        return (str(entry.exit_code) if entry.outcome is GitCommandOutcome.EXIT
+                and entry.exit_code is not None else _RESULT_LABELS.get(entry.outcome, "Не запущена"))
+
+    def replace_rows(self, new, *, reset=False):
+        old = self._rows
+        # Find the previous head in the new reverse-chronological page.
+        # During ordinary refresh only the tail is evicted and the head inserted.
+        head = next((i for i, entry in enumerate(new) if old and entry is old[0]), len(new))
+        retained = min(len(old), len(new) - head)
+        if reset or (old and not retained) or any(old[i] is not new[head+i] for i in range(retained)):
+            self.beginResetModel()
+            self._rows = new
+            self._times.clear()
+            self.endResetModel()
+            return
+        if len(old) > retained:
+            self.beginRemoveRows(_ROOT, retained, len(old) - 1)
+            for entry in old[retained:]:
+                self._times.pop(id(entry), None)
+            self._rows = old[:retained]
+            self.endRemoveRows()
+        if head:
+            self.beginInsertRows(_ROOT, 0, head - 1)
+            self._rows = new[:head] + self._rows
+            self.endInsertRows()
+        tail = head + retained
+        if tail < len(new):
+            self.beginInsertRows(_ROOT, tail, len(new) - 1)
+            self._rows = new
+            self.endInsertRows()
 
 
 class GitJournalDialog(QDialog):
@@ -35,18 +116,21 @@ class GitJournalDialog(QDialog):
         self.filters.addTab("Все за сеанс")
         self.filters.currentChanged.connect(self._filter_changed)
 
-        self.table = QTableWidget(0, 7, self)
+        self.table = QTableView(self)
         self.table.setObjectName("git_journal_table")
-        self.table.setHorizontalHeaderLabels([
-            "Время", "Длительность, мс", "Репозиторий", "Scoped ID",
-            "Источник", "Операция", "Результат",
-        ])
+        self.rows = JournalTableModel(self.table)
+        self.table.setModel(self.rows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().hide()
         header = self.table.horizontalHeader()
-        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        # Interactive widths avoid measuring every record to paint one viewport.
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        metrics = self.table.fontMetrics()
+        for col, sample in enumerate(("31.12 23:59:59.999", _HEADERS[1], "Репозиторий проекта",
+                                      "000:000:000", _HEADERS[4], "", "Лимит вывода")):
+            self.table.setColumnWidth(col, metrics.horizontalAdvance(sample) + 22)
         header.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
         self.empty_label = QLabel("Команд пока нет", self)
         self.empty_label.setObjectName("git_journal_empty")
@@ -73,7 +157,6 @@ class GitJournalDialog(QDialog):
         self._timer = QTimer(self)
         self._timer.setInterval(250)
         self._timer.timeout.connect(self.refresh)
-        self.refresh(force=True)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -83,7 +166,7 @@ class GitJournalDialog(QDialog):
     def hideEvent(self, event):
         self._timer.stop()
         # The ring is the only retained record collection while closed.
-        self.table.setRowCount(0)
+        self.rows.replace_rows((), reset=True)
         self._revision = -1
         super().hideEvent(event)
 
@@ -101,16 +184,17 @@ class GitJournalDialog(QDialog):
         self.refresh(force=True)
 
     def refresh(self, *, force=False):
-        revision, rows = self._journal.snapshot()
         all_rows = self.filters.currentIndex() == 1
         key = ("all",) if all_rows else ("tab", self._current_tab_key())
-        if key != self._last_key:
+        changed_filter = key != self._last_key
+        if changed_filter:
             self._pages = 1
             self._last_key = key
             force = True
-        if not force and revision == self._revision:
+        snapshot = self._journal.snapshot_after(-1 if force else self._revision)
+        if snapshot is None:
             return
-        self._revision = revision
+        self._revision, rows = snapshot
         self.clear_button.setEnabled(bool(rows))
         if not all_rows:
             tab_key = key[1]
@@ -122,22 +206,4 @@ class GitJournalDialog(QDialog):
         self.empty_label.setVisible(not visible)
         self.table.setVisible(bool(visible))
         self.more_button.setVisible(len(visible) < len(rows))
-        self.table.setRowCount(len(visible))
-        for index, entry in enumerate(visible):
-            result = (str(entry.exit_code) if entry.outcome is GitCommandOutcome.EXIT
-                      and entry.exit_code is not None
-                      else _RESULT_LABELS.get(entry.outcome, "Не запущена"))
-            values = (
-                entry.completed_at.astimezone().strftime("%d.%m %H:%M:%S.%f")[:-3],
-                str(entry.duration_ms),
-                entry.context.repository_name or "Без репозитория",
-                entry.context.scope.display if entry.context.scope is not None else "—",
-                "Ручной" if entry.context.source is GitCommandSource.MANUAL else "Фоновый",
-                entry.operation.display,
-                result,
-            )
-            for column, value in enumerate(values):
-                item = QTableWidgetItem(value)
-                if column == 5:
-                    item.setToolTip(value)
-                self.table.setItem(index, column, item)
+        self.rows.replace_rows(visible, reset=changed_filter)

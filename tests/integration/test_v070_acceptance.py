@@ -7,7 +7,7 @@ import logging
 import os
 
 import pytest
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, Qt
 
 from git_visualizer.domain.models.git_journal import GitCommandSource, current_git_context
 from git_visualizer.infrastructure.git.git_repository import GitRepository
@@ -146,10 +146,10 @@ def test_v070_local_route_keeps_user_state_no_transport_and_safe_journal(
         win.actions["journal"].trigger()
         dialog=win._journal_dialog
         dialog.filters.setCurrentIndex(1)
-        assert dialog.table.rowCount()>0
+        assert dialog.table.model().rowCount()>0
         assert secret not in " ".join(table_strings(dialog))
-        assert all(secret not in dialog.table.item(r,c).toolTip()
-                   for r in range(dialog.table.rowCount()) for c in range(dialog.table.columnCount()))
+        assert all(secret not in (dialog.table.model().index(r,c).data(Qt.ItemDataRole.ToolTipRole) or "")
+                   for r in range(dialog.table.model().rowCount()) for c in range(dialog.table.model().columnCount()))
         dialog.close()
         for handler in owned:
             handler.flush()
