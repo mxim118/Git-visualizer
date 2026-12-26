@@ -42,6 +42,7 @@ MODULES = [
     "git_visualizer.infrastructure.git.interactive_rebase",
     "git_visualizer.infrastructure.git.replay_safety",
     "git_visualizer.infrastructure.git.replay_helper",
+    "git_visualizer.infrastructure.git.replay_phase",
     "git_visualizer.infrastructure.git.replay_receipt",
 ]
 

@@ -16,6 +16,8 @@ from git_visualizer.domain.models.operation import (
     REASON_NO_STAGED_CHANGES,
     REASON_NOT_ACTIVE,
     REASON_NOT_ALLOWED,
+    REASON_GROUP_SKIP,
+    REASON_FIXUP_MESSAGE,
     REASON_REBASE,
     REASON_SEQUENCER,
     REASON_UNMERGED_CONFLICTS,
@@ -69,6 +71,9 @@ _REASON_TEXTS: dict[str, str] = {
     ),
     REASON_NOT_ACTIVE: "Незавершённая Git-операция не обнаружена.",
     REASON_NOT_ALLOWED: "Действие недоступно для текущего состояния операции.",
+    REASON_GROUP_SKIP: "Пропуск изменит подтверждённый состав объединения. Продолжите операцию либо отмените её.",
+    REASON_FIXUP_MESSAGE: ("После этого конфликта оставшиеся native Fixup не гарантируют точность подтверждённого сообщения. "
+                           "Отмените операцию, выберите явный Squash для последнего члена группы и подтвердите тот же текст."),
 }
 
 _ACTION_PROGRESS_TEXTS: dict[str, str] = {
@@ -122,6 +127,8 @@ def operation_title_text(state: GitOperationState) -> str:
         if step.owned_plan:
             result = "Операция Git: Интерактивный Rebase"
         result += f" · Ветка: {step.branch}"
+        if step.group_size > 1:
+            result += f" · Группа: {step.group_size} коммитов ({step.group_action})"
         if step.number is not None:
             result += f" · Шаг {step.number} из {step.total}"
     return result
@@ -133,10 +140,12 @@ def operation_details_text(state: GitOperationState) -> str:
         return reason_text(state.reason)
     if state.conflicted_paths:
         count = len(state.conflicted_paths)
-        return (
-            f"Конфликтующих файлов: {count}. "
-            "Разрешите их во внешнем редакторе и отметьте готовые."
-        )
+        text = f"Конфликтующих файлов: {count}. Разрешите их во внешнем редакторе и отметьте готовые."
+        if state.rebase and state.rebase.continue_block_reason:
+            text += " " + reason_text(state.rebase.continue_block_reason)
+        elif state.rebase and state.rebase.group_size > 1:
+            text += " " + reason_text(REASON_GROUP_SKIP)
+        return text
     if state.can_continue:
         return "Конфликты не обнаружены — можно продолжить операцию."
     return reason_text(state.reason) or "Продолжение сейчас недоступно."
@@ -189,6 +198,8 @@ def operation_continue_unavailable_text(state: GitOperationState) -> str:
 def operation_skip_unavailable_text(state: GitOperationState) -> str:
     if state.kind is GitOperationKind.MERGE:
         return "Для Merge Skip не поддерживается."
+    if state.rebase and state.rebase.group_size > 1:
+        return reason_text(REASON_GROUP_SKIP)
     return reason_text(state.reason) or "Skip недоступен."
 
 

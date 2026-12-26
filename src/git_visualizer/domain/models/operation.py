@@ -42,6 +42,8 @@ REASON_BISECT = "bisect-in-progress"
 REASON_AMBIGUOUS_MARKERS = "ambiguous-markers"
 REASON_NOT_ACTIVE = "no-supported-operation"
 REASON_NOT_ALLOWED = "action-not-allowed"
+REASON_GROUP_SKIP = "replay-group-skip"
+REASON_FIXUP_MESSAGE = "replay-fixup-message"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -56,6 +58,10 @@ class RebaseStep:
     number: int | None = None
     total: int | None = None
     owned_plan: str | None = field(default=None, repr=False)
+    group_anchor: str | None = None
+    group_size: int = 1
+    group_action: str | None = None
+    continue_block_reason: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)

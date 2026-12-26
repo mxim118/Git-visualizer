@@ -34,6 +34,7 @@ from git_visualizer.domain.models.operation import (
     REASON_STEP_CHANGED,
     REASON_UNSTAGED_TRACKED,
     REASON_NOT_ALLOWED,
+    REASON_GROUP_SKIP,
     REASON_UNMERGED_CONFLICTS,
     GitOperationKind,
     GitOperationState,
@@ -254,7 +255,7 @@ class GitOperationService:
         """
         state = self._require_active_operation(repository, expected_kind, expected_snapshot)
         if not state.can_skip:
-            raise OperationNotAvailableError(reason=REASON_NOT_ALLOWED)
+            raise OperationNotAvailableError(reason=REASON_GROUP_SKIP if state.rebase and state.rebase.group_size > 1 else REASON_NOT_ALLOWED)
         git = self._git_repository_factory(repository.path)
         check = self._late_owned_check(repository, state, expected_kind, expected_snapshot)
         return self._advance(repository, state, git.skip_operation, pre_write_check=check)
@@ -377,8 +378,11 @@ class GitOperationService:
         dirty_tracked = state.kind is GitOperationKind.REBASE and any(
             c.is_unstaged and not c.is_untracked for c in changes
         )
-        can_continue = not has_conflicts and has_staged_changes and not dirty_tracked
-        if can_continue:
+        group_block = state.rebase.continue_block_reason if state.rebase else None
+        can_continue = not has_conflicts and has_staged_changes and not dirty_tracked and not group_block
+        if group_block:
+            reason = group_block
+        elif can_continue:
             reason = None
         elif has_conflicts:
             reason = REASON_UNMERGED_CONFLICTS
@@ -391,6 +395,6 @@ class GitOperationService:
             conflicted_paths=conflicted_paths,
             can_continue=can_continue,
             can_abort=True,
-            can_skip=True,
+            can_skip=not (state.rebase and state.rebase.group_size > 1),
             reason=reason,
         )

@@ -2,75 +2,85 @@
 import base64
 import hashlib
 import os
+import secrets
 import shlex
 import sys
 from pathlib import Path
 
 from git_visualizer.domain.models.interactive_rebase import (
-    InteractiveRebasePlan, RebasePreview, ReplayRow,
+    InteractiveRebasePlan, RebasePreview, ReplayRow, message_bytes, native_fixup_message_safe,
 )
-from git_visualizer.domain.models.operation import GitOperationKind, GitOperationState, RebaseStep
+from git_visualizer.domain.models.operation import GitOperationKind, GitOperationState, RebaseStep, REASON_FIXUP_MESSAGE
 from git_visualizer.infrastructure.git.git_errors import GitCommandError, GitError, GitLocalReadUnavailable
 from git_visualizer.infrastructure.git.replay_safety import (
     ReplaySafety, REBASE_PREFIX, fail, local_environment, require_oid, verify_preservable,
 )
 from git_visualizer.infrastructure.git.replay_receipt import Receipt
-from git_visualizer.infrastructure.git.replay_helper import read_todo, _metadata, MAX_TODO_BYTES
+from git_visualizer.infrastructure.git.replay_phase import read_todo, approved_plan, read_phase, MAX_TODO_BYTES
 from git_visualizer.infrastructure.git.repository_location import read_location
-from git_visualizer.infrastructure.git.rebase_state import _scalar, _counts, present, unknown
+from git_visualizer.infrastructure.git.rebase_state import unknown
 from git_visualizer.infrastructure.git.snapshot import LocalObjectReader
 
 START_OPTIONS = ("rebase", "-i", "--no-autostash", "--no-autosquash",
                  "--no-rebase-merges", "--no-fork-point", "--keep-empty")
 
 
-class OwnedSequenceEditor:
-    """Only the fixed start argv can receive the internal sequence editor.
+def _editor_command(mode):
+    executable = Path(sys.executable).absolute().as_posix()
+    if getattr(sys, "frozen", False):
+        command = [executable, "--internal-git-helper", mode]
+    else:
+        command = [executable, "-I", "-m", "git_visualizer.infrastructure.git.replay_helper",
+                   "--internal-git-helper", mode]
+    return " ".join(shlex.quote(s) for s in command)
 
-    The nonce is passed as data. No approved path/message/OID is interpolated
-    into a shell expression (the trusted executable itself is necessarily quoted).
-    """
+
+def _permit(kind, begin):
+    return dict(kind=kind, begin=begin, token=secrets.token_hex(32), edited=[])
+
+
+class OwnedSequenceEditor:
+    """Only the fixed start argv can receive both approved native editors."""
+
     def __init__(self, receipt, data):
         self._receipt = receipt
         self._data = data
 
+    def _checked_environment(self, cwd, kind):
+        data = self._data
+        command = data.get("command") or {}
+        if command.get("kind") != kind or not command.get("token") or command.get("edited"):
+            raise ValueError("Invalid owned child approval")
+        if Path(cwd).resolve(strict=True) != self._receipt.location.worktree.path:
+            raise ValueError("Internal editor has a different worktree")
+        if self._receipt.read() != data:
+            raise ValueError("Internal editor approval is no longer current")
+        return {"GV_REPLAY_RECEIPT": str(self._receipt.path()),
+                "GV_REPLAY_NONCE": data["nonce"], "GV_REPLAY_COMMAND": command["token"]}
+
     def environment_for(self, args, cwd):
         data = self._data
-        if tuple(args) != REBASE_PREFIX + START_OPTIONS + (data["base"],):
+        if tuple(args) != REBASE_PREFIX + START_OPTIONS + (data["base"],) or data["phase"] != "prepared":
             raise ValueError("Internal sequence editor is not allowed for this command")
-        if Path(cwd).resolve(strict=True) != self._receipt.location.worktree.path:
-            raise ValueError("Internal sequence editor has a different worktree")
-        if data.get("phase") != "prepared" or self._receipt.read() != data:
-            raise ValueError("Internal sequence approval is no longer current")
-        executable = Path(sys.executable).resolve(strict=True).as_posix()
-        if getattr(sys, "frozen", False):
-            command = [executable, "--internal-git-helper", "sequence"]
-        else:
-            command = [executable, "-I", "-m", "git_visualizer.infrastructure.git.replay_helper",
-                       "--internal-git-helper", "sequence"]
-        return {"GIT_SEQUENCE_EDITOR": " ".join(shlex.quote(s) for s in command),
-                "GV_REPLAY_RECEIPT": str(self._receipt.path()),
-                "GV_REPLAY_NONCE": data["nonce"]}
+        environment = self._checked_environment(cwd, "start")
+        environment["GIT_SEQUENCE_EDITOR"] = _editor_command("sequence")
+        if any(group.has_squash for group in approved_plan(data).groups):
+            environment["GIT_EDITOR"] = _editor_command("message")
+        return environment
 
 
 class OwnedCommitEditor(OwnedSequenceEditor):
-    """Restore exactly the original message of a proven stopped pick."""
+    """Continue/Skip may legitimately reach a later clean squash group."""
+
     def environment_for(self, args, cwd):
         data = self._data
-        if (tuple(args) != REBASE_PREFIX + ("rebase", "--continue") or data.get("phase") != "installed"
-                or not data.get("pending") or data["pending"][0] != "continue"
-                or data.get("editor_used") or not data.get("editor_message")):
+        pending = data.get("pending")
+        if (not pending or pending[0] not in ("continue", "skip") or data["phase"] != "installed"
+                or tuple(args) != REBASE_PREFIX + ("rebase", "--"+pending[0])):
             raise ValueError("Internal commit editor is outside its approved phase")
-        if Path(cwd).resolve(strict=True) != self._receipt.location.worktree.path or self._receipt.read() != data:
-            raise ValueError("Internal commit editor approval changed")
-        executable = Path(sys.executable).resolve(strict=True).as_posix()
-        if getattr(sys, "frozen", False):
-            command = [executable, "--internal-git-helper", "message"]
-        else:
-            command = [executable, "-I", "-m", "git_visualizer.infrastructure.git.replay_helper",
-                       "--internal-git-helper", "message"]
-        return {"GIT_EDITOR": " ".join(shlex.quote(s) for s in command),
-                "GV_REPLAY_RECEIPT": str(self._receipt.path()), "GV_REPLAY_NONCE": data["nonce"]}
+        environment = self._checked_environment(cwd, pending[0])
+        environment["GIT_EDITOR"] = _editor_command("message")
+        return environment
 
 
 def external_order_proof(runner, path, markers, step):
@@ -125,21 +135,11 @@ class InteractiveRebase:
 
     @staticmethod
     def _plan_data(data):
-        original = tuple(data["original"])
-        steps = tuple(tuple(row) for row in data["steps"])
-        if (not 1 <= len(original) <= 100 or len(steps) != len(original)
-                or len(set(original)) != len(original) or set(oid for _, oid in steps) != set(original)
-                or any(not isinstance(oid, str) or require_oid(oid.encode()) != oid for oid in original)
-                or any(a not in ("pick", "drop") for a, _ in steps)
-                or not any(a == "pick" for a, _ in steps)):
-            raise ValueError("Invalid owned plan")
-        return original, steps
+        plan = approved_plan(data)
+        return plan.original, plan.steps
 
     def owned_state(self, markers, *, location=None):
-        """Read the actual stopped step; None means no matching ownership receipt.
-
-        A present but ambiguous receipt never grants write authority.
-        """
+        """Read only a proven stopped group member, otherwise remain read-only."""
         try:
             if "rebase-merge" not in markers or not markers["rebase-merge"].is_dir():
                 return None
@@ -147,44 +147,20 @@ class InteractiveRebase:
             data = receipt.read()
             if data is None:
                 return None
-            original, steps = self._plan_data(data)
-            if data["phase"] != "installed":
+            if markers["rebase-merge"].resolve(strict=True) != receipt.location.git_dir.path / "rebase-merge":
                 return unknown()
-            root = markers["rebase-merge"]
-            if root.resolve(strict=True) != receipt.location.git_dir.path / "rebase-merge":
+            phase = read_phase(receipt.location.git_dir.path, data)
+            if not phase.stopped:
                 return unknown()
-            _metadata(root, data)
-            if any(present(root / name) for name in ("autostash", "update-refs", "amend")):
-                return unknown()
-            done = read_todo(root / "done", allowed=("pick", "drop"))
-            todo = read_todo(root / "git-rebase-todo", allowed=("pick", "drop"))
-            if not done or done + todo != steps or done[-1][0] != "pick":
-                return unknown()
-            # The editor emits full OIDs. Some Git releases abbreviate
-            # stopped-sha; REBASE_HEAD must still agree with its approved step.
-            stopped = _scalar(root / "stopped-sha")
-            current = done[-1][1]
-            if not current.startswith(stopped) or not stopped or len(stopped) < 4:
-                return unknown()
-            if "REBASE_HEAD" in markers and present(markers["REBASE_HEAD"]):
-                if _scalar(markers["REBASE_HEAD"]) != current:
-                    return unknown()
-            elif stopped != current:
-                # No full confirming marker: a short prefix cannot establish a unique step.
-                return unknown()
-            if "CHERRY_PICK_HEAD" in markers and present(markers["CHERRY_PICK_HEAD"]):
-                if _scalar(markers["CHERRY_PICK_HEAD"]) != current:
-                    return unknown()
-            number, total = _counts(root, "msgnum", "end")
-            if number is not None and (number != len(done) or total != len(steps)):
-                return unknown()
-            if current in data.get("skipped", ()):
-                return unknown()
+            group = phase.group
             return GitOperationState(
                 kind=GitOperationKind.REBASE,
                 rebase=RebaseStep(backend="rebase-merge", branch=data["branch"].removeprefix("refs/heads/"),
-                                  onto=data["base"], original_head=data["head"], commit=current,
-                                  number=number, total=total, owned_plan=data["nonce"]),
+                    onto=data["base"], original_head=data["head"], commit=phase.current,
+                    number=phase.index+1, total=len(phase.plan.steps), owned_plan=data["nonce"],
+                    group_anchor=group.anchor if group.combined else None, group_size=len(group.rows),
+                    group_action=phase.action if group.combined else None,
+                    continue_block_reason=REASON_FIXUP_MESSAGE if phase.cannot_preserve_tail else None),
             )
         except (GitError, ValueError, UnicodeError, OSError, KeyError, TypeError):
             return unknown()
@@ -218,13 +194,22 @@ class InteractiveRebase:
             fail("The source range changed during preview")
         rows = []
         for oid, subject in source:
+            header, raw, _ = proof.commit(oid)
             try:
-                header, message, _ = proof.commit(oid)
-                verify_preservable(message, header)
+                verify_preservable(raw, header)
                 safe = True
             except GitLocalReadUnavailable:
                 safe = False
-            rows.append(ReplayRow(oid=oid, subject=subject, message_safe=safe))
+            try:
+                source_text = raw.decode("utf-8", "strict")
+                message_bytes(source_text)
+                if any(line.startswith(b"encoding ") and line[9:].lower() not in (b"utf-8", b"utf8")
+                       for line in header.split(b"\n")):
+                    raise ValueError("Unsupported source encoding")
+            except (UnicodeError, ValueError):
+                source_text = None
+            rows.append(ReplayRow(oid=oid, subject=subject, message_safe=safe,
+                                  fixup_safe=safe and native_fixup_message_safe(raw), source_message=source_text))
         return RebasePreview(location=proof.location, branch=branch, head=head, base=base,
             rows=tuple(rows), published=published, fingerprint=fingerprint)
 
@@ -253,13 +238,17 @@ class InteractiveRebase:
             fail("An earlier owned session cannot be reconciled")
         data = receipt.create(branch=preview.branch, head=preview.head, base=preview.base,
             original=[r.oid for r in preview.rows], steps=[[s.action.value, s.oid] for s in plan.steps],
-            config=proof.config, refs=foreign, paths=d, skipped=[], pending=None)
+            config=proof.config, refs=foreign, paths=d, skipped=[], resumed_members=[], edits=[], pending=None,
+            group_messages=[dict(members=[[s.action.value, s.oid] for s in msg.steps],
+                                 text=base64.b64encode(msg.raw()).decode("ascii")) for msg in plan.messages],
+            command=_permit("start", -1))
         try:
             self.runner.run([*REBASE_PREFIX, *START_OPTIONS, preview.base], cwd=self.path,
                             timeout=timeout, _environment=local_environment(),
                             _owned_sequence_editor=OwnedSequenceEditor(receipt, data))
         except GitCommandError as error:
             if error.returncode == 1 and self._live_state(receipt) is not None:
+                self._try_reconcile(receipt)
                 return
             self._try_reconcile(receipt)
             raise
@@ -299,12 +288,17 @@ class InteractiveRebase:
             fail("The original branch moved")
         # Re-read physical source chain, validate reachable tree set, and
         # include current detached HEAD and index for every resumed write.
-        original, _ = self._plan_data(data)
+        plan = approved_plan(data)
+        original = plan.original
         source = proof.range(data["base"], data["head"], verify_messages=False)
-        for action, oid in data["steps"]:
-            if action == "pick":
-                header, message, _ = proof.commit(oid)
+        for group in plan.groups:
+            header, message, _ = proof.commit(group.anchor)
+            if group.has_squash:
+                message_bytes(message.decode("utf-8", "strict"))
+            else:
                 verify_preservable(message, header)
+                if group.combined and not native_fixup_message_safe(message):
+                    fail("Native Fixup cannot guarantee the original message")
         if tuple(oid for oid, _ in source) != original:
             fail("The physical source range changed")
         paths = proof.paths((data["base"], *original, proof.head()))
@@ -321,20 +315,29 @@ class InteractiveRebase:
         persisted = data
         if action not in ("continue", "skip", "abort"):
             raise ValueError("Unknown owned action")
-        # Account for an earlier interrupted skip only if the actual step
-        # advanced past it. On an unchanged step it has not been proven.
+        if action == "skip" and step.group_size > 1:
+            fail("Skip would change the approved Squash/Fixup group; use Continue or Abort")
+        if action == "continue" and step.continue_block_reason:
+            fail("Native Fixup cannot guarantee the approved message after this conflict; Abort and choose explicit final Squash")
         data = self._settle_pending(data, step)
+        plan = approved_plan(data)
+        group = plan.group_for(step.commit)
         updated = dict(data, pending=[action, step.commit])
-        if action == "continue":
+        if action in ("continue", "skip"):
+            updated["command"] = _permit(action, plan.index(step.commit))
+        if action == "continue" and (step.commit == group.anchor or not group.has_squash):
+            # For a stopped pick or fixup-only member, native Continue must
+            # receive the original anchor message, not a neighbour's text.
             proof = ReplaySafety(self.runner, self.path)
-            _, body, _ = proof.commit(step.commit)
-            updated.update(editor_message=base64.b64encode(body).decode("ascii"), editor_used=False)
+            _, body, _ = proof.commit(group.anchor)
+            message_bytes(body.decode("utf-8", "strict"))
+            updated["editor_message"] = base64.b64encode(body).decode("ascii")
         if pre_write_check is not None:
             pre_write_check()
         if receipt.read() != persisted or self._live_state(receipt) != step:
             fail("The owned replay changed before execution")
         receipt.write(updated)
-        editor = OwnedCommitEditor(receipt, updated) if action == "continue" else None
+        editor = OwnedCommitEditor(receipt, updated) if action in ("continue", "skip") else None
         try:
             self.runner.run([*REBASE_PREFIX, "rebase", "--"+action], cwd=self.path,
                             timeout=timeout, _environment=local_environment(),
@@ -349,10 +352,26 @@ class InteractiveRebase:
     def _settle_pending(data, step):
         pending = data.get("pending")
         skipped = list(data.get("skipped", []))
-        if pending and pending[0] == "skip" and (step is None or step.commit != pending[1]):
-            if pending[1] not in skipped:
-                skipped.append(pending[1])
-        result = dict(data, skipped=skipped, pending=None)
+        resumed = list(data.get("resumed_members", []))
+        if pending and (step is None or step.commit != pending[1]):
+            action, oid = pending
+            plan = approved_plan(data)
+            group = plan.group_for(oid)
+            if action == "skip":
+                if group.combined:
+                    fail("A combined group cannot be skipped")
+                if oid not in skipped:
+                    skipped.append(oid)
+            elif action == "continue" and oid != group.anchor:
+                permit = data.get("command") or {}
+                if (permit.get("kind") != "continue" or permit.get("begin") != plan.index(oid)
+                        or oid not in permit.get("edited", ()) or not any(
+                            edit.get("source") == oid and edit.get("permit") == permit.get("token")
+                            for edit in data.get("edits", ()))):
+                    fail("The interrupted combined member was not proven")
+                if oid not in resumed:
+                    resumed.append(oid)
+        result = dict(data, skipped=skipped, resumed_members=resumed, pending=None, command=None)
         result.pop("editor_message", None)
         result.pop("editor_used", None)
         return result
@@ -375,17 +394,24 @@ class InteractiveRebase:
             if data["phase"] != "installed" or pending and pending[0] == "abort":
                 return False
             settled = self._settle_pending(data, None)
-            _, steps = self._plan_data(data)
-            wanted = [oid for a, oid in steps if a == "pick" and oid not in settled["skipped"]]
+            plan = approved_plan(data)
+            wanted = [group for group in plan.groups if group.anchor not in settled["skipped"]]
             actual = proof.range(data["base"], head, verify_messages=False) if head != data["base"] else ()
             if len(actual) != len(wanted):
                 return False
-            proof.commits(tuple(wanted))
-            for (oid, _), source in zip(actual, wanted, strict=True):
+            proof.commits(tuple(group.anchor for group in wanted))
+            for (oid, _), group in zip(actual, wanted, strict=True):
                 _, body, author = proof.commit(oid)
-                _, old_body, old_author = proof.commit(source)
-                if body != old_body or author != old_author:
+                _, old_body, old_author = proof.commit(group.anchor)
+                expected = group.message if group.has_squash else old_body
+                if body != expected or author != old_author:
                     return False
+                if group.has_squash:
+                    digest = hashlib.sha256(expected).hexdigest()
+                    if not any(edit.get("anchor") == group.anchor and edit.get("source") in group.oids
+                               and edit.get("role") == "group" and edit.get("digest") == digest
+                               for edit in data.get("edits", ())):
+                        return False
             proof.verify_again()
             if proof.head() != head or proof.branch() != data["branch"] or proof.markers():
                 return False

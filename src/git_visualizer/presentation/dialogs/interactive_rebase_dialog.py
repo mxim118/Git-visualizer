@@ -1,12 +1,13 @@
-"""Review a bounded editable pick/drop plan; all Git work stays in the controller."""
-from PySide6.QtCore import Qt, Signal
+"""Review an explicit grouped replay plan; all Git work stays in the controller."""
+from PySide6.QtCore import Qt, Signal, QSignalBlocker
 from PySide6.QtWidgets import (
     QDialog, QLabel, QMessageBox, QPushButton, QTableWidget,
     QTableWidgetItem, QHeaderView, QAbstractItemView,
 )
 
 from git_visualizer.domain.models.interactive_rebase import (
-    InteractiveRebasePlan, ReplayAction, ReplayStep,
+    InteractiveRebasePlan, ReplayAction, ReplayStep, ReplayGroupMessage,
+    replay_groups, native_fixup_message_safe,
 )
 from git_visualizer.domain.models.operation import GitOperationKind
 from git_visualizer.presentation.controllers.manual_action import dispatch_dialog_action
@@ -14,6 +15,11 @@ from git_visualizer.presentation.widgets.action_feedback import show_action_feed
 from git_visualizer.presentation.widgets.window_style import large_dialog_layout, action_row
 from git_visualizer.infrastructure.git.git_errors import GitLocalReadUnavailable
 from .reset_dialog import message
+from .replay_group_message_dialog import GroupMessageDialog, TAIL_WARNING
+
+_LABELS = {ReplayAction.PICK: "Оставить", ReplayAction.DROP: "Исключить",
+           ReplayAction.SQUASH: "Squash · объединить, выбрать текст",
+           ReplayAction.FIXUP: "Fixup · объединить, отбросить сообщение"}
 
 
 def explain(error):
@@ -23,6 +29,8 @@ def explain(error):
             return "Путь пересекается с локальным файлом или каталогом. Освободите затрагиваемый путь вручную."
         if "hook" in value or "configuration" in value or "attribute" in value or "signing" in value:
             return "Не удалось доказать безопасность настроек Git, hooks или атрибутов. Изменения не запускаются автоматически."
+        if "Fixup" in value and "conflict" in value:
+            return TAIL_WARNING
         if "message" in value:
             return "Нельзя гарантировать точное исходное сообщение коммита. Измените план; для объединения используйте явный Squash."
         if "linear" in value or "ancestor" in value or "range" in value:
@@ -45,34 +53,46 @@ class InteractiveRebaseDialog(QDialog):
         self.controller, self.view = controller, view
         self.preview = None
         self.steps = []
+        self.confirmed = {}
         self.writing = False
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowTitle("Интерактивный Rebase")
-        self.resize(840, 480)
+        self.resize(930, 565)
         layout = large_dialog_layout(self)
         self.details = QLabel("Загрузка диапазона…")
         self.details.setTextFormat(Qt.TextFormat.PlainText)
         self.details.setWordWrap(True)
         self.details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.details)
-        self.table = QTableWidget(0, 4)
+        self.table = QTableWidget(0, 5)
         self.table.setObjectName("interactive_rebase_plan")
-        self.table.setHorizontalHeaderLabels(("Исходный №", "Действие", "OID", "Сообщение"))
+        self.table.setHorizontalHeaderLabels(("Исходный №", "Группа", "Действие", "OID", "Сообщение"))
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        self.table.setColumnWidth(0, 100)
-        self.table.setColumnWidth(1, 150)
-        self.table.setColumnWidth(2, 285)
+        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        self.table.setColumnWidth(0, 95)
+        self.table.setColumnWidth(1, 60)
+        self.table.setColumnWidth(2, 205)
+        self.table.setColumnWidth(3, 280)
         layout.addWidget(self.table)
         self.up, self.down = QPushButton("Выше"), QPushButton("Ниже")
         self.toggle = QPushButton("Оставить / исключить")
+        self.squash = QPushButton("Squash")
+        self.fixup = QPushButton("Fixup")
+        self.reset = QPushButton("Сбросить план")
         edit = action_row()
-        for button in (self.up, self.down, self.toggle):
+        for button in (self.up, self.down, self.toggle, self.squash, self.fixup, self.reset):
             edit.addWidget(button)
             button.setAutoDefault(False)
         layout.addLayout(edit)
+        self.group_details = QLabel()
+        self.group_details.setTextFormat(Qt.TextFormat.PlainText)
+        self.group_details.setWordWrap(True)
+        layout.addWidget(self.group_details)
+        self.edit_message = QPushButton("Сообщение группы…")
+        self.edit_message.setAutoDefault(False)
+        layout.addWidget(self.edit_message)
         self.status = QLabel()
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
@@ -87,6 +107,10 @@ class InteractiveRebaseDialog(QDialog):
         self.up.clicked.connect(lambda: self.move(-1))
         self.down.clicked.connect(lambda: self.move(1))
         self.toggle.clicked.connect(self.flip)
+        self.squash.clicked.connect(lambda: self.set_action(ReplayAction.SQUASH))
+        self.fixup.clicked.connect(lambda: self.set_action(ReplayAction.FIXUP))
+        self.reset.clicked.connect(self.reset_plan)
+        self.edit_message.clicked.connect(self.open_group_message)
         self.table.itemSelectionChanged.connect(self.update_buttons)
         self.retry.clicked.connect(self.load)
         self.apply.clicked.connect(self.submit)
@@ -101,6 +125,7 @@ class InteractiveRebaseDialog(QDialog):
             return
         self.preview = None
         self.steps = []
+        self.confirmed.clear()
         self.table.setRowCount(0)
         self.details.setText("Проверка локальной истории…")
         self.status.clear()
@@ -120,35 +145,54 @@ class InteractiveRebaseDialog(QDialog):
             return
         self.preview = value
         self.steps = [ReplayStep(oid=row.oid, action=ReplayAction.PICK) for row in value.rows]
+        self.confirmed.clear()
         self.details.setText(f"Ветка: {value.branch.removeprefix('refs/heads/')}\n"
                              f"База (не включена): {value.base}\nHEAD: {value.head}")
         self.render(0)
 
+    def groups(self):
+        try:
+            return replay_groups(tuple(self.steps))
+        except ValueError:
+            return ()
+
     def plan(self):
         if self.preview is None:
             return None
-        value = InteractiveRebasePlan(preview=self.preview, steps=tuple(self.steps))
+        messages = tuple(ReplayGroupMessage(steps=group.steps, text=self.confirmed[group.steps])
+                         for group in self.groups() if group.steps in self.confirmed)
+        value = InteractiveRebasePlan(preview=self.preview, steps=tuple(self.steps), messages=messages)
         try:
             value.validate()
-        except ValueError:
+        except (ValueError, UnicodeError):
             return None
         return value
 
     def render(self, selected):
         if self.preview is None:
             return
-        source = {r.oid: (i+1, r.subject, r.message_safe) for i, r in enumerate(self.preview.rows)}
-        self.table.setRowCount(len(self.steps))
-        for i, entry in enumerate(self.steps):
-            number, subject, safe = source[entry.oid]
-            action = "Оставить" if entry.action is ReplayAction.PICK else "Исключить"
-            if not safe and entry.action is ReplayAction.PICK:
-                action = "Оставить (нельзя)"
-            for j, text in enumerate((str(number), action, entry.oid, subject)):
-                item = QTableWidgetItem(text)
-                item.setToolTip(text)
-                self.table.setItem(i, j, item)
-        self.table.selectRow(selected)
+        groups = self.groups()
+        valid = {g.steps for g in groups if g.has_squash}
+        # Different membership or action requires fresh confirmation.
+        self.confirmed = {key: value for key, value in self.confirmed.items() if key in valid}
+        by_oid = {step.oid: (i+1, group) for i, group in enumerate(groups) for step in group.steps}
+        source = {r.oid: (i+1, r) for i, r in enumerate(self.preview.rows)}
+        with QSignalBlocker(self.table):
+            self.table.setRowCount(len(self.steps))
+            for i, entry in enumerate(self.steps):
+                number, row = source[entry.oid]
+                action = _LABELS[entry.action]
+                number_group, group = by_oid.get(entry.oid, ("—", None))
+                if entry.action is ReplayAction.PICK and group is not None:
+                    if (group.combined and not group.has_squash and not row.fixup_safe
+                            or not group.combined and not row.message_safe):
+                        action += " (нельзя)"
+                for j, text in enumerate((str(number), str(number_group), action, entry.oid, row.subject)):
+                    item = QTableWidgetItem(text)
+                    item.setToolTip(text)
+                    self.table.setItem(i, j, item)
+            if self.steps:
+                self.table.selectRow(selected)
         self.update_buttons()
 
     def move(self, offset):
@@ -159,46 +203,114 @@ class InteractiveRebaseDialog(QDialog):
         self.steps[index], self.steps[target] = self.steps[target], self.steps[index]
         self.render(target)
 
+    def set_action(self, action):
+        index = self.table.currentRow()
+        if self.writing or not 0 <= index < len(self.steps):
+            return
+        self.steps[index] = ReplayStep(oid=self.steps[index].oid, action=action)
+        self.render(index)
+
     def flip(self):
         index = self.table.currentRow()
         if self.writing or not 0 <= index < len(self.steps):
             return
         row = self.steps[index]
-        self.steps[index] = ReplayStep(oid=row.oid, action=(
-            ReplayAction.DROP if row.action is ReplayAction.PICK else ReplayAction.PICK))
-        self.render(index)
+        self.set_action(ReplayAction.DROP if row.action is ReplayAction.PICK else ReplayAction.PICK)
+
+    def reset_plan(self):
+        if self.preview is None or self.writing:
+            return
+        if self.confirmed and QMessageBox.question(self, "Сбросить план",
+                "Вернуть порядок, действия и сбросить подтверждённые сообщения?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        self.confirmed.clear()
+        self.steps = [ReplayStep(oid=row.oid, action=ReplayAction.PICK) for row in self.preview.rows]
+        self.render(0)
+
+    def selected_group(self):
+        row = self.table.currentRow()
+        if not 0 <= row < len(self.steps):
+            return None
+        return next((g for g in self.groups() if self.steps[row] in g.steps), None)
+
+    def open_group_message(self):
+        group = self.selected_group()
+        if not group or not group.combined or not self.preview or self.writing:
+            return
+        source = {row.oid: row for row in self.preview.rows}
+        dialog = GroupMessageDialog(group, source, self.confirmed.get(group.steps), self)
+        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.confirmed_text is not None:
+            if group in self.groups():
+                self.confirmed[group.steps] = dialog.confirmed_text
+        dialog.deleteLater()
+        self.update_buttons()
 
     def update_buttons(self):
         selected = self.table.currentRow()
         live = self.preview is not None and not self.writing
         self.up.setEnabled(live and selected > 0)
         self.down.setEnabled(live and 0 <= selected < len(self.steps)-1)
-        self.toggle.setEnabled(live and selected >= 0)
-        self.apply.setEnabled(live and self.plan() is not None)
-        if live:
-            kept = sum(row.action is ReplayAction.PICK for row in self.steps)
-            unsafe = {r.oid for r in self.preview.rows if not r.message_safe}
-            if any(s.oid in unsafe and s.action is ReplayAction.PICK for s in self.steps):
-                self.status.setText("Git не гарантирует точность исходного сообщения отмеченного коммита. "
-                                    "Измените план или исключите этот коммит явно. Репозиторий не изменён.")
+        for button in (self.toggle, self.squash, self.fixup):
+            button.setEnabled(live and selected >= 0)
+        self.reset.setEnabled(live)
+        group = self.selected_group() if live else None
+        self.edit_message.setEnabled(bool(group and group.combined))
+        self.group_details.clear()
+        plan = self.plan() if live else None
+        self.apply.setEnabled(plan is not None)
+        if not live:
+            return
+        rows = {r.oid: r for r in self.preview.rows}
+        groups = self.groups()
+        if group:
+            ids = " → ".join(step.oid[:10] for step in group.steps)
+            detail = f"Выбранная группа: {ids}. "
+            if group.has_squash:
+                detail += ("Итоговый текст подтверждён." if group.steps in self.confirmed else "Нужно подтвердить итоговый текст.")
+            elif group.combined:
+                detail += "Fixup сохранит изменения всех членов и исходное сообщение первого."
             else:
-                self.status.setText(f"Сохраняются: {kept}; исключаются: {len(self.steps)-kept}. "
-                                    "Коммиты могут получить новые OID. Изменения ещё не выполнены.")
+                detail += "Оставить отдельным коммитом."
+            self.group_details.setText(detail)
+            self.group_details.setToolTip("\n".join(step.oid for step in group.steps))
+        if not groups:
+            self.status.setText("Первая сохраняемая строка должна быть «Оставить»; нельзя исключить все коммиты.")
+        elif any(g.combined and not g.has_squash and not rows[g.anchor].fixup_safe for g in groups):
+            self.status.setText("Git этой версии не гарантирует точность исходного сообщения Fixup. "
+                                "Выберите явный Squash и вставьте точный исходный текст либо измените план. Репозиторий не изменён.")
+        elif any(not g.combined and not rows[g.anchor].message_safe for g in groups):
+            self.status.setText("Git не гарантирует точность исходного сообщения отдельного коммита. Измените план или исключите его.")
+        elif any(g.has_squash and g.steps not in self.confirmed for g in groups):
+            self.status.setText("Подтвердите итоговое сообщение каждой группы со Squash.")
+        elif any(g.has_squash and rows[g.anchor].source_message is None for g in groups):
+            self.status.setText("Нельзя безопасно продолжить первый коммит этой группы при конфликте. Измените план.")
+        else:
+            kept = sum(len(g.steps) for g in groups)
+            self.status.setText(f"Итоговых коммитов: {len(groups)}; объединяется: {kept-len(groups)}; "
+                                f"исключается: {len(self.steps)-kept}. Изменения ещё не выполнены.")
 
     def submit(self):
         if self.plan() is not None:
             dispatch_dialog_action(self.controller, self, self._submit_now,
-                lambda: (self.view, self.preview, tuple(self.steps)), require_tree=True)
+                lambda: (self.view, self.preview, tuple(self.steps), tuple(self.confirmed.items())), require_tree=True)
 
     def _submit_now(self):
         plan = self.plan()
         if plan is None or self.writing:
             return
-        kept = sum(step.action is ReplayAction.PICK for step in plan.steps)
+        groups = plan.groups()
+        kept = sum(len(g.steps) for g in groups)
+        texts = {m.steps: m.raw() for m in plan.messages}
+        risky = any(g.has_squash and g.steps[-1].action is ReplayAction.FIXUP
+                    and not native_fixup_message_safe(texts[g.steps]) for g in groups)
         question = (f"Переписать {plan.preview.branch.removeprefix('refs/heads/')}?\n"
-                    f"В новом порядке останется {kept} из {len(plan.steps)} коммитов. "
+                    f"Получится {len(groups)} коммитов; объединяется {kept-len(groups)}, исключается {len(plan.steps)-kept}. "
                     "OID изменённых коммитов могут измениться; прежние подписи могут не сохраниться. Это может затронуть ссылки коллег. "
                     "Приложение не отправляет историю в remote.")
+        if risky:
+            question += "\n" + TAIL_WARNING
         if QMessageBox.question(self, "Подтвердите изменение истории", question,
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
@@ -229,6 +341,7 @@ class InteractiveRebaseDialog(QDialog):
         self.cancel.setEnabled(True)
         self.retry.setEnabled(True)
         self.preview = None
+        self.confirmed.clear()
         self.update_buttons()
         state = self.controller.operation_state
         if read_error:

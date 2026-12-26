@@ -15,7 +15,7 @@ from pathlib import Path
 from git_visualizer.domain.models.repository_location import RepositoryLocation
 from git_visualizer.infrastructure.git.repository_location import directory_identity
 
-MAX_RECEIPT_BYTES = 1024 * 1024
+MAX_RECEIPT_BYTES = 8 * 1024 * 1024
 _PRIVATE_DIR = "owned-operations"
 
 
@@ -210,6 +210,8 @@ class Receipt:
 
     def write(self, data, *, create=False):
         path = self.path(True)
+        if os.name != "nt" and data.get("group_messages"):
+            raise ValueError("Confirmed group messages require Windows protected storage")
         encoded = _protect(json.dumps(data, sort_keys=True, ensure_ascii=False).encode())
         if len(encoded) > MAX_RECEIPT_BYTES:
             raise ValueError("Oversized receipt")
