@@ -95,8 +95,15 @@ class GitRepositoryPort(Protocol):
 
     def start_interactive_rebase(self, plan: InteractiveRebasePlan, *, timeout: float) -> None: ...
 
+    def read_conflict_stages(self, path: str, *, timeout: float): ...
+
+    def save_resolution(self, document, text: str, *, timeout: float, is_current): ...
+
+    def has_conflict_stages(self, path: str, *, timeout: float) -> bool: ...
+
     def stage_conflict_paths(
-        self, *, paths: Sequence[str], timeout: float, pre_write_check: Callable[[], object] | None = None
+        self, *, paths: Sequence[str], timeout: float, pre_write_check: Callable[[], object] | None = None,
+        editor_check: Callable[[], object] | None = None
     ) -> None:
         """Отмечает разрешёнными ровно переданные конфликтные пути.
 

@@ -101,6 +101,7 @@ from git_visualizer.presentation.dialogs.clone_repository_dialog import CloneRep
 from git_visualizer.presentation.dialogs.reflog_dialog import ReflogDialog
 from git_visualizer.presentation.dialogs.repository_tree_dialog import RepositoryTreeDialog
 from git_visualizer.presentation.dialogs.snapshot_file_dialog import SnapshotFileDialog
+from git_visualizer.presentation.dialogs.conflict_editor_dialog import ConflictEditorDialog
 from git_visualizer.presentation.dialogs.reset_dialog import ResetDialog
 from git_visualizer.presentation.dialogs.rebase_dialog import RebaseDialog
 from git_visualizer.presentation.dialogs.interactive_rebase_dialog import InteractiveRebaseDialog
@@ -529,6 +530,8 @@ class MainWindow(QMainWindow):
         # действия записи из UI не запускаются (Application проверяет повторно).
         self._operation_state: GitOperationState | None = None
         self.operation_dialog = GitOperationDialog(self)
+        self._conflict_editor = None
+        self._edited_conflict_proof = None
 
         self._manual_gate = ManualActionGate(self, self._controller)
         self._controller.foreground_action_dispatch = self._manual_gate.run
@@ -553,6 +556,8 @@ class MainWindow(QMainWindow):
         self.cancel_manual_action("Вкладка переключена. Ручной запрос отменён.")
         self._controller.cancel_pending_remote("Вкладка переключена. Повторите действие в нужной вкладке.")
         self._tab_hidden_dialogs.clear()
+        if self._conflict_editor:
+            self._conflict_editor.permit.clear()
         visible = tuple(dialog for dialog in self.findChildren(QDialog) if dialog.isVisible())
         previews = (self._branch_review_dialog, self._reset_dialog)
         for dialog in previews:
@@ -593,7 +598,7 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(0, self._flush_tab_notifications)
 
     def has_tab_draft(self) -> bool:
-        return bool(self.commit_overlay.message or
+        return bool((self._conflict_editor is not None and self._conflict_editor.dirty()) or self.commit_overlay.message or
                     self.workspace_page.changes_panel.stash_panel.message_edit.text())
 
     def retire_tab(self) -> None:
@@ -640,6 +645,9 @@ class MainWindow(QMainWindow):
             return
         if self._controller.rebase_write_busy:
             self.action_problem("Дождитесь окончания операции Rebase и обновления состояния.")
+            event.ignore()
+            return
+        if self._conflict_editor is not None and not self._conflict_editor.close():
             event.ignore()
             return
         if self._clone_dialog is not None and self._clone_dialog.is_running:
@@ -870,6 +878,7 @@ class MainWindow(QMainWindow):
             self._write_action(self._on_operation_skip_requested, allow_operation=True, owner=self.operation_dialog))
         self.operation_dialog.abort_requested.connect(
             self._write_action(self._on_operation_abort_requested, allow_operation=True, owner=self.operation_dialog))
+        self.operation_dialog.edit_conflict_requested.connect(self._open_conflict_editor)
         self.operation_dialog.refresh_requested.connect(self._refresh_operation_dialog)
         self.operation_dialog.finished.connect(self._operation_dialog_finished)
         self.workspace_page.stash_tab_activated.connect(
@@ -2945,6 +2954,8 @@ class MainWindow(QMainWindow):
 
     def _manual_selection(self, owner):
         page, panel = self.workspace_page, self.workspace_page.changes_panel
+        if owner is not None and owner is self._conflict_editor:
+            return (owner.session, owner.path, owner._serial, owner.result.document().revision())
         if owner is self.operation_dialog:
             return (self._operation_state, owner._item_path(owner.conflicts_tree.currentItem()))
         if owner is self._identity_dialog and owner is not None:
@@ -3035,6 +3046,10 @@ class MainWindow(QMainWindow):
 
     def _on_operation_state_changed(self, state: GitOperationState | None) -> None:
         self._operation_state = state
+        proof = self._edited_conflict_proof
+        if proof and (state is None or state.kind != proof[1].kind or proof[1].path not in state.conflicted_paths
+                      or proof[0] != self._controller.conflict_editor_session):
+            self._edited_conflict_proof = None
         panel = self.workspace_page.changes_panel
         panel.set_operation_state(state)
         amend_blocked = state is not None or bool(panel.conflicted_files)
@@ -3120,16 +3135,89 @@ class MainWindow(QMainWindow):
         self.workspace_page.changes_panel.set_busy(self._controller.rebase_write_busy)
         message = conflict_resolution_status_text(path, resolved=resolved)
         self.operation_dialog.set_busy(self._controller.rebase_write_busy)
+        if resolved and self._edited_conflict_proof and self._edited_conflict_proof[1].path == path:
+            self._edited_conflict_proof = None
         self.operation_dialog.set_status(message, error=not resolved)
         if resolved:
             self.statusBar().showMessage(message)
         else:
             self.action_problem(message, title="Конфликт не разрешён")
 
+    def _open_conflict_editor(self, path: str) -> None:
+        if not self._active_tab() or self._operation_state is None:
+            return
+        if self._conflict_editor:
+            self._conflict_editor.raise_()
+            return
+        editor = self._conflict_editor = ConflictEditorDialog(path, self.operation_dialog)
+        editor.session = self._controller.conflict_editor_session
+        kind = self._operation_state.kind
+
+        def start(write):
+            if (self._conflict_editor is not editor or not self._active_tab() or not editor.isVisible()
+                    or editor.saving or editor.loading):
+                return
+            if editor.session != self._controller.conflict_editor_session:
+                editor.failed("Операция или репозиторий изменились. Откройте редактор заново.")
+                return
+            if not write:
+                from threading import Event
+                editor.permit.clear()
+                editor.permit = Event()
+                editor.permit.set()
+            elif editor.stale or not editor.permit.is_set():
+                editor.failed("Контекст просмотра изменился.")
+                return
+            serial = editor.begin(write=write)
+            task = self._controller.conflict_editor_task(
+                path, editor.session, kind, editor.permit,
+                document=editor.document if write else None, text=editor.text() if write else None)
+            if task is None:
+                editor.failed("Другая операция ещё выполняется или просмотр устарел.")
+                return
+
+            def delivered(document):
+                if self._conflict_editor is not editor or serial != editor._serial:
+                    return
+                if editor.session != self._controller.conflict_editor_session or not editor.permit.is_set():
+                    editor.failed("Контекст изменился. Перед дальнейшими действиями проверьте рабочий файл.")
+                    return
+                editor.loaded(document, saved=write)
+                prior = self._edited_conflict_proof
+                if write or (prior and prior[0] == editor.session and prior[1].path == path):
+                    self._edited_conflict_proof = (editor.session, document)
+                if write:
+                    self._controller.load_changes()
+
+            def failed(failure):
+                if self._conflict_editor is editor and serial == editor._serial:
+                    editor.failed(failure.exception)
+            task.succeeded.connect(delivered)
+            task.failed.connect(failed)
+
+        def save():
+            if self._active_tab():
+                self._manual_gate.run(lambda: start(True), owner=editor,
+                    token=lambda: self._manual_selection(editor), require_tree=True, exclusive=False)
+        def finished(*_):
+            editor.permit.clear()
+            if self._conflict_editor is editor:
+                self._conflict_editor = None
+            editor.deleteLater()
+        editor.finished.connect(finished)
+        editor.reload_requested.connect(lambda: start(False))
+        editor.save_requested.connect(save)
+        editor.show()
+        start(False)
+
     def _on_mark_resolved_requested(self, path: str) -> None:
         if not self._active_tab():
             return
-        if not self._controller.mark_conflict_resolved(path):
+        kwargs = {}
+        proof = self._edited_conflict_proof
+        if proof and proof[0] == self._controller.conflict_editor_session and proof[1].path == path:
+            kwargs["editor_document"] = proof[1]
+        if not self._controller.mark_conflict_resolved(path, **kwargs):
             self._announce_changes_busy()
 
     def _on_operation_continue_requested(self) -> None:

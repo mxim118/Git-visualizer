@@ -2706,8 +2706,20 @@ class GitRepository:
                 return instance
         return None
 
+    def read_conflict_stages(self, path: str, *, timeout: float):
+        from git_visualizer.infrastructure.git.conflict_editor import ConflictStorage
+        return ConflictStorage(self, timeout).read(path)
+
+    def save_resolution(self, document, text: str, *, timeout: float, is_current):
+        from git_visualizer.infrastructure.git.conflict_editor import ConflictStorage
+        return ConflictStorage(self, timeout).save(document, text, is_current)
+
+    def has_conflict_stages(self, path: str, *, timeout: float) -> bool:
+        reader = LocalObjectReader(self._runner, self._path, min(timeout, 30))
+        return bool(reader.run(["--literal-pathspecs", "ls-files", "-u", "-z", "--", path], limit=65536).stdout)
+
     def stage_conflict_paths(
-        self, *, paths: Sequence[str], timeout: float, pre_write_check=None
+        self, *, paths: Sequence[str], timeout: float, pre_write_check=None, editor_check=None
     ) -> None:
         """Отмечает разрешёнными ровно переданные конфликтные пути.
 
@@ -2720,6 +2732,8 @@ class GitRepository:
         :raises GitError: команда Git завершилась с ошибкой.
         """
         owned = self._active_owned_replay()
+        if editor_check is not None:
+            editor_check()
         if owned is not None:
             from git_visualizer.infrastructure.git.replay_safety import local_environment
             receipt, data, step = owned.guard_step()

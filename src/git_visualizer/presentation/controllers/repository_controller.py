@@ -1503,7 +1503,27 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         task.failed.connect(lambda failure: current() and self._handle_changes_failed(session, failure))
         return True
 
-    def mark_conflict_resolved(self, path: str) -> bool:
+    @property
+    def conflict_editor_session(self):
+        return (self._session, self._operation_id)
+
+    def conflict_editor_task(self, path, session, kind, permit, *, document=None, text=None):
+        repository = self._repository
+        def current():
+            return permit.is_set() and session == self.conflict_editor_session
+        if not current() or repository is None:
+            return None
+        if document is None:
+            work = partial(self._operation_service.read_conflict_stages, repository, path,
+                           expected_kind=kind, expected_location=self._location)
+            return self._runner.submit(work, name="conflict-editor-read",
+                                       key=f"conflict-editor:{session}:{id(permit)}")
+        if self._rebase_busy or self._rebase_read_failed or self.recovery_read_failed:
+            return None
+        work = partial(self._operation_service.save_resolution, repository, document, text, is_current=current)
+        return self._runner.submit(work, name="conflict-editor-save", key=self._write_key(repository))
+
+    def mark_conflict_resolved(self, path: str, *, editor_document=None) -> bool:
         """Отмечает разрешённым конфликтный путь в фоновой задаче.
 
         Application заново проверяет, что путь входит в актуальный список
@@ -1524,6 +1544,8 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         operation_id = self._operation_id
         is_rebase = self._operation_kind is GitOperationKind.REBASE
         kwargs = {"expected_snapshot": self._displayed_snapshot} if is_rebase else {}
+        if editor_document is not None:
+            kwargs["editor_document"] = editor_document
         task = self._runner.submit(
             partial(self._operation_service.mark_resolved, repository, path, **kwargs),
             name="mark-conflict-resolved",
