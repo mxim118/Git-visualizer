@@ -19,6 +19,7 @@ _ACTIONS = (
     ("submodules", "Подмодули", ""),
     ("git_config", "Git Config", ""),
     ("root_ignore", "Редактор .gitignore", ""),
+    ("lfs", "Git LFS", ""),
     ("settings", "Настройки…", ""),
     ("journal", "Журнал Git-команд", ""),
 )
@@ -148,6 +149,7 @@ class ActionRegistry(QObject):
         self.actions["journal"].setEnabled(bool(ready))
         self.actions["git_config"].setEnabled(bool(opened and pane.controller.location is not None))
         self.actions["root_ignore"].setEnabled(bool(opened and pane.controller.location is not None))
+        self.actions["lfs"].setEnabled(bool(opened and pane.controller.location is not None))
         self.actions["worktrees"].setEnabled(bool(opened and pane.controller.location is not None))
         self.actions["submodules"].setEnabled(bool(opened and pane.controller.location is not None))
         self.actions['favorite'].setText(self.host.favorite_action_text(pane))
@@ -188,6 +190,8 @@ class ActionRegistry(QObject):
                 pane._open_settings_dialog()
             elif name == "git_config":
                 pane._open_git_config()
+            elif name == "lfs":
+                pane._open_lfs()
             elif name == "root_ignore":
                 pane._open_root_ignore()
             elif name == "journal":

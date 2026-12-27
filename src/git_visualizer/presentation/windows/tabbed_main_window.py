@@ -536,6 +536,8 @@ class TabbedMainWindow(QMainWindow):
                 pane._worktrees_dialog.deactivate()
             if pane._submodules_dialog is not None:
                 pane._submodules_dialog.deactivate()
+            if pane._lfs_dialog is not None:
+                pane._lfs_dialog.invalidate()
             if pane is not source_pane:
                 pane.statusBar().showMessage("Общий Git Config перечитается при следующем открытии окна.")
 

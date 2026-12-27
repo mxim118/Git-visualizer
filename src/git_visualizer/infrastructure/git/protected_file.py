@@ -4,6 +4,8 @@ ReplaceFileW has documented partial failure outcomes. Never assume that a
 reported failure means rollback, and never write over an unrecognised file.
 """
 import ctypes
+import hashlib
+from dataclasses import dataclass
 import os
 import struct
 import uuid
@@ -47,6 +49,7 @@ def _api():
     k.ReadFile.argtypes = [w.HANDLE, ctypes.c_void_p, w.DWORD, ctypes.POINTER(w.DWORD), ctypes.c_void_p]
     k.WriteFile.argtypes = k.ReadFile.argtypes
     k.FlushFileBuffers.argtypes = [w.HANDLE]
+    k.SetFilePointerEx.argtypes = [w.HANDLE, ctypes.c_longlong, ctypes.c_void_p, w.DWORD]
     k.SetFileInformationByHandle.argtypes = [w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD]
     k.ReplaceFileW.argtypes = [w.LPCWSTR, w.LPCWSTR, w.LPCWSTR, w.DWORD, ctypes.c_void_p, ctypes.c_void_p]
     a.GetSecurityInfo.argtypes = [w.HANDLE, w.DWORD, w.DWORD, ctypes.c_void_p, ctypes.c_void_p,
@@ -103,13 +106,17 @@ def _dacl(k, a, handle):
 
 
 @contextmanager
-def _handle(k, path, *, directory=False, create_acl=None, create=False, deleting=False):
+def _handle(k, path, *, directory=False, create_acl=None, create=False, deleting=False, stable=False, installed_executable=False):
+    if stable and directory:
+        raise ValueError("Stable file handle requested for directory")
     if create_acl is not None:
         sd = ctypes.create_string_buffer(create_acl)
         sa = _SA(ctypes.sizeof(_SA), ctypes.addressof(sd), False)
     access = 0 if directory else _READ | _READ_CONTROL
     # Ancestors stay open without FILE_SHARE_DELETE across the operation.
     share = 3 if directory else 7
+    if stable:
+        share = 1  # hold source against external writes/renames/deletions
     if deleting:
         access |= 0x10000  # DELETE; deny concurrent writes/renames to this file.
         share = 1
@@ -124,7 +131,7 @@ def _handle(k, path, *, directory=False, create_acl=None, create=False, deleting
         info, key = _info(k, h)
         if info.attrs & _REPARSE or bool(info.attrs & _DIR) != directory:
             raise ProtectedFileError("Ссылка, junction/reparse или иной тип файла не поддерживается.")
-        if not directory and info.links != 1:
+        if not directory and info.links != 1 and not (installed_executable and stable):
             raise ProtectedFileError("Редактор не изменяет файл с несколькими жёсткими ссылками.")
         yield h, info, key
     finally:
@@ -168,11 +175,11 @@ def _read(k, a, parents, path, *, limit=BYTE_LIMIT):
         return _proof(k, a, parents, *opened, limit=limit)
 
 
-def _discard(k, a, parents, path, expected):
+def _discard(k, a, parents, path, expected, *, inspect=_proof):
     # Do not unlink by name after a separate check: delete this verified
     # handle, with third-party writes/renames held off until it is closed.
     with _handle(k, path, deleting=True) as opened:
-        if _proof(k, a, parents, *opened) != expected:
+        if inspect(k, a, parents, *opened) != expected:
             raise ProtectedFileError("Временная копия изменилась.")
         disposition = ctypes.c_ubyte(1)
         _ok(k.SetFileInformationByHandle(opened[0], 4, ctypes.byref(disposition), 1))
@@ -360,3 +367,178 @@ def create_file(path, expected_parents, proposed, validate):
                         _discard(k, a, parents, temp, item)
                 except (OSError, ProtectedFileError):
                     pass
+
+
+@dataclass(frozen=True, kw_only=True)
+class StreamProof:
+    parents: tuple
+    identity: tuple
+    mode: tuple
+    acl: bytes
+    size: int
+    sha256: str
+
+
+def _header(k, a, h, info, identity):
+    # Include write time, attributes, owner/group/DACL and link count; a
+    # concurrent editor may preserve length, but cannot preserve the digest.
+    return (identity, (info.size_hi << 32) + info.size_lo,
+            (info.attrs & ~(0x20 | 0x80),), _dacl(k, a, h), info.links,
+            info.modified.dwHighDateTime, info.modified.dwLowDateTime)
+
+
+def _stream(k, a, parents, h, info, identity, *, limit, check, sink=None):
+    before = _header(k, a, h, info, identity)
+    if before[1] > limit:
+        raise ProtectedFileError("Файл превышает лимит потоковой проверки.")
+    if before[4] != 1 or before[2][0] & (_DIR | _REPARSE):
+        raise ProtectedFileError("Неподдерживаемый тип исходного файла.")
+    block = ctypes.create_string_buffer(1024 * 1024)
+    digest, size = hashlib.sha256(), 0
+    count, written = w.DWORD(), w.DWORD()
+    while True:
+        check()
+        _ok(k.ReadFile(h, block, len(block), ctypes.byref(count), None))
+        if not count.value:
+            break
+        size += count.value
+        if size > limit or size > before[1]:
+            raise ProtectedFileError("Размер увеличился во время потокового чтения.")
+        digest.update(block[:count.value])
+        if sink is not None:
+            _ok(k.WriteFile(sink, block, count.value, ctypes.byref(written), None))
+            if written.value != count.value:
+                raise ProtectedFileError("Неполная потоковая запись.")
+    if size != before[1] or _header(k, a, h, *_info(k, h)) != before:
+        raise ProtectedFileError("Файл изменился во время потоковой проверки.")
+    return StreamProof(parents=parents, identity=identity, mode=before[2], acl=before[3],
+                       size=size, sha256=digest.hexdigest())
+
+
+def stream_file(path, *, limit, check):
+    with _pinned(path) as (k, a, parents):
+        with _handle(k, path, stable=True) as opened:
+            return _stream(k, a, parents, *opened, limit=limit, check=check)
+
+
+def stream_header(path):
+    """Cheap physical evidence, no payload bytes read."""
+    with _pinned(path) as (k, a, parents):
+        with _handle(k, path, stable=True) as opened:
+            return parents, _header(k, a, *opened)
+
+
+def replace_from_stream(path, original, source, source_header, *, size, digest, limit, check, validate, authorize):
+    """Bounded same-directory staging and the existing Win32 replace contract.
+
+    Hold the source open without sharing WRITE/DELETE until reconciliation.
+    Never copy from a pathname re-opened after verification. A failure before
+    ReplaceFileW leaves the original and the cache untouched.
+    """
+    if not 0 <= size <= limit:
+        raise ProtectedFileError("Размер превышает лимит локального восстановления.")
+    with _pinned(path) as (k, a, parents), _pinned(source) as (_, _, source_parents):
+        def fresh():
+            if _read(k, a, parents, path) != original:
+                raise ProtectedFileError("Файл изменился на диске.")
+        fresh()
+        if original.mode[0] & ~(0x2 | 0x4 | 0x2000):
+            raise ProtectedFileError("Особый режим либо только чтение; запись запрещена.")
+        token = uuid.uuid4().hex
+        temp, backup = (path.with_name(f".gv-{token}.{suffix}") for suffix in ("tmp", "bak"))
+        temp_id, attempted = None, False
+
+        def inspect(k, a, parents, *opened):
+            return _stream(k, a, parents, *opened, limit=limit, check=check)
+
+        def sample(target):
+            with _handle(k, target, stable=True) as opened:
+                return inspect(k, a, parents, *opened)
+
+        def absent(target):
+            try:
+                target.lstat()
+            except FileNotFoundError:
+                return True
+            return False
+
+        def cleanup_own(proof):
+            # Reconciliation/cleanup after a timeout still needs to release
+            # this verified handle. Do not stream again if a deadline expired.
+            if proof is not None:
+                _discard(k, a, parents, temp, proof, inspect=inspect)
+
+        with _handle(k, source, stable=True) as source_opened:
+            initial = _header(k, a, *source_opened)
+            if (source_parents, initial) != source_header or initial[1] != size:
+                raise ProtectedFileError("Локальный payload или его каталог изменился.")
+            staged = None
+            try:
+                with _handle(k, temp, create_acl=original.acl, deleting=True) as (handle, _, temp_id):
+                    try:
+                        if _dacl(k, a, handle) != original.acl:
+                            raise ProtectedFileError("Не удалось сохранить ACL временного файла.")
+                        copied = _stream(k, a, source_parents, *source_opened,
+                                         limit=size, check=check, sink=handle)
+                        if copied.size != size or copied.sha256 != digest:
+                            raise ProtectedFileError("SHA-256 или размер локального payload не совпадает с pointer.")
+                        _ok(k.FlushFileBuffers(handle))
+                        if original.mode[0]:
+                            mode = _BasicInfo(attrs=original.mode[0] | 0x20)
+                            _ok(k.SetFileInformationByHandle(handle, 0, ctypes.byref(mode), ctypes.sizeof(mode)))
+                        _ok(k.SetFilePointerEx(handle, 0, None, 0))
+                        staged = inspect(k, a, parents, handle, *_info(k, handle))
+                        if (staged.identity != temp_id or staged.mode != original.mode or staged.acl != original.acl
+                                or staged.size != size or staged.sha256 != digest or not absent(backup)):
+                            raise ProtectedFileError("Не доказана временная копия payload.")
+                        validate()
+                        check()
+                        if _header(k, a, source_opened[0], *_info(k, source_opened[0])) != initial:
+                            raise ProtectedFileError("Локальный payload изменился.")
+                        fresh()
+                        check()
+                        authorize()
+                        fresh()
+                        check()
+                        if not absent(backup):
+                            raise ProtectedFileError("Имя backup занято.")
+                    except Exception:
+                        # Still exclusively held CREATE_NEW handle: no external
+                        # writer could replace or edit the temporary file.
+                        disposition = ctypes.c_ubyte(1)
+                        _ok(k.SetFileInformationByHandle(handle, 4, ctypes.byref(disposition), 1))
+                        raise
+                attempted = True
+                try:
+                    _replace(k, path, temp, backup)
+                    error = None
+                except OSError as exc:
+                    error = exc
+                final = sample(path)
+                previous = _maybe(k, a, parents, backup)
+                if (final == staged and previous == original and absent(temp)):
+                    _discard(k, a, parents, backup, previous)
+                    return final
+                if (final.identity == original.identity and final.size == len(original.data)
+                        and final.sha256 == hashlib.sha256(original.data).hexdigest()
+                        and final.acl == original.acl and final.mode == original.mode
+                        and previous is None and (absent(temp) or sample(temp) == staged)):
+                    if not absent(temp):
+                        cleanup_own(staged)
+                    attempted = False
+                    raise ProtectedFileError("Windows отклонила замену. Исходный pointer сохранён.") from error
+                raise OSError("Uncertain ReplaceFile outcome") from error
+            except (OSError, ValueError) as err:
+                if attempted:
+                    raise ProtectedFileError(
+                        f"Исход публикации не подтверждён. Не повторяйте: сравните {path.name}, "
+                        f"{backup.name} и {temp.name}, если они существуют.") from err
+                raise
+            finally:
+                # After the CREATE_NEW handle closes, delete only a verified
+                # complete staging file. A competing edit must be retained.
+                if staged is not None and not attempted:
+                    try:
+                        cleanup_own(staged)
+                    except (OSError, ProtectedFileError):
+                        pass

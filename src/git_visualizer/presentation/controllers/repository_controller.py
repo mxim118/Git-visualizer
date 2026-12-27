@@ -107,6 +107,7 @@ from .rebase_flow import RebaseFlow
 from .tree_flow import TreeFlow
 from .snapshot_file_flow import SnapshotFileFlow
 from .ignore_flow import IgnoreFlow
+from .lfs_flow import LFSFlow
 from .worktree_flow import WorktreeFlow
 from .submodule_flow import SubmoduleFlow
 from .git_config_flow import GitConfigFlow
@@ -219,7 +220,7 @@ _REMOTE_STALE_TEXT = (
 )
 
 
-class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, WorktreeFlow, SubmoduleFlow, IgnoreFlow, GitConfigFlow, QObject):
+class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, WorktreeFlow, SubmoduleFlow, IgnoreFlow, GitConfigFlow, LFSFlow, QObject):
     """Фоновые операции открытия и обновления репозитория.
 
     Один экземпляр на главное окно. Ожидаемые отказы приходят сигналами
