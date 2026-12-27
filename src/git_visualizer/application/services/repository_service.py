@@ -119,6 +119,39 @@ class RepositoryService:
             head_commit=root_git.get_head_commit(),
         )
 
+    def read_root_ignore(self, location):
+        self.verify_directories(location)
+        result = self._git_repository_factory(location.worktree.path).root_ignore(location).snapshot()
+        self.verify_directories(location)
+        return result
+
+    def check_root_ignore(self, location, path):
+        self.verify_directories(location)
+        result = self._git_repository_factory(location.worktree.path).root_ignore(location).check(path)
+        self.verify_directories(location)
+        return result
+
+    def save_root_ignore(self, location, document, text, claim):
+        from git_visualizer.application.services.operation_service import GitOperationSnapshot
+        self.verify_directories(location)
+        repo = self._git_repository_factory(location.worktree.path)
+        def late():
+            self.verify_location(location)
+            claim()
+        saved = repo.root_ignore(location).save(document, text, late)
+        try:
+            self.verify_directories(location)
+            view = repo.local_refresh_view()
+            changes = view.get_status()
+            view.finish_local_refresh()
+            self.verify_directories(location)
+            if repo.has_operation_markers() or any(c.is_conflicted for c in changes):
+                return saved, None
+            return saved, GitOperationSnapshot(changes=changes, state=None)
+        except (OSError, ValueError, RuntimeError, GitError):
+            # A write has succeeded; never retry it or fall back to ordinary status.
+            return saved, None
+
     def list_worktrees(self, location: RepositoryLocation):
         """Read the repository-owned registry, never a UI-provided Git directory."""
         self.verify_location(location)

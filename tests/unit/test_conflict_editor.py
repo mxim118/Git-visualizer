@@ -6,7 +6,7 @@ import pytest
 
 from git_visualizer.domain.models.conflict_editor import BYTE_LIMIT, ConflictEditorError, ConflictText, contains_markers
 from git_visualizer.infrastructure.git.conflict_editor import stage_oids
-from git_visualizer.infrastructure.git import conflict_file as fs
+from git_visualizer.infrastructure.git import protected_file as fs
 
 
 @pytest.mark.parametrize("data", [b"", b"x", b"x\n", b"\n\n", codecs.BOM_UTF8+b"x\r\n", b"\n"*20000,

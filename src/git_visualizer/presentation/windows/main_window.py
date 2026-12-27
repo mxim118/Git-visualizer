@@ -536,6 +536,7 @@ class MainWindow(QMainWindow):
 
         self._worktrees_dialog = None
         self._submodules_dialog = None
+        self._ignore_dialog = None
         self._manual_gate = ManualActionGate(self, self._controller)
         self._controller.foreground_action_dispatch = self._manual_gate.run
         self._controller.remote_request_guard = self._remote_request_still_visible
@@ -599,6 +600,23 @@ class MainWindow(QMainWindow):
         dialog.show()
         dialog.load()
 
+    def _open_root_ignore(self):
+        from git_visualizer.presentation.dialogs.root_ignore_dialog import RootIgnoreDialog
+        if not self._active_tab() or self.controller.location is None:
+            return
+        if self._ignore_dialog is not None:
+            self._ignore_dialog.raise_()
+            return
+        dialog = self._ignore_dialog = RootIgnoreDialog(self)
+        def closed(_result):
+            dialog.permit.clear()
+            if self._ignore_dialog is dialog:
+                self._ignore_dialog = None
+            dialog.deleteLater()
+        dialog.finished.connect(closed)
+        dialog.show()
+        dialog.reload()
+
     def _defer_tab_message(self, callback) -> None:
         self._tab_notifications.append(callback)
         self._tab_host.mark_attention(self)
@@ -614,6 +632,8 @@ class MainWindow(QMainWindow):
             self._worktrees_dialog.deactivate()
         if self._submodules_dialog is not None:
             self._submodules_dialog.deactivate()
+        if self._ignore_dialog is not None:
+            self._ignore_dialog.deactivate()
         if self._conflict_editor:
             self._conflict_editor.permit.clear()
         visible = tuple(dialog for dialog in self.findChildren(QDialog) if dialog.isVisible())
@@ -656,13 +676,16 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(0, self._flush_tab_notifications)
 
     def has_tab_draft(self) -> bool:
-        return bool((self._conflict_editor is not None and self._conflict_editor.dirty()) or self.commit_overlay.message or
+        return bool((self._ignore_dialog is not None and self._ignore_dialog.dirty()) or
+                    (self._conflict_editor is not None and self._conflict_editor.dirty()) or self.commit_overlay.message or
                     self.workspace_page.changes_panel.stash_panel.message_edit.text())
 
     def retire_tab(self) -> None:
         """Detach the view; pending readers retain their original controller until finished."""
         self._closing = True
         self.cancel_manual_action("Вкладка закрывается.")
+        if self._ignore_dialog is not None:
+            self._ignore_dialog.retire()
         self._tab_notifications.clear()
         self._tab_hidden_dialogs.clear()
         self._controller.close_repository()
@@ -703,6 +726,9 @@ class MainWindow(QMainWindow):
             return
         if self._controller.rebase_write_busy:
             self.action_problem("Дождитесь окончания операции Rebase и обновления состояния.")
+            event.ignore()
+            return
+        if self._ignore_dialog is not None and not self._ignore_dialog.close():
             event.ignore()
             return
         if self._conflict_editor is not None and not self._conflict_editor.close():
