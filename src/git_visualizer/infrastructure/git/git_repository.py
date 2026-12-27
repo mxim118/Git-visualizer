@@ -1621,6 +1621,19 @@ class GitRepository:
             raise RuntimeError("Not a guarded local view")
         self._local_refresh_reader.finish()
 
+    def lfs(self, location):
+        from git_visualizer.infrastructure.git.lfs import LFSStorage, Deadline
+
+        storage = LFSStorage(self._runner, location)
+        class Operations:
+            def overview(self, live):
+                return storage.overview(Deadline(live=live))
+            def detail(self, entry, live):
+                return storage.detail(entry, Deadline(live=live))
+            def restore(self, detail, live, claim):
+                return storage.restore(detail, Deadline(live=live), claim)
+        return Operations()
+
     def root_ignore(self, location):
         from git_visualizer.infrastructure.git.root_ignore import RootIgnoreStorage
         return RootIgnoreStorage(self._runner, self.has_operation_markers, location)

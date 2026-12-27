@@ -119,6 +119,29 @@ class RepositoryService:
             head_commit=root_git.get_head_commit(),
         )
 
+    def list_lfs(self, location, live):
+        self.verify_directories(location)
+        result = self._git_repository_factory(location.worktree.path).lfs(location).overview(live)
+        self.verify_directories(location)
+        return result
+
+    def detail_lfs(self, location, entry, live):
+        self.verify_directories(location)
+        result = self._git_repository_factory(location.worktree.path).lfs(location).detail(entry, live)
+        self.verify_directories(location)
+        return result
+
+    def restore_lfs(self, location, detail, live, claim):
+        self.verify_directories(location)
+        def late():
+            self.verify_directories(location)
+            claim()
+        result = self._git_repository_factory(location.worktree.path).lfs(location).restore(detail, live, late)
+        self.verify_directories(location)
+        # LFS is an external filter. Never invoke a status/refresh that could
+        # run it; this result itself is proven by native local evidence.
+        return result
+
     def read_root_ignore(self, location):
         self.verify_directories(location)
         result = self._git_repository_factory(location.worktree.path).root_ignore(location).snapshot()

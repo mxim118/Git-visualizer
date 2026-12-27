@@ -10,6 +10,7 @@ from typing import Protocol
 
 from git_visualizer.domain.enums import IdentityField, IdentityScope
 from git_visualizer.domain.models.root_ignore import IgnoreMatch, IgnoreSnapshot
+from git_visualizer.domain.models.lfs import LFSDetail, LFSEntry, LFSOverview
 from git_visualizer.domain.models.discard import DiscardState
 from git_visualizer.domain.models.repository_location import RepositoryLocation
 from git_visualizer.domain.models.worktree import WorktreeEntry, WorktreeSnapshot, WorktreeAddPlan, WorktreeRemovePlan
@@ -41,6 +42,12 @@ from git_visualizer.domain.models import (
 )
 
 
+class LFSPort(Protocol):
+    def overview(self, live: Callable[[], bool]) -> LFSOverview: ...
+    def detail(self, entry: LFSEntry, live: Callable[[], bool]) -> LFSDetail: ...
+    def restore(self, detail: LFSDetail, live: Callable[[], bool], claim: Callable[[], None]) -> LFSDetail: ...
+
+
 class RootIgnorePort(Protocol):
     def snapshot(self) -> IgnoreSnapshot: ...
     def check(self, path: str) -> IgnoreMatch: ...
@@ -57,6 +64,8 @@ class GitRepositoryPort(Protocol):
     def get_toplevel(self) -> Path: ...
 
     def root_ignore(self, location: RepositoryLocation) -> "RootIgnorePort": ...
+
+    def lfs(self, location: RepositoryLocation) -> LFSPort: ...
 
     def get_repository_location(self) -> RepositoryLocation: ...
 
