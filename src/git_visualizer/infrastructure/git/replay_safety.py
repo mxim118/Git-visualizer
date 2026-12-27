@@ -11,6 +11,7 @@ from pathlib import Path
 from time import monotonic
 
 from git_visualizer.infrastructure.git.local_refresh_reader import records
+from git_visualizer.infrastructure.git.bisect_markers import found_markers
 from git_visualizer.infrastructure.git.repository_location import read_location
 from git_visualizer.infrastructure.git.replay_receipt import _check_path
 from git_visualizer.infrastructure.git.rebase_state import _scalar
@@ -250,7 +251,7 @@ class ReplaySafety:
         root = self.location.git_dir.path
         found = []
         for name in ("rebase-merge", "rebase-apply", "sequencer", "MERGE_HEAD",
-                     "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "BISECT_START", "BISECT_HEAD"):
+                     "CHERRY_PICK_HEAD", "REVERT_HEAD"):
             try:
                 _check_path(root/name, directory=name in ("rebase-merge", "rebase-apply", "sequencer"))
             except FileNotFoundError:
@@ -258,6 +259,10 @@ class ReplaySafety:
             except (OSError, ValueError):
                 fail("Unverified operation markers")
             found.append(name)
+        try:
+            found.extend(sorted(found_markers(root)))
+        except (OSError, ValueError):
+            fail("Unverified Bisect operation markers")
         return tuple(found)
 
     def branch(self):
@@ -373,11 +378,14 @@ class ReplaySafety:
         return owned_paths
 
     def paths(self, oids):
-        paths, aliases, folders, attribute_objects = set(), {}, set(), set()
-        count = 0
         self.commits(oids)
         trees = tuple(dict.fromkeys(require_oid(self.commit(oid)[0].split(b"\n", 1)[0][5:]) for oid in oids))
-        for tree in trees:
+        return self.checkout_paths(trees)
+
+    def checkout_paths(self, trees, *, verify_blobs=False):
+        paths, aliases, folders, attribute_objects, blobs = set(), {}, set(), set(), set()
+        count = 0
+        for tree in dict.fromkeys(trees):
             listing = records(self.raw(["ls-tree", "-r", "-z", tree, "--"]).stdout)
             count += len(listing)
             if count > MAX_TOTAL_ENTRIES:
@@ -387,6 +395,8 @@ class ReplaySafety:
                 fields = metadata.split()
                 if not sep or len(fields) != 3 or fields[0] not in (b"100644", b"100755") or fields[1] != b"blob":
                     fail("Submodules, symlinks or special tree modes are not supported")
+                if verify_blobs:
+                    blobs.add(require_oid(fields[2]))
                 path = validate_path(raw)
                 parts = path.split("/")
                 for n in range(1, len(parts)+1):
@@ -408,6 +418,21 @@ class ReplaySafety:
             data = self.raw(["cat-file", "blob", oid], limit=65536).stdout.lower()
             if b"\0" in data or re.search(rb"(?:^|[\s])(?:[-!]?filter|[-!]?merge|[-!]?working-tree-encoding)(?:[=\s]|$)", data):
                 fail("Unverified historical attributes")
+        if verify_blobs:
+            # Checkout must not trigger lazy retrieval of any candidate blob.
+            ordered = sorted(blobs)
+            for i in range(0, len(ordered), 4096):
+                batch = ordered[i:i+4096]
+                result = self.raw(["cat-file", "--batch-check"],
+                                  stdin_data=("\n".join(batch)+"\n").encode(),
+                                  limit=len(batch)*128).stdout.splitlines()
+                if len(result) != len(batch):
+                    fail("Incomplete checkout object proof")
+                for oid, row in zip(batch, result, strict=True):
+                    fields = row.split()
+                    if (len(fields) != 3 or fields[0] != oid.encode()
+                            or fields[1] != b"blob" or not fields[2].isdigit()):
+                        fail("A checkout object is missing or not a blob")
         return paths
 
     def protect_paths(self, paths, *, tracked=None):

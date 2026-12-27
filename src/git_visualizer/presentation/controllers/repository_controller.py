@@ -3479,8 +3479,8 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
     def _apply_snapshot(self, snapshot: GitOperationSnapshot) -> None:
         """Публикует status и состояние операции одной согласованной парой."""
         kind = snapshot.state.kind if snapshot.state is not None else None
-        previous_step = self._operation_state.rebase if self._operation_state else None
-        step = snapshot.state.rebase if snapshot.state else None
+        previous_step = (self._operation_state.rebase, self._operation_state.bisect) if self._operation_state else None
+        step = (snapshot.state.rebase, snapshot.state.bisect) if snapshot.state else None
         if kind is not self._operation_kind or step != previous_step:
             # Новое поколение операции: результаты задач прежнего состояния
             # (например, поздний mark-resolved) не должны применяться.

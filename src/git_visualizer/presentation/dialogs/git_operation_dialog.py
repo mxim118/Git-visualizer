@@ -15,14 +15,17 @@ from PySide6.QtWidgets import (
     QLabel,
     QMenu,
     QPushButton,
+    QPlainTextEdit,
     QTreeWidget,
     QTreeWidgetItem,
     QWidget,
 )
 
 from git_visualizer.domain.models import ChangedFile, GitOperationKind, GitOperationState
+from git_visualizer.domain.models.bisect import BisectMark
 from git_visualizer.presentation.operation_texts import (
     conflict_type_text,
+    bisect_evidence_text,
     operation_abort_unavailable_text,
     operation_continue_unavailable_text,
     operation_details_text,
@@ -42,6 +45,8 @@ class GitOperationDialog(QDialog):
     skip_requested = Signal()
     abort_requested = Signal()
     refresh_requested = Signal()
+    bisect_mark_requested = Signal(object)
+    bisect_finish_requested = Signal()
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
@@ -77,6 +82,11 @@ class GitOperationDialog(QDialog):
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
 
+        self.bisect_evidence = QPlainTextEdit(self)
+        self.bisect_evidence.setReadOnly(True)
+        self.bisect_evidence.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.bisect_evidence.hide()
+
         self.mark_resolved_button = QPushButton(_MARK_RESOLVED_TEXT, self)
         self.mark_resolved_button.clicked.connect(self._request_mark_resolved)
         self.refresh_button = QPushButton("Обновить статус", self)
@@ -102,6 +112,17 @@ class GitOperationDialog(QDialog):
             self.abort_operation_button,
         ):
             operation_actions.addWidget(button)
+        self.bisect_good_button = QPushButton("Работает (good)", self)
+        self.bisect_bad_button = QPushButton("Не работает (bad)", self)
+        self.bisect_skip_button = QPushButton("Не могу проверить (skip)", self)
+        self.bisect_finish_button = QPushButton("Завершить Bisect", self)
+        for button, mark in ((self.bisect_good_button, BisectMark.GOOD),
+                             (self.bisect_bad_button, BisectMark.BAD),
+                             (self.bisect_skip_button, BisectMark.SKIP)):
+            button.clicked.connect(lambda _checked=False, m=mark: self.bisect_mark_requested.emit(m))
+            operation_actions.addWidget(button)
+        self.bisect_finish_button.clicked.connect(self.bisect_finish_requested)
+        operation_actions.addWidget(self.bisect_finish_button)
         operation_actions.addStretch(1)
         for button in self.findChildren(QPushButton):
             button.setAutoDefault(False)
@@ -110,6 +131,7 @@ class GitOperationDialog(QDialog):
         layout.addWidget(self.operation_title_label)
         layout.addWidget(self.operation_details_label)
         layout.addWidget(self.conflicts_tree, 1)
+        layout.addWidget(self.bisect_evidence, 1)
         layout.addLayout(file_actions)
         layout.addWidget(self.operation_status_label)
         layout.addLayout(operation_actions)
@@ -119,17 +141,17 @@ class GitOperationDialog(QDialog):
         if not self._locked_rebase():
             super().reject()
         else:
-            show_action_feedback(self, "Окно нельзя закрыть", "Дождитесь завершения операции Rebase и обновления состояния.")
+            show_action_feedback(self, "Окно нельзя закрыть", "Дождитесь завершения текущего действия Git и обновления состояния.")
 
     def closeEvent(self, event) -> None:  # noqa: N802
         if self._locked_rebase():
-            show_action_feedback(self, "Окно нельзя закрыть", "Дождитесь завершения операции Rebase и обновления состояния.")
+            show_action_feedback(self, "Окно нельзя закрыть", "Дождитесь завершения текущего действия Git и обновления состояния.")
             event.ignore()
         else:
             super().closeEvent(event)
 
     def _locked_rebase(self) -> bool:
-        return bool(self._busy and self._state is not None and self._state.rebase)
+        return bool(self._busy and self._state is not None and (self._state.rebase or self._state.bisect))
 
     def set_snapshot(
         self, state: GitOperationState | None, files: Sequence[ChangedFile]
@@ -155,6 +177,9 @@ class GitOperationDialog(QDialog):
                 "" if state.is_supported else "color: #b91c1c; font-weight: 600;"
             )
             self._set_files(tuple(files))
+        text = bisect_evidence_text(state.bisect) if state and state.bisect else ""
+        if self.bisect_evidence.toPlainText() != text:
+            self.bisect_evidence.setPlainText(text)
         self._update_actions()
 
     def set_loading(self) -> None:
@@ -210,8 +235,17 @@ class GitOperationDialog(QDialog):
 
     def _update_actions(self) -> None:
         state = self._state
-        supported = state is not None and state.is_supported
+        bisect = state.bisect if state is not None else None
+        supported = state is not None and state.is_supported and bisect is None
         available = supported and self._status_available and not self._busy
+        live_bisect = bisect is not None and self._status_available and not self._busy
+        self.conflicts_tree.setVisible(bisect is None)
+        self.bisect_evidence.setVisible(bisect is not None)
+        for button in (self.bisect_good_button, self.bisect_bad_button, self.bisect_skip_button):
+            button.setVisible(bisect is not None)
+            button.setEnabled(bool(live_bisect and bisect.can_mark))
+        self.bisect_finish_button.setVisible(bisect is not None)
+        self.bisect_finish_button.setEnabled(bool(live_bisect and bisect.can_finish))
         self.refresh_button.setEnabled(
             state is not None and not self._loading and not self._busy
         )

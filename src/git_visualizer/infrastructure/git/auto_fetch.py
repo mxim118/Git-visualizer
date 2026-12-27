@@ -541,8 +541,30 @@ class AutoFetchGuard:
             args = ["-c", "http.followRedirects=false", "-c", "credential.helper=",
                     "-c", "core.askPass=", *args]
         markers = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD",
-                   "rebase-merge", "rebase-apply", "sequencer", "BISECT_START", "BISECT_LOG")
-        if (not self.allow_transport()
+                   "rebase-merge", "rebase-apply", "sequencer")
+        from git_visualizer.infrastructure.git.bisect_markers import found_markers
+        from git_visualizer.infrastructure.git.replay_receipt import Receipt, bisect_receipts_exist, _check_path
+        from git_visualizer.infrastructure.git.repository_location import read_location
+        try:
+            bisect_dirs = set(self.operation_paths)
+            # Bisect checkouts are worktree-local, but automated transport
+            # shares the common ref reservation. Do not fetch while another
+            # linked worktree's native Bisect is active or ambiguous.
+            linked = self.operation_paths[1] / "worktrees"
+            try:
+                _check_path(linked, directory=True)
+            except FileNotFoundError:
+                pass
+            else:
+                for directory in linked.iterdir():
+                    _check_path(directory, directory=True)
+                    bisect_dirs.add(directory)
+            bisect = any(found_markers(base) for base in bisect_dirs)
+            if bisect_receipts_exist():
+                bisect |= Receipt(read_location(self.runner, self.path), purpose="bisect").read() is not None
+        except (GitError, OSError, ValueError):
+            raise GitAutoFetchDeferred("Automatic Fetch deferred: uncertain Bisect state")
+        if (not self.allow_transport() or bisect
                 or any(os.path.lexists(base / name) for base in self.operation_paths for name in markers)):
             raise GitAutoFetchDeferred("Automatic Fetch deferred before transport")
         self.runner.run_bytes(args, cwd=self.path, timeout=timeout, max_bytes=_MAX_CONFIG,

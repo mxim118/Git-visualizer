@@ -1,0 +1,345 @@
+"""Manual Bisect: real checkout and native evidence on disposable repositories."""
+from pathlib import Path
+from types import SimpleNamespace
+import subprocess
+
+import pytest
+
+from git_visualizer.application.services.operation_service import GitOperationService
+from git_visualizer.domain.models.bisect import BisectMark, BisectPhase
+from git_visualizer.domain.models.operation import GitOperationKind
+from git_visualizer.infrastructure.git.git_errors import (
+    GitLocalReadUnavailable, GitTimeoutError, GitAutoFetchDeferred,
+)
+from git_visualizer.infrastructure.git.git_repository import GitRepository
+from git_visualizer.infrastructure.git.git_runner import GitRunner, GitBytesResult
+from git_visualizer.infrastructure.git.replay_receipt import Receipt
+from .test_interactive_rebase import commit, configure, private_storage
+
+
+def linear(make_repo, git, count=5, name=None):
+    root = make_repo(name) if name else make_repo()
+    configure(git, root)
+    git(root, "config", "core.autocrlf", "false")
+    ids = [git(root, "rev-parse", "HEAD").strip()]
+    for i in range(1, count):
+        ids.append(commit(git, root, "file0.txt", f"{i}\n".encode(), f"Step {i}"))
+    return root, ids
+
+
+def port(path):
+    return GitRepository(GitRunner(), path)
+
+
+def state(path):
+    # Reopen the actual repository, not a stored Python session.
+    snap = GitOperationService(lambda p: port(p)).get_snapshot(SimpleNamespace(path=path))
+    assert snap.state is not None and snap.state.kind is GitOperationKind.BISECT
+    return snap.state.bisect
+
+
+def bisect_refs(git, root):
+    return git(root, "for-each-ref", "--format=%(refname) %(objectname)", "refs/bisect/")
+
+
+def test_native_search_restart_found_is_not_checkout(make_repo, git):
+    root, ids = linear(make_repo, git, 3)
+    repo = port(root)
+    config = (root/".git"/"config").read_bytes()
+    reviewed = repo.preview_bisect(ids[0], ids[2])
+    repo.start_bisect(reviewed)
+    one = state(root)
+    assert one.phase is BisectPhase.CANDIDATE and one.candidate == ids[1]
+    assert git(root, "rev-parse", "HEAD").strip() == ids[1]
+    assert not git(root, "status", "--porcelain")
+    port(root).mark_bisect(BisectMark.GOOD, one)
+    result = state(root)
+    assert result.phase is BisectPhase.FOUND and result.found == ids[2]
+    assert result.candidate == ids[1] and result.can_finish and not result.can_mark
+    assert git(root, "rev-parse", "HEAD").strip() == ids[1]
+    port(root).finish_bisect(result)
+    assert port(root).get_operation_state(timeout=30) is None
+    assert git(root, "symbolic-ref", "HEAD").strip() == "refs/heads/main"
+    assert git(root, "rev-parse", "HEAD").strip() == ids[2]
+    assert not bisect_refs(git, root)
+    assert (root/".git"/"config").read_bytes() == config
+
+
+def test_adjacent_result_is_explicit_even_if_mingit_auto_finishes(make_repo, git):
+    root, ids = linear(make_repo, git, 4)
+    repo = port(root)
+    preview = repo.preview_bisect(ids[0], ids[1])
+    repo.start_bisect(preview)
+    result = state(root)
+    assert result.phase is BisectPhase.FOUND and result.found == ids[1]
+    assert result.candidate == ids[3] and result.can_finish
+    assert git(root, "rev-parse", "HEAD").strip() == ids[3]
+    assert repo.has_operation_markers()
+    assert result.native_active == bool(bisect_refs(git, root))
+    with pytest.raises(GitLocalReadUnavailable):
+        repo.preview_interactive_rebase(ids[0])
+    port(root).finish_bisect(result)
+    assert repo.get_operation_state(timeout=30) is None and not repo.has_operation_markers()
+    assert git(root, "rev-parse", "HEAD").strip() == ids[3]
+
+
+def test_skip_not_terminal_until_available_exhausted(make_repo, git):
+    root, ids = linear(make_repo, git, 4)
+    r = port(root)
+    r.start_bisect(r.preview_bisect(ids[0], ids[-1]))
+    first = state(root)
+    r.mark_bisect(BisectMark.SKIP, first)
+    second = state(root)
+    assert second.phase is BisectPhase.CANDIDATE and second.can_mark
+    assert second.candidate != first.candidate and second.skip_count == 1
+    r.mark_bisect(BisectMark.SKIP, second)
+    terminal = state(root)
+    assert terminal.phase is BisectPhase.AMBIGUOUS and terminal.can_finish and not terminal.can_mark
+    assert set(terminal.possibilities) == set(ids[1:])
+    assert terminal.skip_count == 2 and terminal.remaining == 3
+    r.finish_bisect(terminal)
+    assert port(root).get_operation_state(timeout=30) is None
+
+
+def test_dirty_and_moved_original_never_reset(make_repo, git):
+    root, ids = linear(make_repo, git, 5)
+    r = port(root)
+    r.start_bisect(r.preview_bisect(ids[0], ids[-1]))
+    current = state(root)
+    f = root/"file0.txt"
+    old = f.read_bytes()
+    f.write_bytes(b"manual evaluation edit\n")
+    dirty = state(root)
+    assert not dirty.can_mark and not dirty.can_finish and dirty.reason == "dirty"
+    with pytest.raises(GitLocalReadUnavailable):
+        r.mark_bisect(BisectMark.GOOD, current)
+    assert f.read_bytes() == b"manual evaluation edit\n"
+    f.write_bytes(old)
+    current = state(root)
+    before = bisect_refs(git,root)
+    git(root,"update-ref","refs/heads/main",ids[-2])
+    changed = state(root)
+    assert changed.phase is BisectPhase.CHANGED and changed.current_origin == ids[-2]
+    assert changed.original_head == ids[-1] and not changed.can_finish
+    with pytest.raises(GitLocalReadUnavailable):
+        r.finish_bisect(current)
+    assert bisect_refs(git,root) == before and git(root,"rev-parse","HEAD").strip()==current.candidate
+
+
+def test_start_refuses_ignored_collision_and_hook(make_repo, git):
+    root, ids = linear(make_repo, git, 2)
+    extra = root/"ignored.tmp"
+    added = commit(git,root,"ignored.tmp",b"tracked in candidate\n","Add candidate file")
+    git(root, "rm", "ignored.tmp")
+    git(root, "commit", "-qm", "Remove candidate file")
+    head = git(root,"rev-parse","HEAD").strip()
+    (root/".git"/"info"/"exclude").write_bytes(b"ignored.tmp\n")
+    extra.write_bytes(b"valuable ignored bytes")
+    r = port(root)
+    with pytest.raises(GitLocalReadUnavailable):
+        r.preview_bisect(ids[0],added)
+    assert extra.read_bytes()==b"valuable ignored bytes" and not bisect_refs(git,root)
+    extra.unlink()
+    hook = root/".git"/"hooks"/"post-checkout"
+    hook.write_bytes(b"#!/bin/sh\necho UNWANTED > forbidden-marker\n")
+    with pytest.raises(GitLocalReadUnavailable):
+        r.preview_bisect(ids[0],added)
+    assert not (root/"forbidden-marker").exists() and git(root,"rev-parse","HEAD").strip()==head
+
+
+def test_ignored_created_during_check_blocks_return_without_touching_user_file(make_repo, git):
+    root,ids=linear(make_repo,git,4)
+    bad=commit(git,root,"late.tmp",b"original tracked file","Last")
+    r=port(root)
+    r.start_bisect(r.preview_bisect(ids[0],bad))
+    live=state(root)
+    f=root/"late.tmp"
+    assert not f.exists()
+    with (root/".git"/"info"/"exclude").open("ab") as stream:
+        stream.write(b"\nlate.tmp\n")
+    f.write_bytes(b"valuable ignored test output")
+    assert not git(root,"status","--porcelain")
+    before=bisect_refs(git,root)
+    with pytest.raises(GitLocalReadUnavailable):
+        r.finish_bisect(live)
+    assert f.read_bytes()==b"valuable ignored test output"
+    assert bisect_refs(git,root)==before and git(root,"rev-parse","HEAD").strip()==live.candidate
+    f.unlink()  # only this disposable test artifact
+    r.finish_bisect(state(root))
+    assert f.read_bytes()==b"original tracked file" and git(root,"rev-parse","HEAD").strip()==bad
+
+
+def test_external_checkout_cannot_be_marked_or_reset_by_old_snapshot(make_repo, git):
+    root,ids=linear(make_repo,git,5)
+    r=port(root)
+    r.start_bisect(r.preview_bisect(ids[0],ids[-1]))
+    live=state(root)
+    before=bisect_refs(git,root)
+    git(root,"checkout","--detach",ids[-1])
+    changed=state(root)
+    assert changed.phase is BisectPhase.CHANGED and not changed.can_mark and not changed.can_finish
+    with pytest.raises(GitLocalReadUnavailable):
+        r.mark_bisect(BisectMark.GOOD,live)
+    with pytest.raises(GitLocalReadUnavailable):
+        r.finish_bisect(live)
+    assert bisect_refs(git,root)==before and git(root,"rev-parse","HEAD").strip()==ids[-1]
+
+
+def test_external_terms_orphan_and_tampered_log_are_read_only(make_repo, git):
+    root, ids = linear(make_repo, git, 5)
+    git(root,"bisect","start","--no-checkout","--term-old=healthy","--term-new=broken",ids[-1],ids[0],"--")
+    r=port(root)
+    assert r.get_operation_state(timeout=30).kind in (GitOperationKind.UNSUPPORTED,GitOperationKind.UNKNOWN)
+    git(root,"bisect","reset")
+    marker=root/".git"/"BISECT_TERMS"
+    marker.write_bytes(b"bad\ngood\n")
+    assert r.get_operation_state(timeout=30).kind is GitOperationKind.UNKNOWN
+    marker.unlink()
+    r.start_bisect(r.preview_bisect(ids[0],ids[-1]))
+    snap=state(root)
+    log=root/".git"/"BISECT_LOG"
+    log.write_bytes(log.read_bytes()+b"git bisect skip "+snap.candidate.encode()+b"\n")
+    altered=state(root)
+    assert altered.phase is BisectPhase.CHANGED and not altered.can_mark
+    with pytest.raises(GitLocalReadUnavailable):
+        r.mark_bisect(BisectMark.GOOD,snap)
+
+
+def test_ordinary_dag_and_large_initial_range_are_not_false_results(make_repo, git):
+    root, ids=linear(make_repo,git,3)
+    git(root,"checkout","-qb","side",ids[0])
+    side=commit(git,root,"side.txt",b"side\n","Side")
+    git(root,"checkout","-q","main")
+    git(root,"merge","--no-ff","--no-edit","side")
+    bad=git(root,"rev-parse","HEAD").strip()
+    r=port(root)
+    r.start_bisect(r.preview_bisect(ids[0],bad))
+    for _ in range(5):
+        live=state(root)
+        if live.phase is not BisectPhase.CANDIDATE:
+            break
+        r.mark_bisect(BisectMark.GOOD,live)
+    found=state(root)
+    assert found.phase is BisectPhase.FOUND and found.found==bad
+    r.finish_bisect(found)
+    assert git(root,"rev-parse","HEAD").strip()==bad
+
+
+def test_large_range_same_tree_remains_actionable(make_repo, git):
+    root, ids=linear(make_repo,git,1)
+    # A single local fast-import process builds 1002 immutable empty commits.
+    # This proves the search does not turn a >1000 initial range into a result.
+    start=ids[0]
+    rows=[]
+    for i in range(1002):
+        rows.extend(("commit refs/heads/main", f"mark :{i+1}",
+                     "committer Probe <probe@example.test> 1700000000 +0000",
+                     "data 1","x"))
+        rows.append("from "+(start if i==0 else f":{i}"))
+        rows.append("")
+    proc=subprocess.run(["git","fast-import","--quiet"],cwd=root,input=("\n".join(rows)+"\n").encode(),
+                        capture_output=True)
+    assert proc.returncode==0, proc.stderr
+    bad=git(root,"rev-parse","HEAD").strip()
+    r=port(root)
+    preview=r.preview_bisect(start,bad)
+    assert preview.count==1002
+    r.start_bisect(preview)
+    live=state(root)
+    assert live.phase is BisectPhase.CANDIDATE and live.remaining==1002 and live.can_mark
+    r.finish_bisect(live)
+    assert git(root,"rev-parse","HEAD").strip()==bad
+
+
+def test_timeout_after_native_bad_reconciles_without_second_mark(make_repo, git, monkeypatch):
+    root, ids=linear(make_repo,git,5)
+    runner=GitRunner()
+    r=GitRepository(runner,root)
+    r.start_bisect(r.preview_bisect(ids[0],ids[-1]))
+    live=state(root)
+    original=runner.run_bytes
+    calls=[]
+    def after_native(args, **kw):
+        result=original(args,**kw)
+        if tuple(args[-3:-1])==("bisect","bad"):
+            calls.append(tuple(args))
+            raise GitTimeoutError(.1,command=result.command)
+        return result
+    monkeypatch.setattr(runner,"run_bytes",after_native)
+    with pytest.raises(GitTimeoutError):
+        r.mark_bisect(BisectMark.BAD,live)
+    recovered=state(root)
+    assert recovered.bad==live.candidate and len(calls)==1
+    assert recovered.phase in (BisectPhase.CANDIDATE,BisectPhase.FOUND)
+    port(root).finish_bisect(recovered)
+    assert git(root,"rev-parse","HEAD").strip()==ids[-1]
+
+
+def test_return_code_two_without_candidate_exhaustion_is_not_result(make_repo, git, monkeypatch):
+    root,ids=linear(make_repo,git,5)
+    runner=GitRunner()
+    r=GitRepository(runner,root)
+    r.start_bisect(r.preview_bisect(ids[0],ids[-1]))
+    live=state(root)
+    original=runner.run_bytes
+    before=bisect_refs(git,root)
+    def false_two(args, **kw):
+        if tuple(args[-3:-1])==("bisect","skip"):
+            return GitBytesResult(command=tuple(args),returncode=2,stdout=b"fake result",stderr=b"")
+        return original(args,**kw)
+    monkeypatch.setattr(runner,"run_bytes",false_two)
+    with pytest.raises(GitLocalReadUnavailable):
+        r.mark_bisect(BisectMark.SKIP,live)
+    assert bisect_refs(git,root)==before
+    uncertain=state(root)
+    assert uncertain.phase is BisectPhase.CHANGED and uncertain.found is None
+    assert not uncertain.can_mark and not uncertain.can_finish
+
+
+def test_linked_bisect_blocks_late_auto_fetch_transport(make_repo, git, tmp_path, monkeypatch):
+    root,ids=linear(make_repo,git,4)
+    bare=tmp_path/"local-only.git"
+    bare.mkdir()
+    git(bare,"init","--bare","-q")
+    git(root,"remote","add","origin",str(bare))
+    git(root,"push","-q","origin","main")
+    git(bare,"symbolic-ref","HEAD","refs/heads/main")
+    linked=tmp_path/"linked-fetch"
+    git(root,"worktree","add","-b","topic",str(linked))
+    runner=GitRunner()
+    main=GitRepository(runner,root)
+    main.inspect_auto_fetch("origin", allow_transport=lambda: True)
+    calls=[]
+    original=runner.run_bytes
+    def record(args, **kw):
+        if "fetch" in args:
+            calls.append(tuple(args))
+        return original(args,**kw)
+    monkeypatch.setattr(runner,"run_bytes",record)
+    other=port(linked)
+    other.start_bisect(other.preview_bisect(ids[0],ids[-1]))
+    with pytest.raises(GitAutoFetchDeferred):
+        main.fetch_tracking_only("origin",timeout=30)
+    assert calls==[]
+    snap=state(linked)
+    other.finish_bisect(snap)
+    main.inspect_auto_fetch("origin",allow_transport=lambda: True)
+    main.fetch_tracking_only("origin",timeout=30)
+    assert len(calls)==1
+
+
+def test_linked_worktree_session_and_early_finish(make_repo, git, tmp_path):
+    root, ids = linear(make_repo, git, 5)
+    linked=tmp_path/"linked-bisect"
+    git(root,"worktree","add","-b","topic",str(linked))
+    r=port(linked)
+    r.start_bisect(r.preview_bisect(ids[0],ids[-1]))
+    snap=state(linked)
+    assert port(root).get_operation_state(timeout=30) is None
+    assert not bisect_refs(git,root) and bisect_refs(git,linked)
+    assert git(root,"rev-parse","HEAD").strip()==ids[-1]
+    assert snap.phase is BisectPhase.CANDIDATE and snap.branch=="refs/heads/topic"
+    r.finish_bisect(snap)
+    assert git(linked,"symbolic-ref","HEAD").strip()=="refs/heads/topic"
+    assert git(linked,"rev-parse","HEAD").strip()==ids[-1]
+    assert port(linked).get_operation_state(timeout=30) is None

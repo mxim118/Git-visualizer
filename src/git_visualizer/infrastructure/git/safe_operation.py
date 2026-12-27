@@ -5,7 +5,7 @@ from git_visualizer.domain.models.git_journal import SafeGitOperation
 
 
 VERBS = frozenset("""
-    add apply blame branch cat-file check-attr check-ref-format cherry-pick
+    add apply bisect blame branch cat-file check-attr check-ref-format cherry-pick
     clone commit config diff diff-tree fetch for-each-ref hash-object init
     log ls-files ls-tree merge merge-base mv pull push read-tree rebase reflog
     remote reset restore rev-list rev-parse revert rm show show-ref stash
@@ -59,6 +59,7 @@ _OPTIONAL_VALUE_FLAGS = frozenset({
     "--unified", "--untracked-files", "--find-renames",
 })
 _SUBVERBS = {
+    "bisect": {s: s for s in ("start", "good", "bad", "skip", "reset")},
     "remote": {s: s for s in ("add", "remove", "rename", "set-url", "get-url", "show")},
     "stash": {s: s for s in ("list", "push", "apply", "pop", "drop", "show")},
     "reflog": {s: s for s in ("show", "exists")},
@@ -104,6 +105,8 @@ def safe_git_operation(args: Sequence[str]) -> SafeGitOperation:
     visible.append(verb)
     i += 1
     subverbs = _SUBVERBS.get(verb, {})
+    if verb == "bisect" and (i == len(tokens) or tokens[i] not in subverbs):
+        return UNKNOWN_OPERATION
     if i < len(tokens) and tokens[i] in subverbs:
         visible.append(subverbs[tokens[i]])
         i += 1

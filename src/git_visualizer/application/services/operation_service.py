@@ -160,6 +160,25 @@ class GitOperationService:
         if state is not None:
             raise OperationWriteBlockedError(state)
 
+    def preview_bisect(self, repository: Repository, bounds):
+        good, bad = bounds
+        return self._git_repository_factory(repository.path).preview_bisect(good, bad, timeout=30)
+
+    def start_bisect(self, repository: Repository, preview):
+        return self._git_repository_factory(repository.path).start_bisect(preview, timeout=self._timeout)
+
+    def mark_bisect(self, repository: Repository, mark, expected):
+        state = self.get_snapshot(repository).state
+        if state is None or state.bisect != expected or not expected.can_mark:
+            raise OperationNotAvailableError(reason=REASON_STEP_CHANGED)
+        return self._git_repository_factory(repository.path).mark_bisect(mark, expected, timeout=self._timeout)
+
+    def finish_bisect(self, repository: Repository, expected):
+        state = self.get_snapshot(repository).state
+        if state is None or state.bisect != expected or not expected.can_finish:
+            raise OperationNotAvailableError(reason=REASON_STEP_CHANGED)
+        return self._git_repository_factory(repository.path).finish_bisect(expected, timeout=self._timeout)
+
     def read_conflict_stages(self, repository, path, *, expected_kind, expected_location=None):
         git = self._git_repository_factory(repository.path)
         document = git.read_conflict_stages(path, timeout=self._timeout)
@@ -190,7 +209,7 @@ class GitOperationService:
         git = self._git_repository_factory(repository.path)
         fresh = self.get_snapshot(repository)
         state = fresh.state
-        if state is None or not state.is_supported:
+        if state is None or not state.is_supported or state.kind is GitOperationKind.BISECT:
             raise OperationNotAvailableError(
                 reason=state.reason if state is not None else REASON_NOT_ACTIVE
             )
@@ -306,7 +325,7 @@ class GitOperationService:
         if expected_snapshot is not None and expected_snapshot != live:
             raise OperationNotAvailableError(reason=REASON_STEP_CHANGED)
         state = live.state
-        if state is None or not state.is_supported:
+        if state is None or not state.is_supported or state.kind is GitOperationKind.BISECT:
             raise OperationNotAvailableError(
                 reason=state.reason if state is not None else REASON_NOT_ACTIVE
             )
@@ -378,6 +397,13 @@ class GitOperationService:
                 can_abort=False,
                 can_skip=False,
             )
+
+        if state.kind is GitOperationKind.BISECT:
+            bisect = state.bisect
+            if bisect is not None and changes and bisect.reason is None:
+                bisect = replace(bisect, reason="dirty")
+            return replace(state, bisect=bisect, conflicted_paths=conflicted_paths,
+                           can_continue=False, can_abort=False, can_skip=False)
 
         has_conflicts = bool(conflicted_paths)
         if state.kind is GitOperationKind.MERGE:

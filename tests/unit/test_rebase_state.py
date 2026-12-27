@@ -114,10 +114,13 @@ def test_marker_commands_each_own_result_bounded_timeout_and_literal_path(tmp_pa
         return SimpleNamespace(stdout="relative \n dir/" + args[-1] + " \n", command=args)
     monkeypatch.setattr(repo, "_run", run)
     paths = repo._read_operation_markers(timeout=120)
-    assert set(paths) == set(NAMES)
-    assert len(calls) == len(NAMES)
+    from git_visualizer.infrastructure.git.bisect_markers import BISECT_MARKERS
+    direct = set(NAMES) | {"BISECT_START"}
+    assert set(paths) == direct | BISECT_MARKERS
+    assert len(calls) == len(direct)
     assert all(args == ("rev-parse", "--git-path", args[-1]) and t == 30 for args, t in calls)
-    assert all(path == tmp_path / "relative \n dir" / (name + " ") for name, path in paths.items())
+    assert all(paths[name] == tmp_path / "relative \n dir" / (name + " ") for name in direct)
+    assert all(paths[name] == tmp_path / "relative \n dir" / name for name in BISECT_MARKERS-direct)
     monkeypatch.setattr(repo, "_run", lambda *a, **k: SimpleNamespace(stdout="invalid\ufffd\n", command=()))
     with pytest.raises(GitOutputParseError):
         repo._read_operation_markers(timeout=30)

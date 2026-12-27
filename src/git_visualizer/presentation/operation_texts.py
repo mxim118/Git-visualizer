@@ -7,6 +7,7 @@ Presentation не вычисляет состояние операции: оно
 from dataclasses import dataclass
 
 from git_visualizer.domain.enums import ConflictType
+from git_visualizer.domain.models.bisect import BisectPhase
 from git_visualizer.domain.models.operation import (
     REASON_AM,
     REASON_AMBIGUOUS_MARKERS,
@@ -27,6 +28,7 @@ from git_visualizer.domain.models.operation import (
 
 _KIND_TEXTS: dict[GitOperationKind, str] = {
     GitOperationKind.REBASE: "Перебазирование (Rebase)",
+    GitOperationKind.BISECT: "Поиск проблемного коммита (Bisect)",
     GitOperationKind.MERGE: "Слияние (Merge)",
     GitOperationKind.REVERT: "Revert (отмена коммита)",
     GitOperationKind.CHERRY_PICK: "Cherry-pick (перенос коммита)",
@@ -62,8 +64,8 @@ _REASON_TEXTS: dict[str, str] = {
     REASON_UNSTAGED_TRACKED: "Есть неиндексированные изменения отслеживаемых файлов. Проверьте их перед продолжением.",
     REASON_STEP_CHANGED: "Шаг, HEAD, индекс или файлы изменились. Обновите состояние и подтвердите действие заново.",
     REASON_BISECT: (
-        "Идёт Bisect. Приложение не управляет Bisect; действия записи "
-        "заблокированы."
+        "Обнаружена внешняя или неподтверждённая сессия Bisect. "
+        "Приложение не управляет ею; завершите её вручную в Git."
     ),
     REASON_AMBIGUOUS_MARKERS: (
         "Обнаружены противоречивые маркеры Git-операции: состояние нельзя "
@@ -134,8 +136,56 @@ def operation_title_text(state: GitOperationState) -> str:
     return result
 
 
+def bisect_details(step):
+    if step.phase is BisectPhase.CHANGED:
+        if step.reason == "origin-changed":
+            return ("Исходная ветка изменилась. Возврат к исходному состоянию не доказан; Bisect сохранён. "
+                    "Сохраните свои изменения, проверьте git status, git bisect log и исходный ref. "
+                    "Ручной git bisect reset может перейти на новую вершину, а не сохранённый OID; "
+                    "выполняйте его вне приложения только если сознательно согласны с этим. "
+                    "Приложение не запускает reset и не удаляет служебные ссылки.")
+        return ("Состояние изменилось или не удалось доказать его. Сохраните свои изменения, "
+                "проверьте git status и git bisect log. Если решите завершить поиск вне приложения, "
+                "учтите, что git bisect reset переключает рабочее дерево. Автоматического reset нет.")
+    if step.reason == "dirty":
+        return ("Индекс или рабочее дерево изменены. Сохраните данные самостоятельно, "
+                "верните рабочее дерево в чистое состояние и обновите статус. Ничего не сбрасывается.")
+    if step.phase is BisectPhase.CANDIDATE:
+        return ("Проверьте текущий коммит вручную. Выберите «Работает», «Не работает» или "
+                "«Не могу проверить». Git переключит рабочее дерево к следующему кандидату. "
+                "Приложение не запускает программы репозитория.")
+    if step.phase is BisectPhase.FOUND:
+        return ("Найден первый проблемный коммит. Это не обязательно текущий checkout. "
+                "Завершите поиск явно и вернитесь к подтверждённой исходной ветке."
+                if step.native_active else
+                "Найден первый проблемный коммит; Git уже закончил однозначный поиск без переключения. "
+                "Подтвердите завершение. Повторный reset не требуется.")
+    if step.phase is BisectPhase.AMBIGUOUS:
+        return "Однозначный результат невозможен из-за Skip. Возможные коммиты приведены ниже."
+    if step.phase is BisectPhase.LIMIT:
+        return "Более 1000 возможных проблемных коммитов: превышён предел доказательства. Точный результат не заявляется."
+    return "Поиск завершён."
+
+
+def bisect_evidence_text(step):
+    rows = [f"Исходная ветка: {step.branch}", f"Исходный OID: {step.original_head}",
+            f"Действительный OID исходного ref: {step.current_origin or 'отсутствует / не подтверждён'}"]
+    if step.candidate:
+        rows.append(f"Текущий checkout: {step.candidate}")
+    if step.bad:
+        rows.append(f"Известный bad: {step.bad}")
+    rows.append(f"Good-границ: {step.good_count}; Skip: {step.skip_count}; возможных кандидатов: {step.remaining}")
+    if step.found:
+        rows.extend(("", "Первый проблемный коммит:", step.found))
+    if step.possibilities:
+        rows.extend(("", f"Возможные первые bad (показано {len(step.possibilities)} из {step.remaining}):", *step.possibilities))
+    return "\n".join(rows)
+
+
 def operation_details_text(state: GitOperationState) -> str:
     """Строка с числом конфликтов и причиной недоступности."""
+    if state.bisect is not None:
+        return bisect_details(state.bisect)
     if not state.is_supported:
         return reason_text(state.reason)
     if state.conflicted_paths:
@@ -158,6 +208,8 @@ def operation_blocks_writes(state: GitOperationState | None) -> bool:
 
 def operation_status_text(state: GitOperationState) -> str:
     """Короткое сообщение в строке состояния при обнаружении операции."""
+    if state.bisect is not None:
+        return f"Bisect: {bisect_details(state.bisect)}"
     if not state.is_supported:
         return (
             f"{operation_kind_text(state.kind)}: действия записи заблокированы."

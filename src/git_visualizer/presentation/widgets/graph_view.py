@@ -146,6 +146,7 @@ class GraphView(QGraphicsView):
     tree_requested = Signal(str)
     reset_requested = Signal(str)
     interactive_rebase_requested = Signal(str)
+    bisect_requested = Signal(str)
     reflog_requested = Signal()
     commit_selected = Signal(str)
     # Полный ref тега (``refs/tags/<name>``), по метке которого кликнули.
@@ -181,6 +182,7 @@ class GraphView(QGraphicsView):
         self._revert_disabled_reason = "Обновите состояние репозитория."
         self.reset_block_reason = lambda: "Обновите состояние репозитория."
         self.interactive_rebase_reason = lambda: self.reset_block_reason()
+        self.bisect_reason = lambda: self.reset_block_reason()
         self._panning = False
         self._pan_start = QPoint()
         # Нажатие ЛКМ по пустому месту сначала считается возможным кликом:
@@ -750,6 +752,12 @@ class GraphView(QGraphicsView):
             interactive.setEnabled(not interactive_reason)
             interactive.setToolTip(interactive_reason)
             interactive.triggered.connect(lambda: self.interactive_rebase_requested.emit(commit.hash))
+            bisect = menu.addAction("Поиск проблемного коммита (Bisect)…")
+            bisect.setObjectName("graph_bisect")
+            bisect_reason = self.bisect_reason()
+            bisect.setEnabled(not bisect_reason)
+            bisect.setToolTip(bisect_reason)
+            bisect.triggered.connect(lambda: self.bisect_requested.emit(commit.hash))
             action = menu.addAction("Отменить коммит (Revert)")
             action.setObjectName("graph_revert_commit")
             reason = self._revert_disabled_reason

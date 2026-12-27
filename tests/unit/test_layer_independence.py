@@ -46,6 +46,9 @@ MODULES = [
     "git_visualizer.infrastructure.git.replay_receipt",
     "git_visualizer.infrastructure.git.conflict_editor",
     "git_visualizer.infrastructure.git.conflict_file",
+    "git_visualizer.infrastructure.git.bisect",
+    "git_visualizer.infrastructure.git.bisect_markers",
+    "git_visualizer.domain.models.bisect",
 ]
 
 

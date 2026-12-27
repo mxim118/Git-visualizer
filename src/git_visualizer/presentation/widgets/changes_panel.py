@@ -385,7 +385,7 @@ class ChangesPanel(QWidget):
         if state is not None:
             count = len(state.conflicted_paths)
             self.operation_button.setText(
-                f"Конфликты ({count})…" if count else "Операция Git…"
+                "Поиск (Bisect)…" if state.bisect else f"Конфликты ({count})…" if count else "Операция Git…"
             )
         self.operation_button.setVisible(state is not None)
         self.stash_panel.set_operation_blocked(state is not None)

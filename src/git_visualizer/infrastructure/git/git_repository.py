@@ -111,6 +111,10 @@ from git_visualizer.infrastructure.git.git_parser import (
 )
 from git_visualizer.infrastructure.git.git_runner import GitResult, GitRunner
 from git_visualizer.infrastructure.git import rebase_state
+from git_visualizer.infrastructure.git.bisect_markers import (
+    BISECT_MARKERS, BISECT_REFS, marker_paths as bisect_marker_paths, marker_present as bisect_marker_present,
+)
+from git_visualizer.infrastructure.git.replay_receipt import Receipt, bisect_receipts_exist
 
 
 # Общие параметры вывода истории: кодировка и отключение пользовательских
@@ -128,6 +132,7 @@ _OPERATION_MARKERS: tuple[str, ...] = (
     "rebase-merge",
     "rebase-apply",
     "BISECT_LOG",
+    "BISECT_START",
     "sequencer",
 )
 
@@ -2653,18 +2658,29 @@ class GitRepository:
 
     def has_operation_markers(self) -> bool:
         """Closing a view needs marker presence, not status or object reads."""
-        for path in self._read_operation_markers(timeout=30.0).values():
+        for name, path in self._read_operation_markers(timeout=30.0).items():
             try:
+                if name in BISECT_MARKERS:
+                    if bisect_marker_present(name, path):
+                        return True
+                    continue
                 path.lstat()
             except FileNotFoundError:
                 continue
+            except (OSError, ValueError):
+                return True
+            return True
+        try:
+            if bisect_receipts_exist():
+                return Receipt(self.get_repository_location(), purpose="bisect").read() is not None
+        except (GitError, ValueError, OSError):
             return True
         return False
 
     def get_operation_state(
         self, *, timeout: float
     ) -> GitOperationState | None:
-        """Read fresh operation markers; only a validated ordinary rebase is actionable."""
+        """Read fresh operation markers and only expose actions on a verified session."""
         timeout = min(timeout, 30.0)
         try:
             markers = self._read_operation_markers(timeout=timeout)
@@ -2691,6 +2707,22 @@ class GitRepository:
     def start_interactive_rebase(self, plan, *, timeout=120.0):
         from git_visualizer.infrastructure.git.interactive_rebase import InteractiveRebase
         InteractiveRebase(self._runner, self._path).start(plan, timeout=timeout)
+
+    def preview_bisect(self, good, bad, *, timeout=30.0):
+        from git_visualizer.infrastructure.git.bisect import Bisect
+        return Bisect(self._runner, self._path).preview(good, bad, timeout=timeout)
+
+    def start_bisect(self, preview, *, timeout=120.0):
+        from git_visualizer.infrastructure.git.bisect import Bisect
+        return Bisect(self._runner, self._path).start(preview, timeout=timeout)
+
+    def mark_bisect(self, mark, expected, *, timeout=120.0):
+        from git_visualizer.infrastructure.git.bisect import Bisect
+        return Bisect(self._runner, self._path).mark(mark, expected, timeout=timeout)
+
+    def finish_bisect(self, expected, *, timeout=120.0):
+        from git_visualizer.infrastructure.git.bisect import Bisect
+        return Bisect(self._runner, self._path).finish(expected, timeout=timeout)
 
     def _active_owned_replay(self):
         from git_visualizer.infrastructure.git.interactive_rebase import InteractiveRebase
@@ -2823,8 +2855,34 @@ class GitRepository:
                 return GitOperationState(kind=GitOperationKind.UNSUPPORTED, reason=rebase_state.REASON_REBASE)
             return state
 
-        return _classify_operation_markers(markers, inactive_reference=inactive_reference,
-                                           rebase_classifier=classify_owned_or_ordinary)
+        def classify_owned_bisect():
+            from git_visualizer.infrastructure.git.bisect import Bisect
+            try:
+                own = Bisect(self._runner, self._path).owned_state()
+                if own is not None:
+                    return GitOperationState(kind=GitOperationKind.BISECT, bisect=own)
+            except (GitError, ValueError, OSError, TypeError, KeyError):
+                return rebase_state.unknown()
+            return None
+
+        def classify_bisect(paths, found):
+            state = classify_owned_bisect()
+            if state is not None:
+                return state
+            if {"BISECT_START", "BISECT_LOG", "BISECT_TERMS", "BISECT_NAMES", BISECT_REFS} <= found:
+                return GitOperationState(kind=GitOperationKind.UNSUPPORTED, reason=REASON_BISECT)
+            return rebase_state.unknown()
+
+        state = _classify_operation_markers(markers, inactive_reference=inactive_reference,
+                                           rebase_classifier=classify_owned_or_ordinary,
+                                           bisect_classifier=classify_bisect)
+        if state is None:
+            try:
+                if bisect_receipts_exist():
+                    return classify_owned_bisect()
+            except (OSError, ValueError):
+                return rebase_state.unknown()
+        return state
 
     def _read_operation_markers(
         self, *, timeout: float | None
@@ -2839,6 +2897,10 @@ class GitRepository:
             if not raw.endswith("\n") or not value or "\x00" in value or "\ufffd" in value:
                 raise GitOutputParseError("Unreadable Git metadata path", command=result.command)
             paths[name] = self._path / Path(value)
+        if paths["BISECT_START"].parent != paths["BISECT_LOG"].parent:
+            raise GitOutputParseError("Inconsistent Bisect metadata directory", command=())
+        for name, path in bisect_marker_paths(paths["BISECT_START"].parent).items():
+            paths.setdefault(name, path)
         return paths
 
     def _resolve_git_paths(
@@ -3579,12 +3641,13 @@ def _truncate_diff(text: str, max_chars: int) -> tuple[str, bool]:
 
 def _classify_operation_markers(
     markers: Mapping[str, Path], *, inactive_reference: Callable[[Path, set[str]], bool] | None = None,
-    rebase_classifier=None,
+    rebase_classifier=None, bisect_classifier=None,
 ) -> GitOperationState | None:
     """The existing single-operation rules remain; classify rebase as a unit."""
     try:
         present = {name for name, path in markers.items()
-                   if rebase_state.present(path, directory=name in {"sequencer", "rebase-merge", "rebase-apply"})}
+                   if (bisect_marker_present(name, path) if name in BISECT_MARKERS else
+                       rebase_state.present(path, directory=name in {"sequencer", "rebase-merge", "rebase-apply"}))}
     except (OSError, ValueError):
         return rebase_state.unknown()
     if "REBASE_HEAD" in present and not present & {"rebase-merge", "rebase-apply"}:
@@ -3594,15 +3657,19 @@ def _classify_operation_markers(
         except (OSError, ValueError, GitCommandError, GitOutputParseError):
             return rebase_state.unknown()
         present.remove("REBASE_HEAD")
+    if present & BISECT_MARKERS:
+        if present - BISECT_MARKERS:
+            return rebase_state.unknown()
+        if bisect_classifier is not None:
+            return bisect_classifier(markers, present)
+        if {"BISECT_START", "BISECT_LOG", "BISECT_TERMS", "BISECT_NAMES", BISECT_REFS} <= present:
+            return GitOperationState(kind=GitOperationKind.UNSUPPORTED, reason=REASON_BISECT)
+        return rebase_state.unknown()
     if present & {"rebase-merge", "rebase-apply"}:
         return (rebase_classifier or rebase_state.classify_rebase)(markers, present)
     if "sequencer" in present:
         return GitOperationState(
             kind=GitOperationKind.UNSUPPORTED, reason=REASON_SEQUENCER
-        )
-    if "BISECT_LOG" in present:
-        return GitOperationState(
-            kind=GitOperationKind.UNSUPPORTED, reason=REASON_BISECT
         )
     found = [
         kind

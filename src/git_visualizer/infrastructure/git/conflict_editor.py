@@ -60,7 +60,7 @@ class ConflictStorage:
         stages = stage_oids(reader.run([*_LITERAL, "ls-files", "-u", "-z", "--", path], limit=65536).stdout, path)
         markers = git._read_operation_markers(timeout=self.timeout)
         state = git._classify_worktree_markers(markers)
-        if not state or not state.is_supported:
+        if not state or not state.is_supported or state.kind is GitOperationKind.BISECT:
             raise ConflictEditorError("Нет поддерживаемой операции с этим конфликтом.")
         kind = state.kind
         head = _oid(reader, ["rev-parse", "--verify", "HEAD"])

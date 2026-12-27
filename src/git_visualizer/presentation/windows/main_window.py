@@ -105,6 +105,7 @@ from git_visualizer.presentation.dialogs.conflict_editor_dialog import ConflictE
 from git_visualizer.presentation.dialogs.reset_dialog import ResetDialog
 from git_visualizer.presentation.dialogs.rebase_dialog import RebaseDialog
 from git_visualizer.presentation.dialogs.interactive_rebase_dialog import InteractiveRebaseDialog
+from git_visualizer.presentation.dialogs.bisect_dialog import BisectDialog, explain_bisect
 from git_visualizer.presentation.dialogs.lease_dialog import LeaseDialog
 from git_visualizer.presentation.dialogs.git_operation_dialog import GitOperationDialog
 from git_visualizer.presentation.dialogs.identity_dialog import IdentityDialog
@@ -878,6 +879,10 @@ class MainWindow(QMainWindow):
             self._write_action(self._on_operation_skip_requested, allow_operation=True, owner=self.operation_dialog))
         self.operation_dialog.abort_requested.connect(
             self._write_action(self._on_operation_abort_requested, allow_operation=True, owner=self.operation_dialog))
+        self.operation_dialog.bisect_mark_requested.connect(
+            self._write_action(self._on_bisect_mark_requested, allow_operation=True, owner=self.operation_dialog))
+        self.operation_dialog.bisect_finish_requested.connect(
+            self._write_action(self._on_bisect_finish_requested, allow_operation=True, owner=self.operation_dialog))
         self.operation_dialog.edit_conflict_requested.connect(self._open_conflict_editor)
         self.operation_dialog.refresh_requested.connect(self._refresh_operation_dialog)
         self.operation_dialog.finished.connect(self._operation_dialog_finished)
@@ -986,9 +991,11 @@ class MainWindow(QMainWindow):
         )
         self.workspace_page.graph_view.reset_block_reason = self._controller.reset_block_reason
         self.workspace_page.graph_view.interactive_rebase_reason = self._controller.rebase_reason
+        self.workspace_page.graph_view.bisect_reason = self._controller.rebase_reason
         self.workspace_page.graph_view.tree_requested.connect(self._open_repository_tree)
         self.workspace_page.graph_view.reset_requested.connect(self._open_reset)
         self.workspace_page.graph_view.interactive_rebase_requested.connect(self._open_interactive_rebase)
+        self.workspace_page.graph_view.bisect_requested.connect(self._open_bisect)
         self.workspace_page.graph_view.amend_requested.connect(
             self._write_action(self._on_amend_requested)
         )
@@ -2986,6 +2993,7 @@ class MainWindow(QMainWindow):
             "_on_branch_merge_requested", "_on_revert_requested", "_on_cherry_pick_requested",
             "_on_hunk_action_requested", "_on_mark_resolved_requested", "_on_operation_continue_requested",
             "_on_operation_skip_requested", "_on_operation_abort_requested",
+            "_on_bisect_mark_requested", "_on_bisect_finish_requested",
         }
         def guarded(*args, **kwargs):
             if not self._active_tab() or self._controller.remote_request_waiting:
@@ -3016,7 +3024,7 @@ class MainWindow(QMainWindow):
             self.workspace_page.changes_panel.operation_button.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _refresh_operation_dialog(self) -> None:
-        if self._operation_state and self._operation_state.rebase:
+        if self._operation_state and (self._operation_state.rebase or self._operation_state.bisect):
             self.operation_dialog.set_loading()
             self._controller.load_changes(view=id(self.operation_dialog), replace=True)
         else:
@@ -3029,12 +3037,15 @@ class MainWindow(QMainWindow):
             return
         if self._operation_state is None:
             return
+        if self._operation_state.bisect:
+            self.operation_dialog.set_busy(self._controller.confirmed_write_busy)
         self.operation_dialog.show()
         self.operation_dialog.raise_()
         self.operation_dialog.activateWindow()
         if self._operation_state.rebase:
             self.operation_dialog.conflicts_tree.setFocus(Qt.FocusReason.OtherFocusReason)
-        if self._operation_state.rebase and not self._controller.rebase_write_busy:
+        if (self._operation_state.rebase or self._operation_state.bisect) and not (
+                self._controller.rebase_write_busy or self._controller.confirmed_write_busy):
             self._refresh_operation_dialog()
 
     def _announce_operation_blocks_writes(self) -> None:
@@ -3060,6 +3071,8 @@ class MainWindow(QMainWindow):
         self.operation_dialog.set_snapshot(state, panel.conflicted_files)
         if self._controller.rebase_write_busy or (state and state.rebase):
             self.operation_dialog.set_busy(self._controller.rebase_write_busy)
+        if state and state.bisect:
+            self.operation_dialog.set_busy(self._controller.confirmed_write_busy)
         if state is not None:
             self.workspace_page.graph_view.set_revert_disabled_reason(
                 operation_write_blocked_text(state)
@@ -3255,6 +3268,60 @@ class MainWindow(QMainWindow):
             return
         if not self._controller.abort_operation(expected_kind=state.kind, **kwargs):
             self._announce_changes_busy()
+
+    def _on_bisect_mark_requested(self, mark):
+        if not self._active_tab() or self._operation_state is None:
+            return
+        expected = self._operation_state.bisect
+        if expected is None or not expected.can_mark:
+            return
+        label = {"good":"Работает", "bad":"Не работает", "skip":"Не могу проверить"}.get(mark.value)
+        if label is None:
+            return
+        confirmation = OperationConfirmation(
+            title="Подтвердите ответ Bisect",
+            question=f"{label}: {expected.candidate}",
+            warning="Git отметит только этот коммит и может переключить рабочее дерево.",
+            details=f"Исходная ветка: {expected.branch}\nИсходный OID: {expected.original_head}",
+        )
+        if self._confirm_operation(confirmation):
+            self._perform_bisect_action(expected, mark)
+
+    def _on_bisect_finish_requested(self):
+        if not self._active_tab() or self._operation_state is None:
+            return
+        expected = self._operation_state.bisect
+        if expected is None or not expected.can_finish:
+            return
+        confirmation = OperationConfirmation(
+            title="Завершить Bisect",
+            question=f"Исходная ветка: {expected.branch}\nИсходный OID: {expected.original_head}",
+            warning=("Git завершит поиск и вернётся только к неизменившейся исходной ветке. "
+                     "Несохранённые изменения не сбрасываются." if expected.native_active else
+                     "Git уже закончил однозначный поиск; дополнительного reset не будет."),
+            details="",
+        )
+        if self._confirm_operation(confirmation):
+            self._perform_bisect_action(expected, None)
+
+    def _perform_bisect_action(self, expected, mark):
+        if not self._active_tab() or self._operation_state is None or self._operation_state.bisect != expected:
+            return
+        def finished(outcome, error, read_error):
+            self.operation_dialog.set_busy(False)
+            if error or read_error:
+                text = explain_bisect(error or read_error)
+                self.operation_dialog.set_status(text, error=True)
+                self.action_problem(text)
+            elif mark is None:
+                self.statusBar().showMessage("Bisect завершён; исходный checkout подтверждён.")
+            else:
+                self.operation_dialog.set_status("Состояние Git проверено.")
+        if not self._controller.perform_bisect_action(expected, mark, finished):
+            self._announce_changes_busy()
+            return
+        self.operation_dialog.set_busy(True)
+        self.operation_dialog.set_status("Выполняется Git; проверяется действительное состояние…")
 
     def _rebase_confirmation_context(self, state: GitOperationState) -> dict:
         if state.rebase:
@@ -4066,6 +4133,21 @@ class MainWindow(QMainWindow):
         dialog.stopped.connect(self._open_operation_dialog)
         dialog.show()
         dialog.load()
+
+    def _open_bisect(self, bad_oid):
+        if self._branch_review_dialog:
+            self._branch_review_dialog.raise_()
+            self._branch_review_dialog.activateWindow()
+            return
+        view = self._controller.open_bisect_review(bad_oid)
+        if view is None:
+            self.action_problem(self._controller.rebase_reason() or "Выбранный коммит недоступен.")
+            return
+        dialog = self._branch_review_dialog = BisectDialog(self._controller, view, bad_oid,
+                                                          self._controller.workspace.commits, self)
+        dialog.finished.connect(lambda: setattr(self, "_branch_review_dialog", None))
+        dialog.stopped.connect(self._open_operation_dialog)
+        dialog.show()
 
     def _open_branch_rebase(self, ref):
         self._open_branch_review(ref, "rebase")

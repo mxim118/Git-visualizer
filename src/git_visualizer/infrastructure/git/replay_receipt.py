@@ -176,12 +176,16 @@ def _key(location):
 
 
 class Receipt:
-    def __init__(self, location):
+    def __init__(self, location, *, purpose="replay"):
+        if purpose not in ("replay", "bisect"):
+            raise ValueError("Invalid receipt purpose")
         self.location = location
+        self.purpose = purpose
 
     def path(self, create=False):
         root = _private_directory(create)
-        return root / (_key(self.location) + ".receipt") if root else None
+        suffix = ".receipt" if self.purpose == "replay" else ".bisect.receipt"
+        return root / (_key(self.location) + suffix) if root else None
 
     def read(self):
         path = self.path()
@@ -237,6 +241,12 @@ class Receipt:
         path = self.path()
         if path is not None and self.read() == expected:
             path.unlink()
+
+
+def bisect_receipts_exist():
+    """Cheap local check before resolving a repo with no native markers."""
+    root = _private_directory()
+    return root is not None and next(root.glob("*.bisect.receipt"), None) is not None
 
 
 def reconstruct_location(entries):

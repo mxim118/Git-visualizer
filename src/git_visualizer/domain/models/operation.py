@@ -10,17 +10,20 @@
 from dataclasses import dataclass, field
 from enum import Enum
 
+from git_visualizer.domain.models.bisect import BisectState
+
 
 class GitOperationKind(Enum):
     """Тип обнаруженной незавершённой операции.
 
-    ``UNSUPPORTED`` — операция, которой приложение не управляет (git am, интерактивный Rebase,
-    Bisect, внешняя последовательность ``sequencer``); ``UNKNOWN`` — маркеры
+    ``UNSUPPORTED`` — операция, которой приложение не управляет (git am, внешний интерактивный Rebase,
+    внешний или неподтверждённый Bisect, внешняя последовательность ``sequencer``); ``UNKNOWN`` — маркеры
     противоречат друг другу или состояние нельзя определить однозначно.
     Оба вида блокируют действия записи и не предлагают Continue/Skip/Abort.
     """
 
     REBASE = "rebase"
+    BISECT = "bisect"
     MERGE = "merge"
     REVERT = "revert"
     CHERRY_PICK = "cherry-pick"
@@ -80,6 +83,7 @@ class GitOperationState:
 
     kind: GitOperationKind
     rebase: RebaseStep | None = None
+    bisect: BisectState | None = None
     conflicted_paths: tuple[str, ...] = ()
     can_continue: bool = False
     can_abort: bool = False
@@ -91,6 +95,8 @@ class GitOperationState:
         """``True`` для операций, которыми управляет приложение."""
         if self.kind is GitOperationKind.REBASE:
             return self.rebase is not None
+        if self.kind is GitOperationKind.BISECT:
+            return self.bisect is not None
         return self.kind in (
             GitOperationKind.MERGE,
             GitOperationKind.REVERT,

@@ -167,7 +167,7 @@ class InteractiveRebase:
 
     def preview(self, base, *, timeout=30):
         proof = ReplaySafety(self.runner, self.path, timeout=timeout)
-        if proof.markers():
+        if proof.markers() or Receipt(proof.location, purpose="bisect").read() is not None:
             fail("Another Git operation is active")
         branch = proof.branch()
         head = proof.head()
@@ -190,7 +190,8 @@ class InteractiveRebase:
                                     "--format=%(refname)", "refs/remotes"], limit=LIMIT_REFS).stdout)
         fingerprint = hashlib.sha256((proof.config + proof.refs() + path_digest).encode()).hexdigest()
         proof.verify_again()
-        if proof.head() != head or proof.branch() != branch or proof.markers():
+        if (proof.head() != head or proof.branch() != branch or proof.markers()
+                or Receipt(proof.location, purpose="bisect").read() is not None):
             fail("The source range changed during preview")
         rows = []
         for oid, subject in source:
@@ -230,7 +231,7 @@ class InteractiveRebase:
         proof.verify_again()
         if (proof.location != preview.location or proof.head() != preview.head
                 or proof.branch() != preview.branch or proof.markers() or fingerprint != preview.fingerprint
-                or proof.refs() != refs):
+                or proof.refs() != refs or Receipt(proof.location, purpose="bisect").read() is not None):
             fail("The confirmed rebase preview changed")
         receipt = Receipt(proof.location)
         previous = receipt.read()

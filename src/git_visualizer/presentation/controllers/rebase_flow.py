@@ -37,8 +37,26 @@ class RebaseFlow:
         self._branch_review_ticket = None
         return self._branch_review_view
 
+    def open_bisect_review(self, bad):
+        if self.rebase_reason() or not self._find_commit(bad):
+            return None
+        self._branch_review_view += 1
+        self._branch_review_target = (None, bad)
+        self._branch_review_kind = "bisect"
+        self._branch_review_ticket = None
+        return self._branch_review_view
+
+    def set_bisect_bounds(self, view, good, bad):
+        if view != self._branch_review_view or self._branch_review_kind != "bisect" or self.confirmed_write_busy:
+            return False
+        self._branch_review_request += 1
+        self._branch_review_ticket = None
+        self._branch_review_target = ((good, bad) if good and bad and good != bad
+                                      and self._find_commit(good) and self._find_commit(bad) else None)
+        return bool(self._branch_review_target)
+
     def close_branch_review(self, view):
-        if view == self._branch_review_view and self._confirmed_write_name not in ("rebase", "lease_push", "interactive_rebase"):
+        if view == self._branch_review_view and self._confirmed_write_name not in ("rebase", "lease_push", "interactive_rebase", "bisect-start"):
             self._branch_review_view += 1
             self._branch_review_target = self._branch_review_ticket = None
 
@@ -52,6 +70,7 @@ class RebaseFlow:
         kind = self._branch_review_kind
         prepare = (self._remote_service.prepare_lease if kind == "lease_push" else
                    self._branch_service.preview_interactive_rebase if kind == "interactive_rebase" else
+                   self._operation_service.preview_bisect if kind == "bisect" else
                    self._branch_service.prepare_rebase)
         key = f"{kind}:{session}:{view}"
         def live():
@@ -93,6 +112,29 @@ class RebaseFlow:
         return self._submit_reviewed_write(
             "interactive_rebase", lambda repo: self._branch_service.start_interactive_rebase(repo, plan),
             lambda _outcome, err, read_err: self.branch_review_finished.emit(view, err, read_err))
+
+    def perform_bisect_start(self, view, expected):
+        if (self._branch_review_kind != "bisect" or self.rebase_reason()
+                or view != self._branch_review_view or expected is None
+                or expected is not self._branch_review_ticket
+                or (expected.good, expected.bad) != self._branch_review_target):
+            return False
+        return self._submit_reviewed_write(
+            "bisect-start", lambda repo: self._operation_service.start_bisect(repo, expected),
+            lambda _outcome, err, read_err: self.branch_review_finished.emit(view, err, read_err))
+
+    def perform_bisect_action(self, expected, mark, finished):
+        snapshot = self.displayed_operation
+        if (self.confirmed_write_busy or self._rebase_busy or self.recovery_read_failed
+                or self._rebase_read_failed or snapshot is None or snapshot.state is None
+                or snapshot.state.bisect != expected or expected is None
+                or not (expected.can_mark if mark is not None else expected.can_finish)):
+            return False
+        return self._submit_reviewed_write(
+            "bisect-mark" if mark is not None else "bisect-finish",
+            (lambda repo: self._operation_service.mark_bisect(repo, mark, expected)) if mark is not None
+            else (lambda repo: self._operation_service.finish_bisect(repo, expected)),
+            finished)
 
     def perform_lease_push(self, view, expected, typed_branch):
         if (self._branch_review_kind != "lease_push" or self.reset_block_reason()

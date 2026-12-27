@@ -528,7 +528,7 @@ def test_stage_conflict_arguments_are_literal_and_limited_to_one_path() -> None:
 def test_marker_and_rename_arguments_are_exact() -> None:
     arguments = build_operation_markers_arguments()
     assert arguments[:1] == ["rev-parse"]
-    assert arguments.count("--git-path") == 8 and "REBASE_HEAD" in arguments
+    assert arguments.count("--git-path") == 9 and "REBASE_HEAD" in arguments and "BISECT_START" in arguments
     assert "MERGE_HEAD" in arguments and "sequencer" in arguments
     assert build_rename_status_arguments(base="base", source="HEAD") == [
         "diff", "--name-status", "-z", "-M", "base", "HEAD"
