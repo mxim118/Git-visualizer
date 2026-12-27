@@ -1,4 +1,4 @@
-; Build git_visualizer.spec with x64 Python before compiling this script.
+﻿; Build git_visualizer.spec with x64 Python before compiling this script.
 ; ISCC.exe --define=AppVersion=0.8.0 installer\GitVisualizer.iss
 
 #ifndef AppVersion
@@ -36,5 +36,14 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 [Files]
 Source: "{#BuildDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+[CustomMessages]
+english.CreateStartMenuShortcut=Create a &Start menu shortcut
+russian.CreateStartMenuShortcut=Создать ярлык в меню «&Пуск»
+
+[Tasks]
+Name: "startmenuicon"; Description: "{cm:CreateStartMenuShortcut}"; GroupDescription: "{cm:AdditionalIcons}"
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
 [Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Tasks: startmenuicon
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Tasks: desktopicon
