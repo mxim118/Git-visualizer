@@ -208,7 +208,7 @@ def test_gui_options_open_and_refuse(window,qt_app,origin,tmp_path,git,monkeypat
     assert bad.exists() and win.tab_count==0 and not app_settings.recent_repositories()
     assert dialog.status_label.isVisible() and "ветку" in dialog.status_label.text()
     target=tmp_path/"good"
-    dialog.destination_edit.setText(str(target));dialog.branch_edit.setText("topic")
+    dialog.destination_edit.setText(str(target));dialog.branch_edit.setText("topic");dialog.depth_spin.setValue(2)
     entered,release=Event(),Event()
     original=AdvancedClone.raw
     def hold(self,cwd,args,**kw):
@@ -241,6 +241,24 @@ def test_gui_options_open_and_refuse(window,qt_app,origin,tmp_path,git,monkeypat
     assert all("filter.lfs.process=" in args for args in calls if "status" in args)
     notice=win.active_pane.findChild(ActionFeedback,"action_feedback")
     assert notice is not None and "shallow" in notice.body.text() and "LFS payload не скачивался" in notice.body.text()
+    assert git(target,"rev-parse","--is-shallow-repository").strip()=="true"
+    assert git(target,"config","--get-all","remote.origin.fetch").strip()=="+refs/heads/topic:refs/remotes/origin/topic"
+    assert git(target,"config","branch.topic.remote").strip()=="origin"
+    win.request_close_tab(0)
+    wait_until(qt_app,lambda:win.tab_count==0 and not win.runner.active_tasks(),timeout=60)
+    pane=win.active_pane
+    pane.start_screen.clone_button.click()
+    plain=pane.findChild(CloneRepositoryDialog)
+    default_target=tmp_path/"ordinary"
+    plain.source_edit.setText(str(bare));plain.destination_edit.setText(str(default_target))
+    assert not plain.options().advanced
+    plain.clone_button.click()
+    wait_until(qt_app,lambda:win.tab_count==1 and win.active_pane.workspace_page.workspace_data is not None
+               and not win.runner.active_tasks(),timeout=100)
+    assert win.active_pane.controller.repository.path==default_target
+    assert git(default_target,"rev-parse","--is-shallow-repository").strip()=="false"
+    assert git(default_target,"config","--get-all","remote.origin.fetch").strip()=="+refs/heads/*:refs/remotes/origin/*"
+    assert str(default_target) in app_settings.recent_repositories() and str(bad) not in app_settings.recent_repositories()
     assert not errors
 
 def test_branch_beats_same_named_tag(origin,tmp_path,git):

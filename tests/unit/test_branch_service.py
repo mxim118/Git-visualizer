@@ -1317,6 +1317,9 @@ def merge_git():
     git.get_current_branch.return_value = "main"
     git.get_operation_state.return_value = None
     git.get_status.return_value = ()
+    # Post-command reconciliation uses a *fresh, paired* marker/status
+    # snapshot, independent from the separate pre-write checks.
+    git.get_operation_state_and_changes.return_value = (None, ())
     git.is_patch_operation_writable.return_value = True
     git.get_branch_tip.return_value = H2
     return git
@@ -1334,10 +1337,11 @@ def test_merge_resolves_source_again_after_preflight(tmp_path, merge_git) -> Non
 
     get_tip = call.get_branch_tip(branch_name="feature/dev", timeout=120.0)
     assert merge_git.get_branch_tip.call_args_list == [get_tip, get_tip]
-    assert merge_git.mock_calls[-5:] == [
+    assert merge_git.mock_calls[-4:] == [
         get_tip, call.merge_commit(source_commit_hash=H3, timeout=120.0),
-        call.get_operation_state(timeout=120.0), call.get_status(), call.get_head_commit(),
+        call.get_operation_state_and_changes(timeout=120.0, known_changes=None), call.get_head_commit(),
     ]
+    merge_git.get_operation_state_and_changes.assert_called_once_with(timeout=120.0, known_changes=None)
     assert not result.already_up_to_date and result.snapshot.state is None
 
 
@@ -1398,9 +1402,8 @@ def test_merge_distinguishes_command_refusal_from_merge_conflicts(
     error = GitCommandError(1, command=("git", "merge", "--no-edit", H2))
     merge_git.merge_commit.side_effect = error
     state = GitOperationState(kind=GitOperationKind.MERGE)
-    merge_git.get_operation_state.side_effect = [None, state]
     changes = (ChangedFile(path="conflict", is_conflicted=True),) if conflict else ()
-    merge_git.get_status.side_effect = [(), changes]
+    merge_git.get_operation_state_and_changes.return_value = (state, changes)
 
     if conflict:
         snapshot = service.merge(repository, "refs/heads/dev").snapshot
@@ -1411,7 +1414,13 @@ def test_merge_distinguishes_command_refusal_from_merge_conflicts(
         with pytest.raises(GitCommandError) as caught:
             service.merge(repository, "refs/heads/dev")
         assert caught.value is error
-    assert merge_git.get_status.call_count == 2
+    merge_git.get_operation_state.assert_called_once_with(timeout=120.0)
+    merge_git.get_status.assert_called_once_with()
+    merge_git.get_operation_state_and_changes.assert_called_once_with(timeout=120.0, known_changes=None)
+    assert merge_git.mock_calls[-2:] == [
+        call.merge_commit(source_commit_hash=H2, timeout=120.0),
+        call.get_operation_state_and_changes(timeout=120.0, known_changes=None),
+    ]
 
 
 def test_merge_rereads_state_and_status_after_timeout(tmp_path, merge_git) -> None:
@@ -1421,4 +1430,9 @@ def test_merge_rereads_state_and_status_after_timeout(tmp_path, merge_git) -> No
     with pytest.raises(GitTimeoutError) as caught:
         service.merge(make_repository(tmp_path), "refs/heads/dev")
     assert caught.value is error
-    assert merge_git.mock_calls[-2:] == [call.get_operation_state(timeout=120.0), call.get_status()]
+    merge_git.get_operation_state.assert_called_once_with(timeout=120.0)
+    merge_git.get_status.assert_called_once_with()
+    assert merge_git.mock_calls[-2:] == [
+        call.merge_commit(source_commit_hash=H2, timeout=120.0),
+        call.get_operation_state_and_changes(timeout=120.0, known_changes=None),
+    ]

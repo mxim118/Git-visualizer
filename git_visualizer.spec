@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller spec для Git Visualizer.
 
-Собирает переносимую папку ``dist/GitVisualizer/`` с ``GitVisualizer.exe``.
+Собирает промежуточную onedir-папку для установщика ``dist/GitVisualizer/`` с ``GitVisualizer.exe``.
 Однофайловый режим (``--onefile``) намеренно не используется: ему нужен
 временный каталог для распаковки, а на части машин создание такого каталога
 завершается ошибкой «Could not create temporary directory». В onedir-сборке

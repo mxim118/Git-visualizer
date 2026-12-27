@@ -362,6 +362,14 @@ class FakeRevertGit(FakeAmendGit):
         self.revert_calls = []
         self.failure = None
         self.state_after_failure = None
+        self.snapshot_requests = []
+
+    def get_operation_state_and_changes(self, *, timeout: float, known_changes=None):
+        # The real port reads one paired post-operation snapshot. Preserve
+        # independence of pre-write checks and the fresh failure evidence.
+        self.snapshot_requests.append((timeout, known_changes))
+        assert timeout == 120.0 and known_changes is None
+        return self.operation, self.status
 
 
 @pytest.mark.parametrize("target_hash", [TARGET.short_hash, "HEAD", "HEAD..main", "-n", "a" * 40 + "\n"])
@@ -439,6 +447,8 @@ def test_revert_command_failure_is_a_conflict_only_with_revert_marker() -> None:
     snapshot = service.revert(REPOSITORY, TARGET)
     assert snapshot.state is not None and snapshot.state.can_skip
     assert git.revert_calls == [(TARGET.hash, 120.0)] * 2
+    assert git.snapshot_requests == [(120.0, None)] * 2
+    assert git.status_requests == 2  # once per pre-write check
 
 # --- Cherry-pick ---
 
@@ -584,4 +594,5 @@ def test_cherry_pick_rereads_state_and_status_after_failure(failed):
 
     assert error.value is git.failure
     assert git.cherry_pick_calls == [(TARGET.hash, 120.0)]
-    assert git.operation_reads == git.status_requests == 2
+    assert git.operation_reads == git.status_requests == 1
+    assert git.snapshot_requests == [(120.0, None)]

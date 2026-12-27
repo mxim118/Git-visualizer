@@ -1,5 +1,5 @@
 ﻿; Build git_visualizer.spec with x64 Python before compiling this script.
-; ISCC.exe --define=AppVersion=0.8.0 installer\GitVisualizer.iss
+; ISCC.exe --define=AppVersion=0.9.0 installer\GitVisualizer.iss
 
 #ifndef AppVersion
   #error Pass the release version to ISCC with --define=AppVersion=<version>.

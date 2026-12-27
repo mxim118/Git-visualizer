@@ -2,7 +2,7 @@
 
 > Russian version: [USER_GUIDE.md](USER_GUIDE.md)
 
-This guide covers Git Visualizer **v0.8.0**. The [README](README.en.md#installation) explains how to install the application or run it from source.
+This guide covers Git Visualizer **v0.9.0**. The [README](README.en.md#installation) explains how to install the application or run it from source.
 
 > Note: the application interface is currently in Russian. Interface element names in this
 > guide are English translations of the Russian labels.
@@ -12,8 +12,8 @@ This guide covers Git Visualizer **v0.8.0**. The [README](README.en.md#installat
 - The application runs on Windows 10/11 x64. Git 2.23 or newer must be installed
   separately and available in `PATH`; it is not included in the installer.
   Python is not needed for the ready-made application.
-- Once [release v0.8.0](https://github.com/mxim118/Git-visualizer/releases/tag/v0.8.0) is published, download
-  [`GitVisualizer-Setup-0.8.0-x64.exe`](https://github.com/mxim118/Git-visualizer/releases/download/v0.8.0/GitVisualizer-Setup-0.8.0-x64.exe) from **Assets**.
+- Once [release v0.9.0](https://github.com/mxim118/Git-visualizer/releases/tag/v0.9.0) is published, download
+  [`GitVisualizer-Setup-0.9.0-x64.exe`](https://github.com/mxim118/Git-visualizer/releases/download/v0.9.0/GitVisualizer-Setup-0.9.0-x64.exe) from **Assets**.
   Run the installer and choose a language and installation folder. By default,
   it installs for the current user without requiring administrator rights in
   `%LOCALAPPDATA%\Programs\GitVisualizer`.
@@ -75,6 +75,12 @@ The dialog stays open while cloning is in progress. On success, the new working 
 opens and appears in Recent. If cloning times out, the dialog shows the destination. Check any partial directory before retrying with a
 new destination.
 
+### Advanced Clone
+
+Open **Клонировать репозиторий → Параметры** (Clone repository → Options). An empty branch uses the source HEAD; depth 0 is full history. Enter an exact branch name, not a tag/revision expression, and optionally depth 1–10,000. Branch scope: Git default (one branch at a specified depth), single branch, or all branches. Values survive collapsing the group; clear the branch/depth and choose Git default to return to the ordinary Clone.
+
+The advanced workflow obtains Git data only from the explicitly chosen source, verifies branch/upstream/refspec/shallow state, and then completes a guarded local checkout in the new folder. It does not download LFS payloads, import templates or run unverified hooks/filters, and never initializes submodules. Local sources use an independent file transport. Actual depth is checked against the graph; a short history may be complete. Both phases and proof share the 10-minute deadline. An unproven checkout leaves the partial folder for inspection, without opening it or adding it to Recents. Retry manually with a new absent destination after resolving the cause. Success reports actual shallow/full history, branch scope and no LFS download; the initial automatic status is guarded or visibly unavailable if filters/attributes cannot be proven safe.
+
 ### Repository tabs
 
 - Opening the first repository creates a tab. Click **"+"** on the tab row or press
@@ -98,6 +104,28 @@ new destination.
   on the start screen.
 
 If an action cannot proceed (for example, all 12 slots are used, or a write is still running), the window shows a notice explaining why. Close a tab before opening a thirteenth different repository, or wait for the write before closing a busy tab. Use × to dismiss the notice; you do not need the status bar to find the reason. Routine background checks do not raise these notices.
+
+### Working trees
+
+In an open repository choose **Действия → Рабочие деревья** (Actions → Working trees). The table shows current, main and linked trees, path, branch/OID and state. Open selects the exact working copy (or its existing tab); refresh reloads the registry. To add a tree, select a free existing local branch or detached with a full local commit OID, enter an absolute absent destination outside working trees and Git metadata, click **Добавить рабочее дерево** and confirm. No branch is created from the folder name.
+
+To remove a linked tree, close its tab, select its row and click **Удалить выбранное дерево**. Confirmation warns that the directory is deleted, but the branch and commits are retained. Only a proven clean, accessible, unlocked linked tree without untracked/ignored data, nested repositories or submodules may be removed; a detached OID needs a stable named ref. The main tree and locked/prunable/unavailable or uncertain trees cannot be removed. No force/prune/move/repair or cleanup of someone else's files.
+
+### Submodules
+
+**Действия → Подмодули** (Actions → Submodules) lists direct gitlinks from HEAD and the index, including mismatches and conflict stages. Select a row and click **Проверить выбранный** (Inspect selected); only the selected module is checked, showing its own HEAD and the pinned stage-0 OID. **Открыть** opens the exact already initialized module in a separate tab. **Перейти к закреплённому коммиту** (Check out pinned commit) explicitly checks out a clean module to the exact local commit from the superproject's index, provided the object exists and the previous detached commit is retained by a named ref. The superproject index/HEAD and neighboring modules are preserved. No initialization, fetching, recursion or staging of the parent gitlink. Uninitialized, dirty, nested, conflicted or uncertain modules require inspection.
+
+### Git Config
+
+**Действия → Git Config** shows common-local configuration and actual effective values separately, including inheritance/overrides in linked trees. Only diff.context (0–99) and log.date (short, iso, iso-strict, relative) are editable. Select the key and value, choose Add/Change or **Снять локальное значение** (Unset local value), and confirm the common scope. Unsetting returns to inheritance; another effective override can remain. Duplicate, empty or unsupported local values, a stale snapshot or config.lock block writes. Other keys, refs, index and working files are preserved. Affected common-directory views reread their state. The **Имя и email (Git Identity)…** button opens the existing Identity dialog.
+
+### Root .gitignore editor
+
+**Действия → Редактор .gitignore** edits only the active tree's root file. If absent, enter the rules and explicitly click **Создать .gitignore** (Create .gitignore); otherwise click Save. Ordinary UTF-8 and UTF-8 BOM, original line endings and trailing newline are preserved; up to 256 KiB and 10,000 lines. Saving never stages the file. Enter a relative path and click **Проверить путь** (Check path): the result uses saved rules, showing tracked paths, negative-rule inclusion or no matching rule separately. If another process changed/created the file, the write is refused and your draft remains; reread explicitly. Nested ignore files, links and arbitrary files are not edited.
+
+### Git LFS
+
+**Действия → Git LFS** shows locally indexed paths with the filter=lfs attribute, payload SHA-256, size, state and the separate client's version. Browsing does not require the LFS client; the writer was verified with LFS 3.8.1. Select a file and click **Проверить выбранный файл** (Inspect selected file): the pointer, cache and current context are checked without downloading. If the canonical unchanged pointer and standard local cache are proven, **Восстановить из локального LFS** (Restore from local LFS) confirms and verifies payload SHA-256 and size up to 256 MiB before replacing only that file. Index, HEAD, neighbors and cache stay unchanged. A corrupt hash, unsupported pointer, missing client/cache, custom/linked checkout or changed context allows overview only. The app does not install LFS, stage, fetch/push/track or invoke native LFS checkout. Inspect changes manually before later Git operations; the external filter is not invoked by automatic local refresh.
 
 ### Favorite repositories
 
@@ -866,7 +894,7 @@ invoke Git repeatedly.
 
 ## 18. Limitations
 
-See [Known 0.8.0 limitations](README.en.md#known-080-limitations) for the full list.
+See [Known 0.9.0 limitations](README.en.md#known-090-limitations) for the full list.
 Pull uses fast-forward only. Partial Stage and Unstage operate on whole hunks.
 The built-in conflict editor and owned interactive Rebase/Bisect manage only the
 proven workflows described above; unsupported files and other Git operations use

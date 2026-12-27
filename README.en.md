@@ -9,15 +9,17 @@ The application opens up to 12 local working copies in tabs and shows local and
 remote-tracking branch history, commit details, diffs and working directory state.
 Common everyday operations are available without a terminal.
 
-> v0.8.0 installer for Windows x64: [GitVisualizer-Setup-0.8.0-x64.exe](https://github.com/mxim118/Git-visualizer/releases/download/v0.8.0/GitVisualizer-Setup-0.8.0-x64.exe) (the link becomes available when the release is published).
+> v0.9.0 installer for Windows x64: [GitVisualizer-Setup-0.9.0-x64.exe](https://github.com/mxim118/Git-visualizer/releases/download/v0.9.0/GitVisualizer-Setup-0.9.0-x64.exe) (the link becomes available when the release is published).
 
-**New in v0.8.0:** [interactive Rebase and Squash/Fixup](USER_GUIDE.en.md#interactive-rebase-and-squashfixup-groups) with explicit ordering and confirmed group messages, a [built-in conflict editor](USER_GUIDE.en.md#built-in-conflict-editor) with separate Save and Stage, and [manual Git Bisect](USER_GUIDE.en.md#manual-git-bisect) with real checkout, good/bad/skip marks and guarded return. Owned stopped operations can be recovered after reopening only when their actual context is proven; unknown workflows do not gain write permission.
+**New in v0.9.0:** [worktree management](USER_GUIDE.en.md#working-trees), [direct initialized submodules](USER_GUIDE.en.md#submodules), [restricted Git Config](USER_GUIDE.en.md#git-config), [root .gitignore editor](USER_GUIDE.en.md#root-gitignore-editor), [local Git LFS](USER_GUIDE.en.md#git-lfs), and [advanced Clone](USER_GUIDE.en.md#advanced-clone) with branch, depth and branch scope. LFS is optional; the advanced workflow never downloads LFS payloads or runs unverified filters/hooks. File saves do not stage files.
+
+**Since v0.8.0:** [interactive Rebase and Squash/Fixup](USER_GUIDE.en.md#interactive-rebase-and-squashfixup-groups) with explicit ordering and confirmed group messages, a [built-in conflict editor](USER_GUIDE.en.md#built-in-conflict-editor) with separate Save and Stage, and [manual Git Bisect](USER_GUIDE.en.md#manual-git-bisect) with real checkout, good/bad/skip marks and guarded return. Owned stopped operations can be recovered after reopening only when their actual context is proven; unknown workflows do not gain write permission.
 
 **Fixed in v0.7.2:** manual branch, tag, index, commit, Stash, Git operation and configuration actions no longer mistake an in-progress local refresh for a competing write. The original interaction can wait up to 12 seconds before its normal confirmations and safety checks; an unknown or changed context cancels it. [Details](USER_GUIDE.en.md#automatic-local-refresh).
 
 **Fixed in v0.7.1:** regular Push and Push tag are no longer rejected as a network conflict merely because a local refresh is running. The original manual request can wait for up to 12 seconds and run once if its context is unchanged; it can also be cancelled. Actual competing operations are not queued. [Details](USER_GUIDE.en.md#fetch-pull-push).
 
-Versions v0.7.1 and v0.7.2 have their own Git tags but were not published as separate GitHub Releases. Both fixes are included in v0.8.0.
+Versions v0.7.1 and v0.7.2 have their own Git tags but were not published as separate GitHub Releases. Both fixes are included in v0.8.0 and later versions.
 
 ## Features
 
@@ -27,6 +29,8 @@ Versions v0.7.1 and v0.7.2 have their own Git tags but were not published as sep
 - shared Actions menu and keyboard shortcuts for opening, closing, switching tabs, refreshing and searching;
 - modeless in-memory Git command journal (up to 500 records), current-tab/all-session filters, manual/background source, outcome and safe descriptions without raw argv or output;
 - clone a repository from a URL or local path into a new folder, then open it and list it in Recent;
+- worktrees: list/open/add/remove safe linked trees; direct initialized submodules: inspect/open and local pinned checkout;
+- restricted common-local Git Config; protected root .gitignore editor and local Git LFS pointer overview/restore; advanced Clone with branch/depth/scope;
 - create a new regular non-bare repository without an initial commit (Init Repository);
 - history of all local and remote-tracking branches, tags and `HEAD` in topological order, configurable load limit with loading of older history;
 - interactive graph: root, regular and merge commits, local/remote branch and tag labels, current branch highlight, wheel zoom, panning, "Fit graph"; large histories are built in chunks without blocking the window;
@@ -65,8 +69,8 @@ Starting with **v0.8.0**, the application is distributed only as a Windows 10/11
 installed separately and available in `PATH` (<https://git-scm.com/downloads>);
 the installer does not include Git. System Python is not required.
 
-1. Once [release v0.8.0](https://github.com/mxim118/Git-visualizer/releases/tag/v0.8.0) is published, download
-   [`GitVisualizer-Setup-0.8.0-x64.exe`](https://github.com/mxim118/Git-visualizer/releases/download/v0.8.0/GitVisualizer-Setup-0.8.0-x64.exe) from **Assets**.
+1. Once [release v0.9.0](https://github.com/mxim118/Git-visualizer/releases/tag/v0.9.0) is published, download
+   [`GitVisualizer-Setup-0.9.0-x64.exe`](https://github.com/mxim118/Git-visualizer/releases/download/v0.9.0/GitVisualizer-Setup-0.9.0-x64.exe) from **Assets**.
 2. Run the installer, choose English or Russian and the installation folder.
    By default, it installs for the current user in
    `%LOCALAPPDATA%\Programs\GitVisualizer` without requiring administrator rights.
@@ -139,6 +143,8 @@ The tests use the Qt `offscreen` platform, so no windows open during the run.
   Squash/Fixup messages, separate conflict Save and Stage, manual Bisect checkout
   and restoration, and stale-context/foreground guards.
 
+- v0.9.0 covers physical worktree/submodule boundaries, restricted configuration and protected .gitignore/LFS I/O, advanced Clone and default Clone regressions on current and minimum Git. Tests use disposable repositories; external authentication, physical DPI and installer smoke are separate checks.
+
 ## Building the Windows application
 
 Building requires x64 Python (3.12+), PyInstaller from the dev dependencies, and a
@@ -156,13 +162,13 @@ without removing it from the surrounding files. Then compile the installer using
 `installer\GitVisualizer.iss` (use the full path to `ISCC.exe` if it is not in `PATH`):
 
 ```powershell
-ISCC.exe --define=AppVersion=0.8.0 installer\GitVisualizer.iss
+ISCC.exe --define=AppVersion=0.9.0 installer\GitVisualizer.iss
 ```
 
 The `--define` option passes the version to the compiler ([Inno Setup documentation](https://jrsoftware.org/inno-setup/documentation/topic_isppcc.htm)).
-The compiler output is `dist\GitVisualizer-Setup-0.8.0-x64.exe`. The script
+The compiler output is `dist\GitVisualizer-Setup-0.9.0-x64.exe`. The script
 checks that the complete onedir build exists and packages it in full. The
-intended v0.8.0 release asset is the installer, not a ZIP. The `build\` and
+intended v0.9.0 release asset is the installer, not a ZIP. The `build\` and
 `dist\` directories are ignored by Git; Git 2.23+ in `PATH` is still required.
 
 The installer is separate from PyInstaller's `--onefile` application mode,
@@ -170,7 +176,7 @@ which is intentionally not used because some machines report "Could not create
 temporary directory". The installed onedir application does not extract files at
 startup. The application uses the standard PyInstaller icon.
 
-## Known 0.8.0 limitations
+## Known 0.9.0 limitations
 
 - **Tabs exist only for the current session.** At most 12; closing a tab with a draft requires confirmation, and a tab with a running write cannot be closed. Closing a view never aborts an in-progress Git operation.
 - **Drag and drop opens local working-copy directories only**, not files, URLs, UNC or network folders. More than 12 items rejects the whole batch; no staging, cloning, initialization or copying occurs.
@@ -217,7 +223,12 @@ startup. The application uses the standard PyInstaller icon.
 - **Commit and branch comparison** is limited to 10,000 files, and side-by-side diff
   to 20,000 displayed rows (including hunk headers). Binary, truncated or ambiguous diffs and pure renames/copies without
   hunks retain the unified view with a reason. No three-way merge-base comparison.
-- **Creating/removing worktrees and managing submodules** are out of scope. Existing linked worktrees can be opened in separate tabs.
+- **Worktrees:** add a free existing local branch or a proven detached commit; remove only a closed, clean, unlocked linked tree without local data, ignored files or gitlinks; detached removal requires a stable named ref. No force/prune/move/repair.
+- **Submodules:** only already initialized direct modules; inspect and explicitly check out the parent index's exact stage-0 commit locally. No recursive operations, initialization, fetching or staging the parent link. Reset/Partial Stage protections remain.
+- **Git Config:** only common-local diff.context (0–99) and log.date (short/iso/iso-strict/relative); actual effective overrides are shown separately. Unknown, empty or duplicate local values refuse writes; Git Identity remains separate.
+- **Root .gitignore editor:** one root file only, 256 KiB/10,000 lines, preserved UTF-8/BOM/EOL and original file identity; safe save/create, never automatically Stage. A changed external file retains the draft and refuses overwrite.
+- **Git LFS:** overview even without the separate client; tested LFS 3.8.1. Restore one canonical unchanged pointer from its verified standard local cache, up to 256 MiB with SHA-256 and size verification. No fetching, uploading, tracking rules, native LFS checkout or changes to the index/cache. Linked/custom/unproven checkout permits overview only.
+- **Advanced Clone:** branch/depth/scope and protected local checkout in a new physical Windows destination, SHA-1, bounded proof (10,000 tree paths). No recursive/partial/mirror options, hidden LFS downloads, or unverified filters/templates/hooks; ambiguous paths/config/storage/objects refuse. Partial destinations are kept and not opened or added to Recents. Default Clone is unchanged.
 - **Bare repositories are not supported** — the application reports this and does not open
   them as workspaces. A bare repository can be a Clone source or a remote.
 - **Git 2.23.0 remains supported.** The earlier HEAD-decoration, invalid Partial Stage
@@ -251,7 +262,8 @@ startup. The application uses the standard PyInstaller icon.
   `docs/specs/v0.4.0/TECH_SPEC.md`, `docs/specs/v0.5.0/TECH_SPEC.md`,
   `docs/specs/v0.6.0/TECH_SPEC.md`, `docs/specs/v0.7.0/TECH_SPEC.md`,
   `docs/specs/v0.7.0/MANUAL-CHECK.md`, `docs/specs/v0.8.0/TECH_SPEC.md`,
-  `docs/specs/v0.8.0/MANUAL-CHECK.md`, `docs/PROJECT_STATUS.md`, `docs/DECISIONS.md`, `docs/VERIFICATION.md`,
+  `docs/specs/v0.8.0/MANUAL-CHECK.md`, `docs/specs/v0.9.0/TECH_SPEC.md`,
+  `docs/specs/v0.9.0/MANUAL-CHECK.md`, `docs/PROJECT_STATUS.md`, `docs/DECISIONS.md`, `docs/VERIFICATION.md`,
   `docs/REFERENCE.md`) live in a separate `docs/` repository (decision 64): the `docs/`
   directory is excluded from the main repository and is not shipped.
 
