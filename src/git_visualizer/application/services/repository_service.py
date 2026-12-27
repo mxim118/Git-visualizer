@@ -119,6 +119,35 @@ class RepositoryService:
             head_commit=root_git.get_head_commit(),
         )
 
+    def list_worktrees(self, location: RepositoryLocation):
+        """Read the repository-owned registry, never a UI-provided Git directory."""
+        self.verify_location(location)
+        result = self._git_repository_factory(location.worktree.path).list_worktrees(timeout=30)
+        if result.source != location:
+            raise RepositoryLocationChangedError("Repository location changed", path=location.worktree.path)
+        return result
+
+    def prepare_worktree_add(self, location, snapshot, *, target, branch, oid):
+        self.verify_location(location)
+        if snapshot.source != location:
+            raise RepositoryLocationChangedError("Repository location changed", path=location.worktree.path)
+        return self._git_repository_factory(location.worktree.path).prepare_worktree_add(
+            snapshot, target=target, branch=branch, oid=oid, timeout=30)
+
+    def prepare_worktree_remove(self, location, snapshot, *, entry):
+        self.verify_location(location)
+        if snapshot.source != location:
+            raise RepositoryLocationChangedError("Repository location changed", path=location.worktree.path)
+        return self._git_repository_factory(location.worktree.path).prepare_worktree_remove(
+            snapshot, entry=entry, timeout=30)
+
+    def apply_worktree(self, location, plan, *, pre_write_check):
+        self.verify_location(location)
+        if plan.snapshot.source != location:
+            raise RepositoryLocationChangedError("Repository location changed", path=location.worktree.path)
+        return self._git_repository_factory(location.worktree.path).apply_worktree(
+            plan, timeout=120, pre_write_check=pre_write_check)
+
     def open_context(self, path: str | os.PathLike[str]) -> OpenedRepository:
         return self.context_for(self.open_repository(path))
 

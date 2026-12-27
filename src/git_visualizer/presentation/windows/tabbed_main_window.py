@@ -1,6 +1,7 @@
 """One application window with independent, owner-bound repository panes."""
 
 from pathlib import Path
+from os.path import normcase
 from collections.abc import Callable
 
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer
@@ -469,9 +470,29 @@ class TabbedMainWindow(QMainWindow):
             return False
         return self.request_open(entry.path, favorite=entry)
 
+    def can_remove_worktree(self, location):
+        if self._pending_open or self.drop_in_progress or self._closing_requested:
+            return False
+        for pane in self._tabs:
+            other = pane.controller.location
+            if other and (other.worktree.key == location.worktree.key
+                          or other.worktree.path == location.worktree.path):
+                return False
+        return True
+
+    def invalidate_worktree_views(self, source_pane):
+        source = source_pane.controller.location
+        if source is None:
+            return
+        for pane in self._tabs:
+            other = pane.controller.location
+            if (pane is not source_pane and other and other.common_dir.key == source.common_dir.key
+                    and pane._worktrees_dialog is not None):
+                pane._worktrees_dialog.deactivate()
+
     def request_open(
         self, path: str, *, favorite: FavoriteRepository | None = None,
-        drop: DropProgress | None = None,
+        drop: DropProgress | None = None, expected_location=None, origin_guard=None,
     ) -> bool:
         """Shared opening entry for picker, favorites, recents and queued drop."""
         if self._pending_open or self._closing_requested or self._drop_progress is not drop:
@@ -495,6 +516,15 @@ class TabbedMainWindow(QMainWindow):
             # Do not adopt or select a different pane inside their nested loop.
             if drop is not None and QApplication.activeModalWidget() is not None:
                 QTimer.singleShot(100, lambda: deliver(result, failed=failed))
+                return
+            # A registry row names one physical Git worktree, not a generic
+            # folder picker. A changed/missing row must never open a different
+            # repository or present an Init offer.
+            if expected_location is not None and (
+                    failed or result.location != expected_location or
+                    origin_guard is not None and not origin_guard()):
+                self._finish_open()
+                self._open_problem("Рабочее дерево или исходная вкладка изменились. Обновите список.")
                 return
             # Keep the pre-existing picker/Init-offer lifecycle intact.
             if drop is None:
@@ -536,6 +566,13 @@ class TabbedMainWindow(QMainWindow):
     def _candidate_ready(self, result: OpenedRepository, *, favorite: FavoriteRepository | None = None):
         if self._closing_requested:
             return None, "приложение закрывается", False
+        loc = result.location
+        resources = (f"worktree:{loc.worktree.key}", f"git-common:{loc.common_dir.key}",
+                     f"destination:{normcase(str(loc.worktree.path))}")
+        if any(task.writing and task.name == "worktree-write"
+               for task in self.runner.blocking_tasks(resources)):
+            self._open_problem("В этом репозитории выполняется изменение рабочих деревьев. Повторите открытие.")
+            return None, "изменение рабочих деревьев", False
         favorite = favorite or self._settings.favorite_for_path(str(result.location.worktree.path))
         if favorite is not None and favorite not in self._settings.favorite_repositories():
             self.sync_favorites()

@@ -11,6 +11,7 @@ from typing import Protocol
 from git_visualizer.domain.enums import IdentityField, IdentityScope
 from git_visualizer.domain.models.discard import DiscardState
 from git_visualizer.domain.models.repository_location import RepositoryLocation
+from git_visualizer.domain.models.worktree import WorktreeEntry, WorktreeSnapshot, WorktreeAddPlan, WorktreeRemovePlan
 from git_visualizer.domain.models.local_refresh import LocalRefs
 from git_visualizer.domain.models.manual_write import ManualWriteEvidence
 from git_visualizer.domain.models.auto_fetch import AutoFetchEvidence
@@ -48,6 +49,19 @@ class GitRepositoryPort(Protocol):
     def get_toplevel(self) -> Path: ...
 
     def get_repository_location(self) -> RepositoryLocation: ...
+
+    def list_worktrees(self, *, timeout: float = 30) -> WorktreeSnapshot: ...
+
+    def prepare_worktree_add(self, expected: WorktreeSnapshot, *, target: str,
+                             branch: str | None, oid: str | None,
+                             timeout: float = 30) -> WorktreeAddPlan: ...
+
+    def prepare_worktree_remove(self, expected: WorktreeSnapshot, *, entry: WorktreeEntry,
+                                timeout: float = 30) -> WorktreeRemovePlan: ...
+
+    def apply_worktree(self, plan: WorktreeAddPlan | WorktreeRemovePlan, *,
+                       timeout: float = 120, pre_write_check: Callable[[], object] | None = None
+                       ) -> WorktreeSnapshot: ...
 
     def local_refresh_view(self) -> 'GitRepositoryPort': ...
 

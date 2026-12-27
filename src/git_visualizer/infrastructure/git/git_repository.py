@@ -1621,6 +1621,25 @@ class GitRepository:
             raise RuntimeError("Not a guarded local view")
         self._local_refresh_reader.finish()
 
+    def list_worktrees(self, *, timeout=30):
+        from git_visualizer.infrastructure.git.worktrees import WorktreeStorage
+        return WorktreeStorage(self._runner, self._path).list(timeout=timeout)
+
+    def prepare_worktree_add(self, expected, *, target, branch=None, oid=None, timeout=30):
+        from git_visualizer.infrastructure.git.worktrees import WorktreeStorage
+        return WorktreeStorage(self._runner, self._path).prepare_add(
+            expected, target=target, branch=branch, oid=oid, timeout=timeout)
+
+    def prepare_worktree_remove(self, expected, *, entry, timeout=30):
+        from git_visualizer.infrastructure.git.worktrees import WorktreeStorage
+        return WorktreeStorage(self._runner, self._path).prepare_remove(
+            expected, entry=entry, timeout=timeout)
+
+    def apply_worktree(self, plan, *, timeout=120, pre_write_check=None):
+        from git_visualizer.infrastructure.git.worktrees import WorktreeStorage
+        return WorktreeStorage(self._runner, self._path).apply(
+            plan, timeout=timeout, pre_write_check=pre_write_check)
+
     def get_repository_location(self):
         from git_visualizer.infrastructure.git.repository_location import read_location
 

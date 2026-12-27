@@ -106,6 +106,7 @@ from .reset_flow import ResetFlow
 from .rebase_flow import RebaseFlow
 from .tree_flow import TreeFlow
 from .snapshot_file_flow import SnapshotFileFlow
+from .worktree_flow import WorktreeFlow
 from git_visualizer.application.services.snapshot_service import SnapshotService
 
 
@@ -215,7 +216,7 @@ _REMOTE_STALE_TEXT = (
 )
 
 
-class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QObject):
+class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, WorktreeFlow, QObject):
     """Фоновые операции открытия и обновления репозитория.
 
     Один экземпляр на главное окно. Ожидаемые отказы приходят сигналами
@@ -434,6 +435,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         self._historical_diff_pending = None
 
         self._confirmed_write_name = None
+        self._init_worktrees()
         self._branch_review_kind = None
         self._branch_review_view = self._branch_review_request = 0
         self._branch_review_target = self._branch_review_ticket = None
@@ -658,6 +660,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         self.close_reflog(self._reflog_view)
         self.close_repository_tree(self._tree_view)
         self.close_snapshot_file(self._snapshot_file_view)
+        self.cancel_worktree_view()
         self._snapshot_file_sources(None)
         self._set_location(None)
         self.recovery_read_failed = False
@@ -1122,6 +1125,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, QO
         self.close_reflog(self._reflog_view)
         self.close_repository_tree(self._tree_view)
         self.close_snapshot_file(self._snapshot_file_view)
+        self.cancel_worktree_view()
         self._snapshot_file_sources(None)
         self._set_location(None)
         self.recovery_read_failed = False

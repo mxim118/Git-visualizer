@@ -534,6 +534,7 @@ class MainWindow(QMainWindow):
         self._conflict_editor = None
         self._edited_conflict_proof = None
 
+        self._worktrees_dialog = None
         self._manual_gate = ManualActionGate(self, self._controller)
         self._controller.foreground_action_dispatch = self._manual_gate.run
         self._controller.remote_request_guard = self._remote_request_still_visible
@@ -546,6 +547,32 @@ class MainWindow(QMainWindow):
     def _active_tab(self) -> bool:
         return self._tab_host is None or self._tab_host.is_interactive(self)
 
+    def _open_worktrees(self):
+        from git_visualizer.presentation.dialogs.worktrees_dialog import WorktreesDialog
+        from shiboken6 import isValid
+
+        if not self._active_tab() or self._tab_host is None:
+            return
+        if self._worktrees_dialog is not None and isValid(self._worktrees_dialog):
+            if self._worktrees_dialog.isVisible():
+                self._worktrees_dialog.raise_()
+                return
+            if self._controller.worktree_busy:
+                self.action_problem("Дождитесь завершения операции с рабочими деревьями.")
+                return
+        view = self._controller.new_worktree_view()
+        if view is None:
+            self.action_problem("Рабочие деревья пока недоступны. Повторите после завершения операции.")
+            return
+        dialog = self._worktrees_dialog = WorktreesDialog(self, view)
+        def closed(_result):
+            if self._worktrees_dialog is dialog:
+                self._worktrees_dialog = None
+            dialog.deleteLater()
+        dialog.finished.connect(closed)
+        dialog.show()
+        dialog.load()
+
     def _defer_tab_message(self, callback) -> None:
         self._tab_notifications.append(callback)
         self._tab_host.mark_attention(self)
@@ -557,6 +584,8 @@ class MainWindow(QMainWindow):
         self.cancel_manual_action("Вкладка переключена. Ручной запрос отменён.")
         self._controller.cancel_pending_remote("Вкладка переключена. Повторите действие в нужной вкладке.")
         self._tab_hidden_dialogs.clear()
+        if self._worktrees_dialog is not None:
+            self._worktrees_dialog.deactivate()
         if self._conflict_editor:
             self._conflict_editor.permit.clear()
         visible = tuple(dialog for dialog in self.findChildren(QDialog) if dialog.isVisible())
