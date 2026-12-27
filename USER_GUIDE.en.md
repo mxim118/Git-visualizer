@@ -2,17 +2,24 @@
 
 > Russian version: [USER_GUIDE.md](USER_GUIDE.md)
 
-This guide covers Git Visualizer **v0.8.0**. The [README](README.en.md#installation) explains how to use the portable build or run from source.
+This guide covers Git Visualizer **v0.8.0**. The [README](README.en.md#installation) explains how to install the application or run it from source.
 
 > Note: the application interface is currently in Russian. Interface element names in this
 > guide are English translations of the Russian labels.
 
 ## 1. Before you start
 
-- The application runs on Windows 10/11 x64. Git 2.23 or newer is required in `PATH`; Python
-  is not needed for the ready-made build.
-- Download the portable Windows ZIP from **Assets** on the [v0.8.0 release page](https://github.com/mxim118/Git-visualizer/releases/tag/v0.8.0).
-  Extract the archive and run `GitVisualizer.exe` from the `GitVisualizer` folder.
+- The application runs on Windows 10/11 x64. Git 2.23 or newer must be installed
+  separately and available in `PATH`; it is not included in the installer.
+  Python is not needed for the ready-made application.
+- Once [release v0.8.0](https://github.com/mxim118/Git-visualizer/releases/tag/v0.8.0) is published, download
+  [`GitVisualizer-Setup-0.8.0-x64.exe`](https://github.com/mxim118/Git-visualizer/releases/download/v0.8.0/GitVisualizer-Setup-0.8.0-x64.exe) from **Assets**.
+  Run the installer and choose a language and installation folder. By default,
+  it installs for the current user without requiring administrator rights in
+  `%LOCALAPPDATA%\Programs\GitVisualizer`.
+- Choose shortcuts (Start menu is selected by default; desktop is optional).
+  When installation finishes, launch Git Visualizer using a shortcut or
+  `GitVisualizer.exe` from the installation folder.
 - On startup the application checks Git. If Git is not found or its version is lower than
   2.23, the start screen shows a message offering to install or update Git
   (<https://git-scm.com/downloads>). The application does not close in that case.
@@ -20,6 +27,15 @@ This guide covers Git Visualizer **v0.8.0**. The [README](README.en.md#installat
   use Git's standard authentication (SSH, Git Credential Manager, credential helpers).
   [Automatic Fetch](#automatic-fetch) is separate, off by default, and restricted to
   verified non-interactive transport.
+
+### Uninstalling the application
+
+Close Git Visualizer. In Windows Settings, select **Apps** → **Installed apps**
+(Windows 10: **Apps & features**), then Git Visualizer → **Uninstall**.
+The installed program files and shortcuts are removed. Git and your repositories
+outside the installation folder are preserved; settings, logs and Git operation
+recovery data are stored separately. Uninstalling the application does not abort
+or finish in-progress Git operations.
 
 ### If you downloaded the whole repository
 
@@ -854,5 +870,5 @@ See [Known 0.8.0 limitations](README.en.md#known-080-limitations) for the full l
 Pull uses fast-forward only. Partial Stage and Unstage operate on whole hunks.
 The built-in conflict editor and owned interactive Rebase/Bisect manage only the
 proven workflows described above; unsupported files and other Git operations use
-external means. Physical display/DPI, packaged EXE without system Python, and external
-Git authentication are outside the automated checks.
+external means. Physical display/DPI, installation and uninstallation, the installed
+helper without system Python, and external Git authentication are outside the automated checks.

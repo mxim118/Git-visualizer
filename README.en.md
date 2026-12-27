@@ -9,7 +9,7 @@ The application opens up to 12 local working copies in tabs and shows local and
 remote-tracking branch history, commit details, diffs and working directory state.
 Common everyday operations are available without a terminal.
 
-> [Download the v0.8.0 portable build for Windows x64 (ZIP)](https://github.com/mxim118/Git-visualizer/releases/tag/v0.8.0)
+> v0.8.0 installer for Windows x64: [GitVisualizer-Setup-0.8.0-x64.exe](https://github.com/mxim118/Git-visualizer/releases/download/v0.8.0/GitVisualizer-Setup-0.8.0-x64.exe) (the link becomes available when the release is published).
 
 **New in v0.8.0:** [interactive Rebase and Squash/Fixup](USER_GUIDE.en.md#interactive-rebase-and-squashfixup-groups) with explicit ordering and confirmed group messages, a [built-in conflict editor](USER_GUIDE.en.md#built-in-conflict-editor) with separate Save and Stage, and [manual Git Bisect](USER_GUIDE.en.md#manual-git-bisect) with real checkout, good/bad/skip marks and guarded return. Owned stopped operations can be recovered after reopening only when their actual context is proven; unknown workflows do not gain write permission.
 
@@ -17,7 +17,7 @@ Common everyday operations are available without a terminal.
 
 **Fixed in v0.7.1:** regular Push and Push tag are no longer rejected as a network conflict merely because a local refresh is running. The original manual request can wait for up to 12 seconds and run once if its context is unchanged; it can also be cancelled. Actual competing operations are not queued. [Details](USER_GUIDE.en.md#fetch-pull-push).
 
-**New in v0.7.0:** independent [repository tabs](USER_GUIDE.en.md#repository-tabs), [automatic local refresh](USER_GUIDE.en.md#automatic-local-refresh), [keyboard shortcuts](USER_GUIDE.en.md#17-keyboard-shortcuts), and a [safe Git command journal](USER_GUIDE.en.md#git-command-journal). Favorites are independent of Recent, and you can [drag and drop folders](USER_GUIDE.en.md#drag-and-drop-folders) from Explorer. [Automatic Fetch](USER_GUIDE.en.md#automatic-fetch) is off by default and requires separate consent for a verified working copy and remote; it never pulls, pushes, prunes or changes local branches.
+Versions v0.7.1 and v0.7.2 have their own Git tags but were not published as separate GitHub Releases. Both fixes are included in v0.8.0.
 
 ## Features
 
@@ -59,15 +59,32 @@ Detailed usage is described in the [user guide](USER_GUIDE.en.md).
 
 ## Installation
 
-### Ready-made build (portable folder)
+### Installing the ready-made application
 
-The **v0.8.0** portable build for Windows 10/11 x64 comes as a `.zip` archive.
-It requires Git 2.23+ in `PATH`; a system Python installation is not needed for the portable build.
+Starting with **v0.8.0**, the application is distributed only as a Windows 10/11 x64 installer. You need Git 2.23 or newer
+installed separately and available in `PATH` (<https://git-scm.com/downloads>);
+the installer does not include Git. System Python is not required.
 
-- open [release v0.8.0](https://github.com/mxim118/Git-visualizer/releases/tag/v0.8.0);
-- download the portable ZIP from **Assets** and unpack it into any folder — it
-  contains the `GitVisualizer` folder with `GitVisualizer.exe`;
-- run `GitVisualizer.exe`; to move it to another machine, copy the whole folder.
+1. Once [release v0.8.0](https://github.com/mxim118/Git-visualizer/releases/tag/v0.8.0) is published, download
+   [`GitVisualizer-Setup-0.8.0-x64.exe`](https://github.com/mxim118/Git-visualizer/releases/download/v0.8.0/GitVisualizer-Setup-0.8.0-x64.exe) from **Assets**.
+2. Run the installer, choose English or Russian and the installation folder.
+   By default, it installs for the current user in
+   `%LOCALAPPDATA%\Programs\GitVisualizer` without requiring administrator rights.
+3. Choose shortcuts: the Start menu shortcut is selected by default; the desktop
+   shortcut is optional. Finish the installation.
+4. Launch Git Visualizer using a selected shortcut or open
+   `%LOCALAPPDATA%\Programs\GitVisualizer\GitVisualizer.exe` (if you changed
+   the location, open `GitVisualizer.exe` in the chosen installation folder).
+
+### Uninstalling the installed application
+
+Close Git Visualizer. In Windows Settings, go to **Apps** → **Installed apps**
+(Windows 10: **Apps & features**), select Git Visualizer and choose **Uninstall**.
+The installed program files and installer-created shortcuts are removed. Your
+Git repositories outside the installation folder and separately installed Git
+are not removed. Settings, logs and Git operation recovery data are stored
+separately; uninstalling the application does not finish Git operations in your
+repositories.
 
 ### From source
 
@@ -124,25 +141,34 @@ The tests use the Qt `offscreen` platform, so no windows open during the run.
 
 ## Building the Windows application
 
-The build is produced with PyInstaller (it is part of the dev dependencies) from the
-repository root:
+Building requires x64 Python (3.12+), PyInstaller from the dev dependencies, and a
+separate Inno Setup installation with support for x64-compatible mode. From the
+repository root with the prepared virtual environment, build the application first:
 
 ```powershell
-pip install -e ".[dev]"
-.venv\Scripts\python.exe -m PyInstaller --noconfirm git_visualizer.spec
+.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean git_visualizer.spec
 ```
 
-The result is the `dist\GitVisualizer\` folder with `GitVisualizer.exe` and auxiliary
-files. Run `dist\GitVisualizer\GitVisualizer.exe`; to move it to another machine with
-Windows 10/11 x64, copy the whole folder. No installer is needed, and the file has neither
-its own icon nor version resources (the standard PyInstaller icon is used). An installed
-Git 2.23+ in `PATH` is still required.
+The result is the complete onedir folder `dist\GitVisualizer\` containing
+`GitVisualizer.exe` and `_internal\`. To test the build locally, run the EXE
+without removing it from the surrounding files. Then compile the installer using
+`installer\GitVisualizer.iss` (use the full path to `ISCC.exe` if it is not in `PATH`):
 
-The single-file mode (`--onefile`) is intentionally not used: it needs to unpack into a
-temporary directory, which on some machines fails with the error "Could not create
-temporary directory". The onedir build does not unpack anything at startup. Start it from
-a normal Explorer window or terminal. To rebuild after changes, just repeat the same
-command; the `build\` and `dist\` directories are in `.gitignore`.
+```powershell
+ISCC.exe --define=AppVersion=0.8.0 installer\GitVisualizer.iss
+```
+
+The `--define` option passes the version to the compiler ([Inno Setup documentation](https://jrsoftware.org/inno-setup/documentation/topic_isppcc.htm)).
+The compiler output is `dist\GitVisualizer-Setup-0.8.0-x64.exe`. The script
+checks that the complete onedir build exists and packages it in full. The
+intended v0.8.0 release asset is the installer, not a ZIP. The `build\` and
+`dist\` directories are ignored by Git; Git 2.23+ in `PATH` is still required.
+
+The installer is separate from PyInstaller's `--onefile` application mode,
+which is intentionally not used because some machines report "Could not create
+temporary directory". The installed onedir application does not extract files at
+startup. The application uses the standard PyInstaller icon.
 
 ## Known 0.8.0 limitations
 
@@ -206,12 +232,12 @@ command; the `build\` and `dist\` directories are in `.gitignore`.
   separate Partial Stage layer.
 - **UI theme and icons are not implemented** (decision 39): built-in styles and text labels
   are used.
-- **The build is a portable folder, not a single `.exe`**; there is no installer and no
-  custom icon. The single-file mode is not used because of the temporary-directory error
-  on some machines (decision 38). Build settings are defined in
-  `git_visualizer.spec` (decision 63).
+- **The application remains an onedir build; the installer is a separate EXE.**
+  The application EXE alone, without `_internal`, is not a working distribution.
+  PyInstaller single-file mode is not used (decision 38); the build is configured
+  in `git_visualizer.spec`, and the installer in `installer\GitVisualizer.iss`.
 - **Manual authentication** uses Git's standard means; the application never asks for or stores passwords, tokens or private keys. Real external GCM/SSH authentication was not re-checked, and they are not permitted for automatic Fetch. The new journal never stores raw secret data; inspect manual error details before sharing them.
-- **Visual GUI checks on a real screen/DPI were not performed.**
+- **Manual installation/uninstallation acceptance and the installed helper smoke on clean Windows without system Python** are separate from the automated and offscreen checks.
 
 ## Documentation
 
