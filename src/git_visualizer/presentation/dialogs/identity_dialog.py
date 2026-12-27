@@ -52,9 +52,6 @@ class IdentityDialog(BusyGuardedDialog):
         self._busy = False
         self._identity: GitIdentity | None = None
 
-        title = QLabel("Git Identity", self)
-        title.setObjectName("identity_title")
-
         hint = QLabel(
             "Local хранится в текущем репозитории и имеет приоритет над Global. "
             "Effective — значения, которые Git применит при создании коммита; "
@@ -147,12 +144,13 @@ class IdentityDialog(BusyGuardedDialog):
         self.status_label.setWordWrap(True)
         self.status_label.hide()
 
-        layout = large_dialog_layout(self, title=title, scrollable=True)
+        layout = large_dialog_layout(self, scrollable=True)
         layout.addWidget(hint)
         layout.addWidget(self.local_group)
         layout.addWidget(self.global_group)
         layout.addWidget(self.effective_group)
         layout.addWidget(self.status_label)
+        layout.addStretch(1)
 
         for edit in (
             self.local_name_edit,

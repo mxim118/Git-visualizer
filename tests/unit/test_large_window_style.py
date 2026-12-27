@@ -1,4 +1,4 @@
-"""Search-card styling is local, with reachable controls and one visible exit."""
+"""Real overlays retain search style; native dialogs have one plain content surface."""
 
 from pathlib import Path
 import os
@@ -11,13 +11,11 @@ from PySide6.QtWidgets import (
     QDialogButtonBox, QFrame, QLabel, QMessageBox, QPushButton, QScrollArea, QWidget,
 )
 
-from git_visualizer.domain.models.git_journal import GitCommandJournal
 from git_visualizer.domain.models.interactive_rebase import RebasePreview, ReplayRow
 from git_visualizer.domain.models.repository_location import DirectoryIdentity, RepositoryLocation
 from git_visualizer.presentation.dialogs.interactive_rebase_dialog import InteractiveRebaseDialog
 from git_visualizer.domain.models import GitOperationKind, GitOperationState, ChangedFile
 from git_visualizer.domain.enums import ConflictType
-from git_visualizer.presentation.dialogs.git_journal_dialog import GitJournalDialog
 from git_visualizer.presentation.dialogs.git_operation_dialog import GitOperationDialog
 from git_visualizer.presentation.dialogs.identity_dialog import IdentityDialog
 from git_visualizer.presentation.dialogs.remote_settings_dialog import RemoteSettingsDialog
@@ -29,6 +27,7 @@ from git_visualizer.presentation.widgets.search_overlay import SearchOverlay
 from git_visualizer.presentation.widgets.window_style import (
     CARD_MARGINS, CARD_SPACING, TITLE_STYLE, WindowMetadata,
 )
+from tests.unit.large_window_samples import NATIVE_NAMES, make_native_sample
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -63,39 +62,50 @@ def settings(parent):
     )
 
 
-@pytest.mark.parametrize("factory", [
-    lambda parent: GitJournalDialog(GitCommandJournal(), lambda: None, parent),
-    lambda parent: GitOperationDialog(parent),
-    lambda parent: IdentityDialog(parent),
-    lambda parent: RemoteSettingsDialog(parent=parent),
-    settings,
-], ids=["journal", "operation", "identity", "remote", "settings"])
-def test_large_native_window_has_card_and_only_native_close(qt_app, factory):
+@pytest.mark.parametrize("name", (*NATIVE_NAMES,"operation-bisect"))
+def test_large_native_window_has_one_native_surface_and_close(qt_app, tmp_path, name):
     parent = QWidget()
     parent.resize(640, 450)
     parent.show()
-    dialog = factory(parent)
+    dialog = make_native_sample(name, parent, tmp_path)
     try:
-        # Force the large preferred size against an edge of the virtual screen.
-        # The same test also runs at 125% / 150% display scaling.
+        # Native title bar remains; do not simulate a workspace overlay inside
+        # a decorated QDialog. Force fitting at all tested logical DPI scales.
         dialog.move(dialog.screen().availableGeometry().right() - 3, 5)
         dialog.show()
         qt_app.processEvents()
-        assert dialog.screen().availableGeometry().contains(dialog.frameGeometry())
-        card = dialog.findChild(QFrame, "large_window_card")
-        assert card is not None and card.isVisible()
-        assert card.layout().getContentsMargins() == CARD_MARGINS
-        assert card.layout().spacing() == CARD_SPACING
-        assert "border-radius: 8px" in card.styleSheet()
-        assert any(label.styleSheet()==TITLE_STYLE for label in card.findChildren(QLabel))
+        assert dialog.screen().availableGeometry().contains(dialog.frameGeometry()), name
+        assert dialog.isWindow() and dialog.windowTitle()
+        assert dialog.findChild(QFrame, "large_window_card") is None
+        assert dialog.findChild(QLabel, "large_window_title") is None
+        assert not any(dialog.findChild(QLabel, object_name) for object_name in
+                       ("identity_title", "remote_settings_title"))
+        assert dialog.styleSheet() == ""
+        assert dialog.layout().getContentsMargins() == CARD_MARGINS
+        assert dialog.layout().spacing() == CARD_SPACING
         assert not any(b.text().strip() in ("Закрыть", "Close", "✕", "×")
                        for b in dialog.findChildren(QPushButton))
         assert bool(dialog.windowFlags() & Qt.WindowType.WindowCloseButtonHint)
+        scroll = dialog.findChild(QScrollArea, "large_window_scroll")
+        for button in dialog.findChildren(QPushButton):
+            if not button.isVisible():
+                continue
+            if scroll is not None and scroll.isAncestorOf(button):
+                scroll.ensureWidgetVisible(button)
+                qt_app.processEvents()
+                assert scroll.viewport().rect().contains(
+                    button.mapTo(scroll.viewport(), button.rect().center())), (name,button.text())
+            else:
+                assert dialog.rect().contains(
+                    button.mapTo(dialog,button.rect().bottomRight())), (name,button.text())
         if isinstance(dialog, SettingsDialog):
             box = dialog.findChild(QDialogButtonBox)
+            assert dialog.isModal()
             assert box.button(QDialogButtonBox.StandardButton.Save).isVisible()
             assert box.button(QDialogButtonBox.StandardButton.Cancel).isVisible()
-            assert dialog.rect().contains(box.geometry().translated(box.parentWidget().pos()))
+            assert dialog.rect().contains(box.mapTo(dialog,box.rect().bottomRight()))
+        elif name == "conflict-editor":
+            assert dialog.windowModality() == Qt.WindowModality.WindowModal
         else:
             assert not dialog.isModal()
         QTest.keyClick(dialog, Qt.Key.Key_Escape)
@@ -129,7 +139,7 @@ def test_large_forms_scroll_without_hiding_actions(qt_app, kind):
         dialog.close()
 
 
-@pytest.mark.parametrize("kind", [SearchOverlay, ComparisonOverlay, FileHistoryOverlay, DiffOverlay])
+@pytest.mark.parametrize("kind", [SearchOverlay, ComparisonOverlay, FileHistoryOverlay])
 def test_large_overlays_share_search_style_and_one_exit_on_small_workspace(qt_app, kind):
     root = QWidget()
     root.resize(720, 460)
@@ -152,6 +162,30 @@ def test_large_overlays_share_search_style_and_one_exit_on_small_workspace(qt_ap
         close_buttons=[b for b in overlay.findChildren(QPushButton)
                        if b.text() in ("Закрыть", "Закрыть сравнение", "✕")]
         assert close_buttons == [overlay.close_button]
+        closed=[]
+        overlay.close_requested.connect(lambda: closed.append(True))
+        overlay.close_button.click()
+        assert closed==[True] and not overlay.isVisible()
+    finally:
+        root.close()
+
+
+def test_embedded_diff_keeps_compact_panel_and_one_accessible_exit(qt_app):
+    root = QWidget()
+    root.resize(720,460)
+    root.show()
+    overlay = DiffOverlay(root)
+    overlay.resize(700,440)
+    try:
+        overlay.show()
+        qt_app.processEvents()
+        assert overlay.layout().getContentsMargins() == (12,10,12,12)
+        assert overlay.layout().spacing() == 6
+        assert "border-radius" not in overlay.styleSheet()
+        assert overlay.close_button.text() == "×"
+        assert overlay.close_button.accessibleName() == "Закрыть diff"
+        assert overlay.close_button.isVisible()
+        assert overlay.rect().contains(overlay.close_button.mapTo(overlay,overlay.close_button.rect().bottomRight()))
         closed=[]
         overlay.close_requested.connect(lambda: closed.append(True))
         overlay.close_button.click()

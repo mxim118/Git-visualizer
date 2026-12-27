@@ -66,9 +66,6 @@ class RemoteSettingsDialog(BusyGuardedDialog):
         self._remotes: tuple[Remote, ...] = ()
         self._busy = False
 
-        title = QLabel("Настройки remote", self)
-        title.setObjectName("remote_settings_title")
-
         hint = QLabel(
             "Remote хранятся в локальной конфигурации Git. Добавлять, изменять "
             "и удалять их можно для любого Git-сервера: поддерживаются HTTPS- "
@@ -126,7 +123,7 @@ class RemoteSettingsDialog(BusyGuardedDialog):
         actions.addWidget(self.edit_button)
         actions.addWidget(self.remove_button)
         actions.addStretch(1)
-        layout = large_dialog_layout(self, title=title)
+        layout = large_dialog_layout(self)
         layout.addWidget(hint)
         layout.addWidget(self.table, 1)
         layout.addLayout(actions)

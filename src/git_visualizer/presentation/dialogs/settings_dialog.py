@@ -49,8 +49,6 @@ class SettingsDialog(QDialog):
         self.setModal(True)
         self.resize(620, 390 if auto_fetch_remotes is not None else 300)
 
-        title = QLabel("Настройки приложения")
-
         hint = QLabel(
             "Лимит загрузки коммитов ограничивает историю, которая загружается "
             "при открытии репозитория и при обновлении. Столько же коммитов "
@@ -142,7 +140,7 @@ class SettingsDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
 
-        layout = large_dialog_layout(self, title=title, scrollable=True, footer=buttons)
+        layout = large_dialog_layout(self, scrollable=True, footer=buttons)
         layout.addWidget(hint)
         layout.addLayout(form)
         layout.addStretch(1)

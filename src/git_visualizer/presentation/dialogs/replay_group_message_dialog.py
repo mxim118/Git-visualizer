@@ -5,7 +5,7 @@ from PySide6.QtWidgets import QDialog, QLabel, QPushButton, QPlainTextEdit
 from git_visualizer.domain.models.interactive_rebase import (
     ReplayAction, message_bytes, native_fixup_message_safe,
 )
-from git_visualizer.presentation.widgets.window_style import large_dialog_layout, action_row
+from git_visualizer.presentation.widgets.window_style import large_dialog_layout, ResponsiveActions
 
 TAIL_WARNING = ("Если после конфликтного объединения останутся только Fixup, эта версия Git "
                 "может изменить нестандартный текст. Continue будет остановлен до записи; "
@@ -25,7 +25,13 @@ class GroupMessageDialog(QDialog):
         source = [rows[step.oid].source_message for step in group.steps
                   if step.action in (ReplayAction.PICK, ReplayAction.SQUASH)]
         self.proposal = "\n\n".join(text for text in source if text is not None)
-        layout = large_dialog_layout(self)
+        self.use_original = QPushButton("Точный исходный текст первого")
+        self.use_original.setEnabled(self.anchor_text is not None)
+        self.use_proposal = QPushButton("Предложенный текст")
+        self.confirm = QPushButton("Подтвердить текст")
+        self.cancel = QPushButton("Отмена")
+        footer = ResponsiveActions((self.use_original, self.use_proposal, self.confirm, self.cancel))
+        layout = large_dialog_layout(self, scrollable=True, footer=footer)
         heading = QLabel("Итоговое сообщение группы: " + " → ".join(step.oid[:10] for step in group.steps))
         heading.setToolTip("\n".join(step.oid for step in group.steps))
         heading.setTextFormat(Qt.TextFormat.PlainText)
@@ -50,21 +56,11 @@ class GroupMessageDialog(QDialog):
         self.count.setWordWrap(True)
         self.count.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.count)
-        actions = action_row()
-        self.use_original = QPushButton("Точный исходный текст первого")
-        self.use_original.setEnabled(self.anchor_text is not None)
-        self.use_proposal = QPushButton("Предложенный текст")
-        self.confirm = QPushButton("Подтвердить текст")
-        self.cancel = QPushButton("Отмена")
-        for button in (self.use_original, self.use_proposal, self.confirm, self.cancel):
-            button.setAutoDefault(False)
-            actions.addWidget(button)
         if self.read_only:
             for button in (self.use_original, self.use_proposal, self.confirm):
                 button.hide()
             self.cancel.setText("Назад")
         self.cancel.setDefault(True)
-        layout.addLayout(actions)
         self.use_original.clicked.connect(lambda: self.editor.setPlainText(self.anchor_text or ""))
         self.use_proposal.clicked.connect(lambda: self.editor.setPlainText(self.proposal))
         self.confirm.clicked.connect(self.approve)

@@ -1,14 +1,16 @@
-"""Shared large-window presentation, based on the commit search card.
+"""Real workspace overlays and native large-dialog layout helpers.
 
-Only explicitly opted-in windows use this local styling. Native dialog chrome,
-modality, confirmation popups and compact input dialogs remain native.
+The search card style belongs to actual overlays inside a workspace. Native
+dialogs keep their OS title bar and ordinary native content, not a second
+card/title pretending to be an overlay. Geometry and dismissal guards are
+independent of these visual styles.
 """
 from math import ceil
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer
-from PySide6.QtGui import QTextOption
+from PySide6.QtGui import QPalette, QTextOption
 from PySide6.QtWidgets import (
-    QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QScrollArea,
+    QDialog, QFrame, QGridLayout, QHBoxLayout, QScrollArea,
     QSizePolicy, QTextEdit, QVBoxLayout, QWidget,
 )
 
@@ -70,44 +72,33 @@ def fit_overlay(overlay, card, *, preferred_width, preferred_min_height):
     card.setMinimumHeight(max(0, min(preferred_min_height, parent.height() - vertical)))
 
 
-def large_dialog_layout(dialog, *, title=None, scrollable=False, footer=None):
-    """Provide the search-style card inside the existing native dialog.
+def large_dialog_layout(dialog, *, scrollable=False, footer=None):
+    """Use one native content surface and the OS title bar.
 
-    The native title-bar close control is kept for modeless viewers; these
-    windows have no second Close button. Apply/Cancel remains a separate choice
-    for edited forms. Scrollable forms keep their full content reachable.
+    No duplicate heading, nested decorative frame, or forced white card on a
+    separate background. Keep existing scroll/fit, native X/Esc and guarded
+    Apply/Cancel behavior. Small dialogs do not use this helper.
     """
     dialog.setProperty("largeWindow", True)
-    dialog.setStyleSheet(
-        'QDialog[largeWindow="true"] { background: #f1f5f9; }'
-    )
-    outer = QVBoxLayout(dialog)
-    outer.setContentsMargins(8, 8, 8, 8)
-    outer.setSpacing(0)
-    card = QFrame(dialog)
-    card.setObjectName("large_window_card")
-    style_card(card)
-    outer.addWidget(card, 1)
-    layout = card_layout(card)
-    if title is None:
-        title = QLabel(dialog.windowTitle(), card)
-        title.setObjectName("large_window_title")
-        title.setTextFormat(Qt.TextFormat.PlainText)
-    title.setWordWrap(True)
-    style_title(title)
-    layout.addWidget(title)
+    layout = QVBoxLayout(dialog)
+    layout.setContentsMargins(*CARD_MARGINS)
+    layout.setSpacing(CARD_SPACING)
     # Own the timer/filter with the dialog. No work occurs on hidden windows.
     _DialogScreenFit(dialog)
     if not scrollable:
         return layout
-    scroll = QScrollArea(card)
+    scroll = QScrollArea(dialog)
     scroll.setObjectName("large_window_scroll")
     scroll.setWidgetResizable(True)
     scroll.setFrameShape(QFrame.Shape.NoFrame)
-    scroll.setStyleSheet("#large_window_scroll { background: #ffffff; border: 0; }")
+    # Match the native dialog palette rather than creating a second white card.
+    scroll.setBackgroundRole(QPalette.ColorRole.Window)
+    scroll.viewport().setBackgroundRole(QPalette.ColorRole.Window)
+    scroll.viewport().setAutoFillBackground(True)
     body = QWidget()
     body.setObjectName("large_window_form")
-    body.setStyleSheet("#large_window_form { background: #ffffff; }")
+    body.setBackgroundRole(QPalette.ColorRole.Window)
+    body.setAutoFillBackground(True)
     inner = QVBoxLayout(body)
     inner.setContentsMargins(0, 0, 0, 0)
     inner.setSpacing(CARD_SPACING)
@@ -194,7 +185,9 @@ class WindowMetadata(QTextEdit):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.setStyleSheet("#window_metadata {background: #ffffff; color: #334155; border: 0;}")
+        palette = self.palette()
+        palette.setColor(QPalette.ColorRole.Base, palette.color(QPalette.ColorRole.Window))
+        self.setPalette(palette)
         self.document().setDocumentMargin(0)
         self.setPlainText(text)
         self.document().documentLayout().documentSizeChanged.connect(self._fit_height)

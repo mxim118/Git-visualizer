@@ -143,16 +143,18 @@ panel back appears in the freed space.
 
 ### Large windows
 
-Search, comparison and file history use the same card design. Their **Close**
-action (**Close comparison** for comparisons) is at the bottom with the
-other actions. The full-size Diff has a close cross in its header. Separate
-large windows (Git command journal, HEAD reflog, Git Identity, remote
-settings, operations and conflicts, commit tree, file/Blame) close with the
-system window cross or Esc; there is no second Close button. A busy operation
-may block closing and explain why. Closing a window does not abort a Git
-operation. Editable settings retain separate **Save** and **Cancel** actions.
-Forms scroll at smaller sizes and long paths/OIDs in viewers wrap without
-altering the selectable text.
+Search, comparison and file history use the same overlay cards inside the
+dimmed workspace. Their **Close** action (**Close comparison** for comparisons)
+is at the bottom; the full-size Diff has a close cross in its panel header.
+Separate large dialogs use ordinary Windows styling with a single native title
+bar and no extra decorative card. Read-only and management windows (Git command
+journal, HEAD reflog, Git Identity, remote settings, operation status, commit
+tree, file/Blame) close with the system window cross or Esc; there is no second
+Close button. A busy operation may block closing and explain why. Closing a
+window does not abort a Git operation. Forms retain meaningful Save, Confirm
+and Cancel actions; the conflict editor also protects its draft. Forms scroll
+at smaller sizes, plan and group-message actions wrap into rows, and long
+paths/OIDs wrap without altering the selectable text.
 
 ## 4. History and graph
 

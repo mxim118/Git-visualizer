@@ -170,7 +170,7 @@ def test_large_tree_snapshot_and_reflog_fit_and_have_one_exit(qt_app, app_settin
     from pathlib import Path
     import os
     from PySide6.QtGui import QFont, QFontDatabase
-    from PySide6.QtWidgets import QFrame, QPushButton
+    from PySide6.QtWidgets import QFrame, QPushButton, QScrollArea
 
     font = qt_app.font()
     fonts = []
@@ -187,13 +187,19 @@ def test_large_tree_snapshot_and_reflog_fit_and_have_one_exit(qt_app, app_settin
         qt_app.processEvents()
         assert dialog.screen().availableGeometry().contains(dialog.frameGeometry())
         card = dialog.findChild(QFrame, "large_window_card")
-        assert card is not None and card.isVisible()
+        assert card is None
+        assert dialog.windowTitle()
+        assert dialog.windowFlags() & Qt.WindowType.WindowCloseButtonHint
         assert not any(b.text().strip() in ("Закрыть", "Close", "✕", "×")
                        for b in dialog.findChildren(QPushButton))
-        for button in card.findChildren(QPushButton):
+        scroll = dialog.findChild(QScrollArea, "large_window_scroll")
+        for button in dialog.findChildren(QPushButton):
             if button.isVisible():
+                if scroll is not None and scroll.widget().isAncestorOf(button):
+                    scroll.ensureWidgetVisible(button)
+                    qt_app.processEvents()
                 assert button.width() >= button.minimumSizeHint().width(), button.text()
-                assert card.rect().contains(button.mapTo(card, button.rect().bottomRight())), button.text()
+                assert dialog.rect().contains(button.mapTo(dialog, button.rect().bottomRight())), button.text()
 
     w=None
     try:
