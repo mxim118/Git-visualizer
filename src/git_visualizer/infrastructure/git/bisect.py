@@ -15,7 +15,9 @@ from git_visualizer.infrastructure.git.replay_receipt import Receipt, _check_pat
 from git_visualizer.infrastructure.git.replay_safety import (
     ReplaySafety, fail, local_environment, require_oid, validate_path,
 )
-from git_visualizer.infrastructure.git.repository_location import read_location
+from git_visualizer.infrastructure.git.repository_location import read_location, read_replay_location
+from git_visualizer.infrastructure.git.snapshot import LocalObjectReader
+from git_visualizer.infrastructure.git.local_refresh_reader import records
 
 MAX_GRAPH = 10000
 MAX_GOODS = 256  # bounded Windows argv
@@ -40,22 +42,46 @@ def _oid(value):
 
 
 class BisectSafety(ReplaySafety):
+    def _read_prefix(self, timeout):
+        # The stronger Bisect proof independently resolves the actual object
+        # directory, rejects all promisor configuration, alternates, grafts,
+        # shallow stores and replacement refs before object reads. No need
+        # for the generic reader to query those same mutable inputs separately.
+        return LocalObjectReader.no_lazy_prefix(self.runner, self.path, min(timeout, 30))
+
+    def _read_location(self):
+        return read_replay_location(self.runner, self.path)
+
     def _config(self):
-        # Reuse names only inside this fresh proof; the digest and actual
-        # effective value checks are identical to the separate read.
         names = self._config_names()
-        prior = super()._config(names=names)
+        groups = (b"core", b"rebase", b"rerere", b"merge", b"filter", b"commit", b"submodule",
+                  b"extensions", b"notes", b"gc", b"maintenance", b"sequence", b"gpg", b"user", b"i18n")
+        bisect_groups = (b"diff", b"bisect", b"checkout", b"pager")
+        pattern = r"^(" + b"|".join((*groups, *bisect_groups)).decode("ascii") + r")[.]"
+        combined = self.raw(["config", "--null", "--get-regexp", pattern], check=False, limit=2*1024**2)
+        if (combined.returncode not in (0, 1)
+                or combined.returncode == 1 and combined.stdout):
+            fail("Cannot verify effective Bisect configuration")
+        # Git -z emits key, optional newline/value, NUL. Keep the exact bytes
+        # and occurrence order of each prior regex (including multiline/empty
+        # values and duplicate keys), so old receipts keep the same digest.
+        base, details = bytearray(), bytearray()
+        for row in records(combined.stdout):
+            group = row.split(b"\n", 1)[0].split(b".", 1)[0]
+            target = base if group in groups else details if group in bisect_groups else None
+            if target is None:
+                fail("Unverified Bisect configuration entry")
+            target.extend(row + b"\0")
+        if len(base) > 1024**2 or len(details) > 1024**2:
+            fail("Oversized effective Bisect configuration")
+        prior = super()._config(names=names, values=bytes(base))
         for raw in names:
             key = raw.decode("utf-8").lower()
             if (key.startswith(("bisect.", "checkout.", "pager."))
                     or key == "alias.bisect"
                     or key.startswith("diff.") and key.endswith((".command", ".textconv"))):
                 fail("Unverified Bisect or checkout configuration")
-        details = self.raw(["config", "--null", "--get-regexp", r"^(diff|bisect|checkout|pager)[.]"],
-                           check=False, limit=1024**2)
-        if details.returncode not in (0, 1):
-            fail("Cannot verify Bisect configuration")
-        return _digest([prior, hashlib.sha256(details.stdout).hexdigest()])
+        return _digest([prior, hashlib.sha256(details).hexdigest()])
 
     def markers(self):
         found = super().markers()
@@ -68,28 +94,37 @@ class BisectSafety(ReplaySafety):
             return found
         return (*found, "REBASE_HEAD")
 
-    def foreign_refs(self):
-        result = self.raw(["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)"]).stdout
-        if result and not result.endswith(b"\n"):
+    def refs_snapshot(self):
+        """One bounded, exact listing for the origin, Bisect and foreign refs.
+
+        The caller passes the immutable rows explicitly within one proof,
+        never stores them on the safety object or across a control boundary.
+        """
+        raw = self.raw(["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)"]).stdout
+        if raw and not raw.endswith(b"\n"):
             fail("Incomplete reference listing")
-        rows = []
-        for line in result.splitlines():
-            fields = line.split(b"\0")
-            if len(fields) != 3 or not fields[0].startswith(b"refs/"):
+        rows = tuple(raw.splitlines())
+        names = set()
+        for row in rows:
+            fields = row.split(b"\0")
+            if (len(fields) != 3 or not fields[0].startswith(b"refs/")
+                    or fields[0] in names or fields[0].startswith(b"refs/replace/")):
                 fail("Unverified reference listing")
             require_oid(fields[1])
-            if not fields[0].startswith(b"refs/bisect/"):
-                rows.append(line)
-        return hashlib.sha256(b"\n".join(rows)).hexdigest()
+            names.add(fields[0])
+        return rows
 
-    def origin(self, branch):
+    @staticmethod
+    def foreign_refs(refs):
+        return hashlib.sha256(b"\n".join(row for row in refs
+                                        if not row.startswith(b"refs/bisect/"))).hexdigest()
+
+    def origin(self, branch, refs):
         self.verify_branch_storage(branch)
-        raw = self.raw(["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", branch],
-                       limit=65536).stdout
-        matches = [line.split(b"\0") for line in raw.splitlines() if line.split(b"\0", 1)[0] == branch.encode()]
+        matches = [row.split(b"\0") for row in refs if row.split(b"\0", 1)[0] == branch.encode()]
         if not matches:
             return None, False
-        if len(matches) != 1 or len(matches[0]) != 3:
+        if len(matches) != 1 or sum(len(value) + 1 for value in matches[0]) > 65536:
             fail("Ambiguous original branch")
         _, oid, sym = matches[0]
         return require_oid(oid), not sym
@@ -266,7 +301,7 @@ class Bisect:
         graph = proof.graph(bad, (good,), initial=True)
         paths = proof.checkout_paths(proof.trees(graph, bad, good, original), verify_blobs=True)
         path_hash = proof.protect_paths(paths)
-        refs = proof.foreign_refs()
+        refs = proof.foreign_refs(proof.refs_snapshot())
         fingerprint = _digest([proof.config, refs, path_hash, tuple(sorted(graph)), branch, original, good, bad])
         preview = BisectPreview(location=proof.location, branch=branch, original_head=original,
                                 good=good, bad=bad, count=len(graph), fingerprint=fingerprint)
@@ -302,16 +337,15 @@ class Bisect:
         _boundaries(data, marks)
         return branch
 
-    def _native_refs(self, proof):
+    def _native_refs(self, proof, refs):
         gitdir = proof.location.git_dir.path
         proof._metadata_path(gitdir, BISECT_REFS, directory=True)
         path = gitdir / BISECT_REFS
-        raw = proof.raw(["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", "refs/bisect/"],
-                        limit=1024**2).stdout
-        if raw and not raw.endswith(b"\n"):
-            fail("Incomplete Bisect refs")
+        rows = tuple(row for row in refs if row.startswith(b"refs/bisect/"))
+        if sum(len(row) + 1 for row in rows) > 1024**2:
+            fail("Oversized Bisect refs")
         result = {}
-        for row in raw.splitlines():
+        for row in rows:
             parts = row.split(b"\0")
             if len(parts) != 3 or not parts[0].startswith(b"refs/bisect/") or parts[2]:
                 fail("Unverified Bisect ref")
@@ -326,7 +360,7 @@ class Bisect:
             fail("Unexpected or locked Bisect reference")
         return result
 
-    def _marker_proof(self, proof, data, marks):
+    def _marker_proof(self, proof, data, marks, refs):
         gitdir = proof.location.git_dir.path
         paths = marker_paths(gitdir)
         present = set(proof.markers())
@@ -357,8 +391,8 @@ class Bisect:
                 or values["BISECT_ANCESTORS_OK"] != b""):
             fail("Nonstandard or changed Bisect configuration")
         bad, goods, skips = _boundaries(data, marks)
-        refs = self._native_refs(proof)
-        if refs != _refs_expected(bad, goods, skips):
+        native_refs = self._native_refs(proof, refs)
+        if native_refs != _refs_expected(bad, goods, skips):
             fail("Bisect refs differ from approved marks")
         first, possible, exhausted = parse_log(values["BISECT_LOG"], data["bad"], data["good"], marks)
         graph = proof.graph(bad, goods)
@@ -390,7 +424,7 @@ class Bisect:
             fail("The active candidate has changed")
         elif phase is not BisectPhase.CANDIDATE and (not marks or head != marks[-1][1]):
             fail("The terminal checkout is not the last approved candidate")
-        stamp = _digest([head, physical_head, refs, {k: hashlib.sha256(v).hexdigest()
+        stamp = _digest([head, physical_head, native_refs, {k: hashlib.sha256(v).hexdigest()
                                                     for k,v in values.items()}, phase.value])
         state = BisectState(phase=phase, branch=data["branch"], original_head=data["original"],
                             current_origin=data["original"], candidate=head, bad=bad,
@@ -398,16 +432,16 @@ class Bisect:
                             possibilities=possibilities, found=found)
         return state, stamp
 
-    def _original_context(self, proof, data):
+    def _original_context(self, proof, data, refs):
         return (proof.head() == data["original"]
                 and _scalar(proof.location.git_dir.path/"HEAD") == "ref: "+data["branch"]
-                and proof.origin(data["branch"]) == (data["original"], True))
+                and proof.origin(data["branch"], refs) == (data["original"], True))
 
-    def _no_native(self, proof):
-        return not proof.markers() and not self._native_refs(proof)
+    def _no_native(self, proof, refs):
+        return not proof.markers() and not self._native_refs(proof, refs)
 
-    def _auto_result(self, proof, data):
-        if (data["marks"] or not self._no_native(proof) or not self._original_context(proof, data)
+    def _auto_result(self, proof, data, refs):
+        if (data["marks"] or not self._no_native(proof, refs) or not self._original_context(proof, data, refs)
                 or set(proof.graph(data["bad"], (data["good"],))) != {data["bad"]}):
             fail("The native immediate result cannot be proven")
         return BisectState(phase=BisectPhase.FOUND, branch=data["branch"], original_head=data["original"],
@@ -415,9 +449,9 @@ class Bisect:
                            found=data["bad"], good_count=1, remaining=1, native_active=False), _digest(
                                [data["original"], data["branch"], data["bad"], "native-completed"])
 
-    def _resolve(self, proof, data):
+    def _resolve(self, proof, data, refs, foreign):
         self._validate_data(data)
-        origin, valid = proof.origin(data["branch"])
+        origin, valid = proof.origin(data["branch"], refs)
         if not valid or origin != data["original"]:
             return BisectState(phase=BisectPhase.CHANGED, branch=data["branch"], original_head=data["original"],
                                current_origin=origin, reason="origin-changed"), None, data["marks"]
@@ -425,23 +459,23 @@ class Bisect:
             fail("The Bisect configuration has changed")
         proof.branch_available(data["branch"])
         pending = data.get("pending")
-        if pending and pending.get("foreign") != proof.foreign_refs():
+        if pending and pending.get("foreign") != foreign:
             fail("Foreign refs changed during a pending Bisect transition")
         marks = data["marks"]
         if pending:
             action, oid = pending["action"], pending.get("oid")
             rc = pending.get("rc")
-            if action == "reset" and self._no_native(proof) and self._original_context(proof, data):
+            if action == "reset" and self._no_native(proof, refs) and self._original_context(proof, data, refs):
                 # Native reset completed after an explicitly confirmed finish.
                 proof.clean()
                 return BisectState(phase=BisectPhase.FINISHED, branch=data["branch"],
                                   original_head=data["original"], current_origin=origin,
                                   native_active=False), None, marks
-            if action == "start" and self._no_native(proof):
+            if action == "start" and self._no_native(proof, refs):
                 if rc != 0:
                     fail("Missing native Bisect start evidence")
                 proof.clean()
-                state, stamp = self._auto_result(proof, data)
+                state, stamp = self._auto_result(proof, data, refs)
                 return state, stamp, marks
             tried = marks+[ [action, oid] ] if action in ("good","bad","skip") else marks
             if action not in ("start","reset","good","bad","skip"):
@@ -449,7 +483,7 @@ class Bisect:
             if action in ("good","bad","skip") and (oid not in data["graph"] or len(tried)>MAX_MARKS):
                 fail("Unverified pending mark")
             try:
-                state, stamp = self._marker_proof(proof, data, tried)
+                state, stamp = self._marker_proof(proof, data, tried, refs)
                 if action == "reset" and stamp != data.get("stamp"):
                     fail("Bisect changed during return")
             except (GitError, ValueError, OSError):
@@ -457,7 +491,7 @@ class Bisect:
                 # the exact previous phase alone. No automatic retry.
                 if action not in ("good","bad","skip") or rc == 2:
                     raise
-                state, stamp = self._marker_proof(proof, data, marks)
+                state, stamp = self._marker_proof(proof, data, marks, refs)
                 if stamp != data.get("stamp"):
                     raise
                 tried = marks
@@ -465,31 +499,37 @@ class Bisect:
                 fail("Native return code 2 is not a proven skipped-candidate exhaustion")
             return state, stamp, tried
         if data.get("phase") == "auto":
-            state, stamp = self._auto_result(proof, data)
+            state, stamp = self._auto_result(proof, data, refs)
         else:
-            if self._no_native(proof) and self._original_context(proof, data):
+            if self._no_native(proof, refs) and self._original_context(proof, data, refs):
                 # An external reset already restored the exact saved checkout.
                 # This is receipt reconciliation, not a new native reset.
                 proof.clean()
                 return BisectState(phase=BisectPhase.FINISHED, branch=data["branch"],
                                   original_head=data["original"], current_origin=origin,
                                   native_active=False), None, marks
-            state, stamp = self._marker_proof(proof, data, marks)
+            state, stamp = self._marker_proof(proof, data, marks, refs)
         if stamp != data.get("stamp"):
             fail("The approved Bisect phase changed outside the application")
         return state, stamp, marks
 
     def _read_owned(self, proof, data):
-        state, stamp, marks = self._resolve(proof, data)
+        refs = proof.refs_snapshot()
+        foreign = proof.foreign_refs(refs)
+        state, stamp, marks = self._resolve(proof, data, refs, foreign)
+        # Recheck the complete ref listing after the phase/graph reads, so
+        # receipt reconciliation and an enabled UI cannot mix two ref states.
+        if proof.refs_snapshot() != refs:
+            fail("The Bisect refs changed during proof")
         if state.phase not in (BisectPhase.CHANGED, BisectPhase.FINISHED):
-            state = replace(state, evidence=_digest([data["nonce"], stamp, marks, proof.config, proof.foreign_refs()]))
-        return state, stamp, marks
+            state = replace(state, evidence=_digest([data["nonce"], stamp, marks, proof.config, foreign]))
+        return state, stamp, marks, foreign
 
     def _changed(self, data, proof=None):
         origin = None
         try:
             if proof is not None:
-                origin, _ = proof.origin(data["branch"])
+                origin, _ = proof.origin(data["branch"], proof.refs_snapshot())
         except (GitError, ValueError, OSError):
             pass
         return BisectState(phase=BisectPhase.CHANGED, branch=data.get("branch",""),
@@ -505,7 +545,9 @@ class Bisect:
         proof = None
         try:
             proof = BisectSafety(self.runner, self.path)
-            state, _, _ = self._read_owned(proof, data)
+            if proof.location != receipt.location:
+                fail("The physical Bisect receipt location changed")
+            state, _, _, _ = self._read_owned(proof, data)
             if state.phase is BisectPhase.FINISHED:
                 receipt.remove(data)
                 return None
@@ -531,28 +573,36 @@ class Bisect:
         try:
             proof = BisectSafety(self.runner, self.path)
             action = data["pending"]["action"]
-            if (receipt.read() != data or proof.config != data["config"]
-                    or proof.foreign_refs() != data["pending"]["foreign"]
-                    or proof.origin(data["branch"]) != (data["original"], True)):
+            refs = proof.refs_snapshot()
+            if (proof.location != receipt.location or receipt.read() != data
+                    or proof.config != data["config"]
+                    or proof.foreign_refs(refs) != data["pending"]["foreign"]
+                    or proof.origin(data["branch"], refs) != (data["original"], True)):
                 fail("The Bisect context changed before launch")
             proof.branch_available(data["branch"])
-            if action == "start":
-                if not self._no_native(proof) or not self._original_context(proof, data):
-                    fail("The selected starting checkout changed")
-            else:
-                _, stamp = self._marker_proof(proof, data, data["marks"])
-                if stamp != data["stamp"]:
-                    fail("The current Bisect candidate changed before launch")
+            # Initial approved phase was proved before the receipt write.
+            # Only read paths/config here; no intermediate mutation needs an
+            # additional full graph/marker proof. Resolve it freshly at the
+            # independent, late launch boundary after the path checks.
             proof.protect_paths(set(data["paths"]))
             proof.clean()
             proof.verify_again()
+            refs = proof.refs_snapshot()
+            if (proof.foreign_refs(refs) != data["pending"]["foreign"]
+                    or proof.origin(data["branch"], refs) != (data["original"], True)):
+                fail("The Bisect context changed at launch")
+            proof.branch_available(data["branch"])
             if action == "start":
-                if not self._no_native(proof) or not self._original_context(proof, data):
+                if (Receipt(proof.location).read() is not None
+                        or not self._no_native(proof, refs)
+                        or not self._original_context(proof, data, refs)):
                     fail("The selected starting checkout changed at launch")
-            elif self._marker_proof(proof, data, data["marks"])[1] != data["stamp"]:
+            elif self._marker_proof(proof, data, data["marks"], refs)[1] != data["stamp"]:
                 fail("The Bisect candidate changed at launch")
             proof.clean()
-            if receipt.read() != data or proof.foreign_refs() != data["pending"]["foreign"]:
+            # Fresh ref listing after the full graph/status proof: compare
+            # every native and foreign ref, not only the foreign hash.
+            if receipt.read() != data or proof.refs_snapshot() != refs:
                 fail("The Bisect context changed at the launch boundary")
         except (GitError, ValueError, OSError):
             # No child was launched; withdraw only this exact pending approval.
@@ -577,7 +627,9 @@ class Bisect:
             data = dict(data, pending=dict(data["pending"], rc=rc))
             receipt.write(data)
         proof = BisectSafety(self.runner, self.path)
-        state, stamp, marks = self._read_owned(proof, data)
+        if proof.location != receipt.location:
+            fail("The physical Bisect receipt location changed")
+        state, stamp, marks, _ = self._read_owned(proof, data)
         self._settle(receipt, data, state, stamp, marks)
         if error is not None:
             raise error
@@ -589,12 +641,9 @@ class Bisect:
         proof, receipt, actual, paths, graph, refs = self._prepare(preview.good, preview.bad)
         if actual != preview:
             fail("The confirmed Bisect preview changed")
-        proof.verify_again()
-        proof.protect_paths(paths)
-        proof.clean()
-        if (proof.branch() != preview.branch or proof.head() != preview.original_head or proof.markers()
-                or proof.foreign_refs() != refs or receipt.read() is not None):
-            fail("The confirmed Bisect inputs changed before start")
+        # The approved preview has just been independently re-proved in
+        # _prepare. Receipt creation is not a Git mutation; the actual child
+        # is still protected by the independent fresh late proof in _run.
         data = receipt.create(purpose="bisect", branch=preview.branch, original=preview.original_head,
                               good=preview.good, bad=preview.bad, config=proof.config, graph=sorted(graph),
                               paths=sorted(paths), marks=[], stamp=None, pending={"action":"start","foreign":refs})
@@ -606,7 +655,7 @@ class Bisect:
         data = receipt.read()
         if data is None:
             fail("No owned Bisect receipt")
-        live, stamp, marks = self._read_owned(proof, data)
+        live, stamp, marks, foreign = self._read_owned(proof, data)
         if expected != live or not (live.can_mark if mark is not None else live.can_finish):
             fail("The confirmed Bisect state is no longer actionable")
         if mark is not None:
@@ -616,15 +665,18 @@ class Bisect:
                 fail("Bisect good-boundary safety limit exceeded")
         proof.protect_paths(set(data["paths"]))
         proof.clean()
-        proof.verify_again()
-        proof.branch_available(data["branch"])
-        again, new_stamp, _ = self._read_owned(proof, data)
-        if again != live or new_stamp != stamp or receipt.read() != data:
-            fail("The Bisect phase changed before the checkout")
-        foreign = proof.foreign_refs()
-        if live.evidence != _digest([data["nonce"], stamp, marks, proof.config, foreign]):
-            fail("Foreign refs changed before the approved Bisect transition")
-        # A previous interrupted child was reconciled without replaying it.
+        if receipt.read() != data:
+            fail("The Bisect receipt changed before the checkout")
+        # Native transitions always repeat the entire late proof in _run,
+        # after committing the pending private receipt, and reconcile after
+        # the child. Receipt-only recovery/auto-finish gets its own late
+        # proof here, because neither case necessarily launches a child.
+        if data.get("pending") or not live.native_active:
+            proof.verify_again()
+            again, new_stamp, _, fresh_foreign = self._read_owned(proof, data)
+            proof.clean()
+            if again != live or new_stamp != stamp or fresh_foreign != foreign or receipt.read() != data:
+                fail("The Bisect phase changed before the checkout")
         if data.get("pending"):
             self._settle(receipt, data, live, stamp, marks)
             data = receipt.read()
@@ -643,7 +695,8 @@ class Bisect:
         if not live.native_active:
             # MinGit 2.23 automatically closes an immediately unique search.
             # No native reset is necessary or allowed in this state.
-            if not self._original_context(proof, data) or not self._no_native(proof):
+            refs = proof.refs_snapshot()
+            if not self._original_context(proof, data, refs) or not self._no_native(proof, refs):
                 fail("Original Bisect checkout changed")
             receipt.remove(data)
             return replace(live, phase=BisectPhase.FINISHED, native_active=False)

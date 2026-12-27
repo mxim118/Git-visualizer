@@ -3031,6 +3031,9 @@ class MainWindow(QMainWindow):
             self._refresh_changes()
 
     def _open_operation_dialog(self) -> None:
+        self._show_operation_dialog(reconciled=False)
+
+    def _show_operation_dialog(self, *, reconciled: bool) -> None:
         if not self._active_tab():
             if self._tab_host is not None:
                 self._tab_host.mark_attention(self)
@@ -3044,7 +3047,7 @@ class MainWindow(QMainWindow):
         self.operation_dialog.activateWindow()
         if self._operation_state.rebase:
             self.operation_dialog.conflicts_tree.setFocus(Qt.FocusReason.OtherFocusReason)
-        if (self._operation_state.rebase or self._operation_state.bisect) and not (
+        if not reconciled and (self._operation_state.rebase or self._operation_state.bisect) and not (
                 self._controller.rebase_write_busy or self._controller.confirmed_write_busy):
             self._refresh_operation_dialog()
 
@@ -4146,7 +4149,11 @@ class MainWindow(QMainWindow):
         dialog = self._branch_review_dialog = BisectDialog(self._controller, view, bad_oid,
                                                           self._controller.workspace.commits, self)
         dialog.finished.connect(lambda: setattr(self, "_branch_review_dialog", None))
-        dialog.stopped.connect(self._open_operation_dialog)
+        # stopped is emitted only after the reviewed write has reconciled the
+        # fresh workspace and operation/status snapshot in the same GUI turn.
+        # Opening that already-updated view must not launch its second read.
+        # Explicit reopen and Refresh Status still read a new snapshot.
+        dialog.stopped.connect(lambda: self._show_operation_dialog(reconciled=True))
         dialog.show()
 
     def _open_branch_rebase(self, ref):

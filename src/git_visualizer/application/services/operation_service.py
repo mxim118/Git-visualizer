@@ -26,6 +26,7 @@ from git_visualizer.application.errors import (
 from git_visualizer.application.ports import GitRepositoryFactory
 from git_visualizer.domain.models import ChangedFile, Repository
 from git_visualizer.domain.models.discard import DiscardState
+from git_visualizer.domain.models.bisect import BisectState
 from git_visualizer.domain.models.manual_write import ManualWriteEvidence
 from git_visualizer.infrastructure.git.git_errors import GitCommandError, GitError
 from git_visualizer.domain.models.operation import (
@@ -174,14 +175,17 @@ class GitOperationService:
         return self._git_repository_factory(repository.path).start_bisect(preview, timeout=self._timeout)
 
     def mark_bisect(self, repository: Repository, mark, expected):
-        state = self.get_snapshot(repository).state
-        if state is None or state.bisect != expected or not expected.can_mark:
+        if not isinstance(expected, BisectState) or not expected.can_mark:
             raise OperationNotAvailableError(reason=REASON_STEP_CHANGED)
+        # Unlike generic operations, the Bisect port independently proves the
+        # exact confirmed receipt/state, all paths and clean status before
+        # mutation, then repeats the late/after-child guards. A display
+        # snapshot here would be another copy of that initial proof, not an
+        # independent control boundary or a write permit.
         return self._git_repository_factory(repository.path).mark_bisect(mark, expected, timeout=self._timeout)
 
     def finish_bisect(self, repository: Repository, expected):
-        state = self.get_snapshot(repository).state
-        if state is None or state.bisect != expected or not expected.can_finish:
+        if not isinstance(expected, BisectState) or not expected.can_finish:
             raise OperationNotAvailableError(reason=REASON_STEP_CHANGED)
         return self._git_repository_factory(repository.path).finish_bisect(expected, timeout=self._timeout)
 

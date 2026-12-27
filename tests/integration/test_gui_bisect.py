@@ -40,6 +40,12 @@ def test_graph_review_cancel_foreground_mark_and_return(window,qt_app,monkeypatc
     assert pane._branch_review_dialog is None and git(root,"rev-parse","HEAD").strip()==ids[-1]
     dialog=review()
     choices=[]
+    reconciliations=[]
+    original_load = ctrl._load_changes_with_revert_availability
+    def load(*args):
+        reconciliations.append(True)
+        return original_load(*args)
+    monkeypatch.setattr(ctrl,"_load_changes_with_revert_availability",load)
     monkeypatch.setattr(QMessageBox,"question",lambda *a: choices.append(a) or QMessageBox.StandardButton.Yes)
     release,coord=hold_local_refresh(win,qt_app,monkeypatch,pane)
     try:
@@ -58,15 +64,21 @@ def test_graph_review_cancel_foreground_mark_and_return(window,qt_app,monkeypatc
     assert candidate.phase is BisectPhase.CANDIDATE and candidate.candidate==ids[1]
     assert ids[1] in d.bisect_evidence.toPlainText()
     assert pane.workspace_page.changes_panel.writes_blocked
-    wait_until(qt_app,d.bisect_good_button.isEnabled,timeout=90)
+    wait_until(qt_app,lambda:d.bisect_good_button.isEnabled() and not ctrl.active_task_names(),timeout=90)
+    # The reviewed write already returns a complete fresh snapshot. Opening
+    # its operation dialog must not repeat the expensive status/phase proof.
+    assert len(reconciliations)==1
     assert not d.continue_operation_button.isVisible() and not d.mark_resolved_button.isVisible()
     # Other tabs remain independently readable, and returning recovers the
     # actual checked-out candidate rather than a previously selected graph node.
     ui_open(win,qt_app,monkeypatch,other,2)
     assert win.active_pane is not pane and not d.isVisible()
     win.tab_bar.setCurrentIndex(0)
+    prior_reads=len(reconciliations)
     pane.workspace_page.changes_panel.operation_button.click()
-    wait_until(qt_app,lambda:d.bisect_good_button.isEnabled(),timeout=90)
+    wait_until(qt_app,lambda:d.bisect_good_button.isEnabled() and not ctrl.active_task_names(),timeout=90)
+    # An explicit reopen is a new boundary and *must* read again.
+    assert len(reconciliations)>prior_reads
     assert ctrl.operation_state.bisect.candidate==ids[1]
     confirms=[]
     monkeypatch.setattr(pane,"_confirm_operation",lambda q: confirms.append(q) or True)

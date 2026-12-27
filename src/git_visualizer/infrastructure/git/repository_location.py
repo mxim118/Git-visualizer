@@ -16,18 +16,32 @@ def directory_identity(path: Path) -> DirectoryIdentity:
 
 
 def read_location(runner, cwd: Path) -> RepositoryLocation:
+    return _read_location(runner, cwd, verify_objects=False)
+
+
+def read_replay_location(runner, cwd: Path) -> RepositoryLocation:
+    """Verify the actual object store as part of the fresh directory probe.
+
+    A history-changing proof rejects alternate/promisor storage and overridden
+    object paths, rather than doing the generic local-reader discovery twice.
+    """
+    return _read_location(runner, cwd, verify_objects=True)
+
+
+def _read_location(runner, cwd, *, verify_objects):
     # Git 2.23 and current Git return these paths in option order. Resolve
     # every directory identity independently, in one fresh CLI snapshot.
-    result = runner.run_bytes(
-        ["rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir"],
-        cwd=cwd, max_bytes=3 * 65536, read_only=True,
-    )
+    args = ["rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir"]
+    if verify_objects:
+        args += ["--git-path", "objects"]
+    count = 4 if verify_objects else 3
+    result = runner.run_bytes(args, cwd=cwd, max_bytes=count * 65536, read_only=True)
     try:
         raw = result.stdout
         if not raw.endswith(b"\n"):
             raise ValueError("Incomplete paths")
         rows = raw[:-1].split(b"\n")
-        if len(rows) != 3:
+        if len(rows) != count:
             # Previously each path rejected embedded LF. Never guess which
             # output line belongs to which physical directory.
             raise ValueError("Ambiguous directory paths")
@@ -39,8 +53,13 @@ def read_location(runner, cwd: Path) -> RepositoryLocation:
                 raise ValueError("Invalid metadata path")
             path = Path(value.decode("utf-8", errors="strict"))
             identities.append(directory_identity(cwd / path))
-        return RepositoryLocation(worktree=identities[0], git_dir=identities[1],
-                                  common_dir=identities[2])
+        location = RepositoryLocation(worktree=identities[0], git_dir=identities[1],
+                                      common_dir=identities[2])
+        if verify_objects:
+            expected = location.common_dir.path / "objects"
+            if identities[3].path != expected or directory_identity(expected) != identities[3]:
+                raise ValueError("Unverified physical object storage")
+        return location
     except (OSError, RuntimeError, ValueError, UnicodeError) as error:
         raise GitOutputParseError(
             "Cannot verify repository directory identity", command=result.command

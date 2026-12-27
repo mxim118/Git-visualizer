@@ -82,14 +82,18 @@ class LocalObjectReader:
         return self.runner.run_bytes(args, cwd=self.path, timeout=self.timeout,
                                      max_bytes=limit, check=check, **options)
 
-    def _guard(self):
-        support = self._raw(["--no-lazy-fetch", "--version"], limit=65536, check=False)
+    @staticmethod
+    def no_lazy_prefix(runner, path, timeout):
+        support = runner.run_bytes(["--no-lazy-fetch", "--version"], cwd=path,
+                                   timeout=timeout, max_bytes=65536, check=False)
         if support.returncode == 0:
-            prefix = ["--no-lazy-fetch"]
-        elif support.returncode == 129 and "unknown option" in support.stderr.lower():
-            prefix = []
-        else:
-            raise GitLocalReadUnavailable("Cannot determine local Git read capability")
+            return ["--no-lazy-fetch"]
+        if support.returncode == 129 and "unknown option" in support.stderr.lower():
+            return []
+        raise GitLocalReadUnavailable("Cannot determine local Git read capability")
+
+    def _guard(self):
+        prefix = self.no_lazy_prefix(self.runner, self.path, self.timeout)
         conf = self._raw(["config", "--null", "--name-only", "--get-regexp", _PROMISOR_KEYS],
                          limit=1024 * 1024, check=False)
         if conf.returncode not in (0, 1) or (conf.returncode == 1 and (conf.stdout or conf.stderr)):

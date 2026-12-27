@@ -12,7 +12,7 @@ from git_visualizer.infrastructure.git.git_errors import GitLocalReadUnavailable
 from git_visualizer.infrastructure.git.git_repository import GitRepository, _OPERATION_MARKERS
 from git_visualizer.infrastructure.git.git_runner import GitRunner
 from git_visualizer.infrastructure.git.local_refresh_reader import records
-from git_visualizer.infrastructure.git.repository_location import directory_identity, read_location
+from git_visualizer.infrastructure.git.repository_location import directory_identity, read_location, read_replay_location
 from git_visualizer.infrastructure.git.replay_safety import ReplaySafety
 from .test_git_operations import configure, start_conflicted_merge
 
@@ -29,14 +29,25 @@ def test_real_normal_and_linked_batched_locations_match_individual_git(make_repo
             raw = runner.run_bytes(["rev-parse", option], cwd=cwd, max_bytes=65536).stdout
             resolved.append(directory_identity(cwd / Path(raw.rstrip(b"\r\n").decode("utf-8"))))
         assert (location.worktree,location.git_dir,location.common_dir) == tuple(resolved)
+        assert read_replay_location(runner, cwd) == location
+        objects = runner.run_bytes(["rev-parse","--git-path","objects"],cwd=cwd,max_bytes=65536).stdout
+        assert directory_identity(cwd / Path(objects.rstrip(b"\r\n").decode("utf-8"))).path == location.common_dir.path / "objects"
         markers = GitRepository(runner, cwd)._read_operation_markers(timeout=30)
         for name in _OPERATION_MARKERS:
             raw = runner.run_bytes(["rev-parse","--git-path",name], cwd=cwd, max_bytes=65536).stdout
             assert markers[name] == cwd / Path(raw.rstrip(b"\r\n").decode("utf-8"))
 
 
-def test_batched_config_names_preserve_existing_receipt_digest(make_repo):
+def test_batched_config_names_preserve_existing_receipt_digest(make_repo, git):
     path = make_repo("batched-config")
+    # Include duplicate, multiline, empty and valueless records. Splitting
+    # the combined -z listing must reproduce the two old byte streams exactly.
+    git(path,"config","--add","user.name","second name")
+    git(path,"config","--add","user.name","third\nline")
+    git(path,"config","--add","diff.proof.xfuncname","multi\nline")
+    git(path,"config","--add","diff.proof.xfuncname","")
+    with (path/".git"/"config").open("ab") as stream:
+        stream.write(b"\n[diff]\n\tmnemonicPrefix\n")
     proof = BisectSafety(GitRunner(), path)
     names = records(proof.raw(["config","--null","--name-only","--list"],limit=1024**2).stdout)
     values = proof.raw(["config","--null","--get-regexp",

@@ -133,24 +133,30 @@ class ReplaySafety:
         self.runner, self.path = runner, path
         self._commit_cache = {}
         self.deadline = monotonic() + min(timeout, 30)
-        self.reader = LocalObjectReader(runner, path, min(timeout, 30))
-        self.location = read_location(runner, path)
+        self.prefix = self._read_prefix(timeout)
+        self.location = self._read_location()
         self.config = self._config()
         self._storage()
         self._hooks()
+
+    def _read_prefix(self, timeout):
+        return LocalObjectReader(self.runner, self.path, min(timeout, 30)).prefix
+
+    def _read_location(self):
+        return read_location(self.runner, self.path)
 
     def raw(self, args, *, limit=LIMIT, check=True, stdin_data=None):
         remaining = self.deadline - monotonic()
         if remaining <= 0:
             fail("Replay safety proof exceeded the time limit")
-        return self.runner.run_bytes([*self.reader.prefix, "--no-pager", "--no-replace-objects", *args],
+        return self.runner.run_bytes([*self.prefix, "--no-pager", "--no-replace-objects", *args],
             cwd=self.path, timeout=remaining, max_bytes=limit, check=check,
             stdin_data=stdin_data, environment=local_environment())
 
     def _config_names(self):
         return records(self.raw(["config", "--null", "--name-only", "--list"], limit=1024**2).stdout)
 
-    def _config(self, *, names=None):
+    def _config(self, *, names=None, values=None):
         names = self._config_names() if names is None else names
         for raw in names:
             try:
@@ -175,12 +181,14 @@ class ReplaySafety:
                 fail("Unverified hooks, filters or Git configuration")
         # Only known safety-related config values, not remote credentials or the
         # user's identity. Keep a digest, not raw configuration on disk.
-        values = self.raw(["config", "--null", "--get-regexp",
-            r"^(core|rebase|rerere|merge|filter|commit|submodule|extensions|notes|gc|maintenance|sequence|gpg|user|i18n)[.]"],
-            check=False, limit=1024**2)
-        if values.returncode not in (0, 1) or values.returncode == 1 and values.stdout:
-            fail("Cannot verify effective Git configuration")
-        return hashlib.sha256(b"\0".join(names) + b"\0\0" + values.stdout).hexdigest()
+        if values is None:
+            result = self.raw(["config", "--null", "--get-regexp",
+                r"^(core|rebase|rerere|merge|filter|commit|submodule|extensions|notes|gc|maintenance|sequence|gpg|user|i18n)[.]"],
+                check=False, limit=1024**2)
+            if result.returncode not in (0, 1) or result.returncode == 1 and result.stdout:
+                fail("Cannot verify effective Git configuration")
+            values = result.stdout
+        return hashlib.sha256(b"\0".join(names) + b"\0\0" + values).hexdigest()
 
     def _storage(self):
         common = self.location.common_dir.path
@@ -203,10 +211,15 @@ class ReplaySafety:
             except FileNotFoundError:
                 continue
             fail("Shallow, grafted or alternate history is unsupported")
+        try:
+            if any(f.name.endswith(".promisor") for f in (common / "objects" / "pack").iterdir()):
+                fail("Partial clone replay is unsupported")
+        except FileNotFoundError:
+            pass
+        except OSError:
+            fail("Unverified object pack storage")
         if self.raw(["for-each-ref", "--format=%(refname)", "refs/replace"], limit=65536).stdout:
             fail("Replaced history is unsupported")
-        if any(f.name.endswith(".promisor") for f in (common / "objects" / "pack").glob("*.promisor")):
-            fail("Partial clone replay is unsupported")
 
     @staticmethod
     def _metadata_path(root, relative, *, directory=False):
@@ -481,7 +494,7 @@ class ReplaySafety:
             fail("The working tree and index must be clean")
 
     def verify_again(self):
-        if read_location(self.runner, self.path) != self.location or self._config() != self.config:
+        if self._read_location() != self.location or self._config() != self.config:
             fail("Physical repository or effective config changed")
         self._hooks()
         self._storage()

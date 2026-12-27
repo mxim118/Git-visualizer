@@ -343,3 +343,125 @@ def test_linked_worktree_session_and_early_finish(make_repo, git, tmp_path):
     assert git(linked,"symbolic-ref","HEAD").strip()=="refs/heads/topic"
     assert git(linked,"rev-parse","HEAD").strip()==ids[-1]
     assert port(linked).get_operation_state(timeout=30) is None
+
+
+@pytest.mark.parametrize("target", ["start-config", "mark-native-ref", "finish-origin"])
+def test_late_change_after_receipt_never_launches_child(make_repo, git, monkeypatch, target):
+    """The pending app-data write is not a license to reuse an earlier proof."""
+    root, ids = linear(make_repo, git, 5)
+    runner = GitRunner()
+    r = GitRepository(runner, root)
+    preview = r.preview_bisect(ids[0], ids[-1])
+    live = None
+    if target != "start-config":
+        r.start_bisect(preview)
+        live = state(root)
+    original_head = git(root, "rev-parse", "HEAD").strip()
+    mutation = {"start-config": "start", "mark-native-ref": "good", "finish-origin": "reset"}[target]
+    seen, injected = [], []
+    original_run = runner.run_bytes
+    original_write = Receipt.write
+
+    def counted(args, **kw):
+        if "bisect" in args:
+            seen.append(tuple(args))
+        return original_run(args, **kw)
+
+    def change_after_receipt(self, data, **kw):
+        result = original_write(self, data, **kw)
+        if (data.get("purpose") == "bisect" and
+                (data.get("pending") or {}).get("action") == mutation and not injected):
+            injected.append(True)
+            if target == "start-config":
+                git(root, "config", "commit.gpgsign", "true")
+            elif target == "mark-native-ref":
+                git(root, "update-ref", "refs/bisect/bad", ids[-2])
+            else:
+                git(root, "update-ref", "refs/heads/main", ids[-2])
+        return result
+
+    monkeypatch.setattr(Receipt, "write", change_after_receipt)
+    monkeypatch.setattr(runner, "run_bytes", counted)
+    with pytest.raises(GitLocalReadUnavailable):
+        if target == "start-config":
+            r.start_bisect(preview)
+        elif target == "mark-native-ref":
+            r.mark_bisect(BisectMark.GOOD, live)
+        else:
+            r.finish_bisect(live)
+    assert injected == [True] and seen == []
+    assert git(root, "rev-parse", "HEAD").strip() == original_head
+    receipt = Receipt(r.get_repository_location(), purpose="bisect").read()
+    if target == "start-config":
+        assert receipt is None and not bisect_refs(git, root)
+    else:
+        assert receipt and receipt["pending"] is None
+        changed = state(root)
+        assert changed.phase is BisectPhase.CHANGED and not changed.can_mark and not changed.can_finish
+        if target == "finish-origin":
+            assert changed.current_origin == ids[-2] and changed.original_head == ids[-1]
+
+
+def test_ref_snapshot_detects_change_during_graph_and_service_reproves(make_repo, git, monkeypatch):
+    from git_visualizer.infrastructure.git.bisect import BisectSafety
+
+    root, ids = linear(make_repo, git, 4)
+    runner = GitRunner()
+    r = GitRepository(runner, root)
+    r.start_bisect(r.preview_bisect(ids[0], ids[-1]))
+    previous = state(root)
+    before = bisect_refs(git, root)
+    original = BisectSafety.graph
+    changed = []
+
+    def external_update(self, *args, **kw):
+        graph = original(self, *args, **kw)
+        if not changed:
+            changed.append(True)
+            git(root, "update-ref", "refs/heads/new-foreign", ids[0])
+        return graph
+
+    monkeypatch.setattr(BisectSafety, "graph", external_update)
+    uncertain = r.get_operation_state(timeout=30).bisect
+    assert changed == [True] and uncertain.phase is BisectPhase.CHANGED
+    assert not uncertain.can_mark and not uncertain.can_finish
+
+    # The Application port delegates the live proof instead of duplicating a
+    # display snapshot. A stale approved state is nevertheless rejected there.
+    service = GitOperationService(lambda _path: r)
+    def duplicate(*_a, **_kw):
+        pytest.fail("Bisect must not duplicate its native preflight with a UI snapshot")
+    monkeypatch.setattr(service, "get_snapshot", duplicate)
+    with pytest.raises(GitLocalReadUnavailable):
+        service.mark_bisect(SimpleNamespace(path=root), BisectMark.GOOD, previous)
+    assert bisect_refs(git, root) == before
+    assert git(root, "rev-parse", "HEAD").strip() == previous.candidate
+
+
+@pytest.mark.parametrize("storage", ["promisor-config", "alternate", "promisor-pack", "object-env"])
+def test_bisect_rejects_unverified_object_storage_before_object_reads(make_repo, git, tmp_path, monkeypatch, storage):
+    root, ids = linear(make_repo, git, 2)
+    if storage == "promisor-config":
+        git(root, "config", "remote.probe.promisor", "true")
+    elif storage == "alternate":
+        alternate = tmp_path / "alternate-store"
+        alternate.mkdir()
+        (root / ".git" / "objects" / "info" / "alternates").write_text(str(alternate) + "\n", encoding="utf-8")
+    elif storage == "promisor-pack":
+        (root / ".git" / "objects" / "pack" / "pack-probe.promisor").touch()
+    else:
+        monkeypatch.setenv("GIT_OBJECT_DIRECTORY", str(root / ".git" / "objects"))
+    runner = GitRunner()
+    calls = []
+    original = runner.run_bytes
+
+    def counted(args, **kw):
+        calls.append(tuple(args))
+        return original(args, **kw)
+
+    monkeypatch.setattr(runner, "run_bytes", counted)
+    with pytest.raises(GitLocalReadUnavailable):
+        GitRepository(runner, root).preview_bisect(ids[0], ids[-1])
+    assert not any(set(args) & {"merge-base", "rev-list", "log", "cat-file", "ls-tree", "bisect", "fetch"}
+                   for args in calls)
+    assert not (root / ".git" / "BISECT_START").exists()
