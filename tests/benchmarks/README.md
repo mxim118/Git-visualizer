@@ -68,3 +68,14 @@ R100-02/05: использовать тот же runner/fixtures и одинак
 Reports: fixture manifest с синтетическими OID, oracle, count и bytes; raw JSONL с отдельным rep/variant/label/source, wall, Git children/union, nested phase/timing, queue/worker/apply, heartbeat, handles/private/working set, actual failures; runs.jsonl с child wall/cold; сводка; рабочие логи локальны, без пользовательского содержимого. Не складывать перехлёст intervals и не использовать неполный ряд как измеренный budget. Не публиковать реальные пути/remote/config/env/credential. Физическую серию владельца выполнять отдельно по ручной инструкции, если не выполнена — pending.
 
 После сохранения необходимой evidence пользователь закрывает все benchmark окна и проверяет отсутствие активных процессов. Удалять только созданный выше $root после проверки точного resolved пути, marker, принадлежности родительскому workspace и отсутствия reparse points; если reparse присутствуют, остановиться, проверить их принадлежность, удалить только собственные reparse targets через unlink без следования, затем повторно проверить. Не удалять исходный проект, .venv, dist, docs, теги и установки пользователя.
+
+
+For the coordinated A/B use an exact exported candidate commit/tree with
+`run_series.py --candidate-source <candidate/src> --candidate-sha <tree-or-commit>`.
+Both persistent runtimes take their own warmup and alternating measured runs
+(10 current, 3 old), then independent cold and lifecycle processes.
+Use `summarize.py --matched --prefix <same-prefix>` to retain both peers,
+raw medians/p95 and absolute gates. Peer wall times include idle intervals;
+do not add them together as real elapsed time. The launcher instrumentation
+supports both the original Toolhelp/Popen and the primary-handle adapter
+without changing action, oracle, default auto-refresh, or readiness semantics.

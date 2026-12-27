@@ -488,8 +488,8 @@ class BranchService:
         веток, затем среди локальных (upstream может быть локальной веткой при
         ``branch.<имя>.remote = .``). Полный ref обязателен: короткое имя вроде
         ``origin/main`` неоднозначно, если существует локальная ветка того же
-        имени (решение 18). Запросы ``git rev-list`` идут последовательно в том
-        же фоновом worker'е, который загрузил ``branches``.
+        имени (решение 18). В том же worker native port считает проверяемый пакет, а
+        недоказанные пары — отдельным ограниченным локальным чтением.
 
         Ключ результата — имя локальной ветки. Значение ``None`` означает, что
         upstream настроен и его ref существует, но посчитать расхождение не
@@ -514,34 +514,47 @@ class BranchService:
             if not branch.is_remote
         }
         git = self._git_repository_factory(repository.path)
-        statuses: dict[str, BranchTrackingStatus | None] = {}
+        eligible = {}
+        pairs = {}
         for branch in branches:
-            if (
-                branch.is_remote
-                or branch.upstream is None
-                or branch.commit_hash is None
-            ):
+            if branch.is_remote or branch.upstream is None or branch.commit_hash is None:
                 continue
-            upstream_ref = remote_refs.get(branch.upstream) or local_refs.get(
-                branch.upstream
-            )
-            if upstream_ref is None:
-                continue  # upstream «gone»: настроен, но remote-tracking ref удалён
+            upstream_ref = remote_refs.get(branch.upstream) or local_refs.get(branch.upstream)
+            if upstream_ref is not None:
+                eligible[branch.ref_name] = branch
+                pairs[branch.ref_name] = upstream_ref
+        if not pairs:
+            return {}
+
+        batch = getattr(git, "get_ahead_behind_batch", None)
+        if batch is not None:
             try:
-                behind, ahead = git.get_ahead_behind(
-                    upstream_ref=upstream_ref,
-                    local_branch_ref=branch.ref_name,
-                )
+                counts = batch(branches=branches, pairs=pairs)
             except GitError:
-                # Ошибка чтения одной ветки не должна скрывать остальные ветки:
-                # Presentation покажет «Не удалось получить», а не 0/0.
+                # The native port itself can use a guarded individual read.
+                # An unsafe or failed batch is not permission to use an
+                # unguarded operation as a retry.
+                counts = {}
+        else:
+            # Backward-compatible injected ports with the previous contract.
+            counts = {}
+            for local_ref, upstream_ref in pairs.items():
+                try:
+                    counts[local_ref] = git.get_ahead_behind(
+                        upstream_ref=upstream_ref, local_branch_ref=local_ref)
+                except GitError:
+                    counts[local_ref] = None
+
+        statuses: dict[str, BranchTrackingStatus | None] = {}
+        for local_ref, branch in eligible.items():
+            value = counts.get(local_ref)
+            if value is None:
                 statuses[branch.name] = None
                 continue
+            behind, ahead = value
             statuses[branch.name] = BranchTrackingStatus(
-                local_branch=branch.name,
-                upstream=branch.upstream,
-                ahead_count=ahead,
-                behind_count=behind,
+                local_branch=branch.name, upstream=branch.upstream,
+                ahead_count=ahead, behind_count=behind,
             )
         return statuses
 

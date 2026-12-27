@@ -219,3 +219,26 @@ def test_submit_from_worker_thread_is_rejected(
 def test_submit_rejects_non_callable(runner: TaskRunner) -> None:
     with pytest.raises(TypeError):
         runner.submit("not callable")  # type: ignore[arg-type]
+
+
+def test_finished_qobject_connections_retire_after_callbacks(qt_app, runner):
+    import gc
+    import weakref
+    from shiboken6 import isValid
+    from PySide6.QtCore import QCoreApplication, QEvent
+    events = []
+    task = runner.submit(lambda: 42, key="retire", resources=("proof",))
+    # Strong closure cycle used to keep every completed task and its owner.
+    task.succeeded.connect(lambda result, t=task: events.append((result, isValid(t))))
+    task.finished.connect(lambda t=task: events.append(("finished", isValid(t))))
+    ref = weakref.ref(task)
+    wait_for(lambda: task.is_finished, qt_app)
+    assert events == [(42, True), ("finished", True)]
+    assert not runner.resources_busy(("proof",))
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert not isValid(task)
+    del task
+    for _ in range(3):
+        qt_app.processEvents()
+        gc.collect()
+    assert ref() is None

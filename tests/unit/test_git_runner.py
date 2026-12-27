@@ -459,24 +459,22 @@ def test_real_cwd_is_applied(python_runner: GitRunner, tmp_path: Path) -> None:
 # --------------------------------------------------------------------------
 # Windows: PID дочернего процесса и внука проверяется через реальный handle ОС.
 @pytest.mark.skipif(sys.platform != "win32", reason="requires Windows Job Object/taskkill")
-@pytest.mark.parametrize("fail_at", [None, "creation", "assignment"])
+@pytest.mark.parametrize("legacy", [False, True])
 def test_windows_timeout_terminates_process_tree(
-    python_runner, tmp_path, monkeypatch, fail_at
+    python_runner, tmp_path, monkeypatch, legacy
 ):
     import ctypes
     from ctypes import wintypes
 
     from git_visualizer.infrastructure.git import git_runner
 
-    def fail(*args):
-        raise OSError("test Job Object failure")
+    from git_visualizer.infrastructure.git import _windows_primary_process
 
-    if fail_at == "creation":
-        monkeypatch.setattr(git_runner, "WindowsJob", fail)
-    elif fail_at == "assignment":
-        monkeypatch.setattr(git_runner.WindowsJob, "assign", fail)
+    if legacy:
+        monkeypatch.setattr(_windows_primary_process, "primary_available", lambda: False)
 
-    # В основном пути taskkill недоступен. В остальных фиксируем реальный вызов.
+    # Both primary and safe legacy fallbacks use a verified Job; emergency
+    # taskkill is not the normal timeout mechanism.
     taskkill_calls = []
     real_taskkill = GitRunner._taskkill_tree
 
@@ -513,7 +511,7 @@ def test_windows_timeout_terminates_process_tree(
     assert time.monotonic() - started < 5
     assert "grandchild stdout" in info.value.stdout
     assert "grandchild stderr" in info.value.stderr
-    assert len(taskkill_calls) == (0 if fail_at is None else 1)
+    assert taskkill_calls == []
 
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
@@ -531,6 +529,97 @@ def test_windows_timeout_terminates_process_tree(
             assert kernel.WaitForSingleObject(process, 1000) == 0
         finally:
             kernel.CloseHandle(process)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="requires Windows Job Object")
+@pytest.mark.parametrize("fail_at", ["creation", "assignment", "verification", "resume"])
+@pytest.mark.parametrize("legacy", [False, True])
+def test_windows_refuses_uncontained_execution(python_runner, tmp_path, monkeypatch, fail_at, legacy):
+    from git_visualizer.infrastructure.git import git_runner, _windows_primary_process, _windows_process_tree
+    if legacy:
+        monkeypatch.setattr(_windows_primary_process, "primary_available", lambda: False)
+
+    def fail(*args):
+        raise OSError("test injected Win32 failure")
+
+    if fail_at == "creation":
+        monkeypatch.setattr(git_runner, "WindowsJob", fail)
+    elif fail_at == "assignment":
+        monkeypatch.setattr(git_runner.WindowsJob, "assign_handle", fail)
+    elif fail_at == "verification":
+        monkeypatch.setattr(_windows_process_tree, "_is_process_in_job", lambda *a: False)
+    else:
+        monkeypatch.setattr(_windows_primary_process, "resume_primary_thread", fail)
+        monkeypatch.setattr(_windows_primary_process, "resume_suspended_process", fail)
+    marker = tmp_path / "must_not_execute"
+    with pytest.raises(GitLaunchError):
+        python_runner.run(["-c", "from pathlib import Path; import sys; Path(sys.argv[1]).write_text('bad')",
+                           str(marker)], timeout=5)
+    assert not marker.exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="requires Windows handle inheritance")
+@pytest.mark.parametrize("legacy", [False, True])
+def test_windows_inherits_only_explicit_stdio(python_runner, tmp_path, monkeypatch, legacy):
+    import msvcrt
+    from git_visualizer.infrastructure.git import _windows_primary_process
+    if legacy:
+        monkeypatch.setattr(_windows_primary_process, "primary_available", lambda: False)
+    sentinel = tmp_path / "unrelated.txt"
+    script = (
+        "import ctypes, sys; from ctypes import wintypes; "
+        "f=ctypes.WinDLL('kernel32').GetFinalPathNameByHandleW; "
+        "f.argtypes=[wintypes.HANDLE,wintypes.LPWSTR,wintypes.DWORD,wintypes.DWORD]; "
+        "b=ctypes.create_unicode_buffer(1024); n=f(int(sys.argv[1]),b,1024,0); "
+        "print(b.value if 0<n<1024 else '')"
+    )
+    with sentinel.open("wb") as stream:
+        handle = msvcrt.get_osfhandle(stream.fileno())
+        os.set_handle_inheritable(handle, True)
+        try:
+            result = python_runner.run(["-c", script, str(handle)], timeout=5)
+        finally:
+            os.set_handle_inheritable(handle, False)
+    assert sentinel.name not in result.stdout
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="requires Windows Job Object")
+def test_windows_successful_local_child_cannot_survive(python_runner, tmp_path):
+    import ctypes
+    from ctypes import wintypes
+    marker=tmp_path/"child"
+    child=("import os,sys,time; from pathlib import Path; "
+           "Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(20)")
+    root = (
+        "import subprocess,sys,time\nfrom pathlib import Path\n"
+        "subprocess.Popen([sys.executable,'-c',sys.argv[1],sys.argv[2]])\n"
+        "p=Path(sys.argv[2])\n"
+        "for _ in range(200):\n"
+        "    if p.exists(): break\n"
+        "    time.sleep(.01)\n"
+    )
+    python_runner.run_bytes(["-c",root,child,str(marker)],max_bytes=1024,timeout=5)
+    assert marker.exists()
+    kernel=ctypes.WinDLL("kernel32",use_last_error=True)
+    kernel.OpenProcess.argtypes=[wintypes.DWORD,wintypes.BOOL,wintypes.DWORD]
+    kernel.OpenProcess.restype=wintypes.HANDLE
+    kernel.WaitForSingleObject.argtypes=[wintypes.HANDLE,wintypes.DWORD]
+    kernel.WaitForSingleObject.restype=wintypes.DWORD
+    kernel.CloseHandle.argtypes=[wintypes.HANDLE]
+    h=kernel.OpenProcess(0x00100000,False,int(marker.read_text()))
+    if h:
+        try:assert kernel.WaitForSingleObject(h,1000)==0
+        finally:kernel.CloseHandle(h)
+    else:assert ctypes.get_last_error()==87
+
+
+def test_native_transport_detach_is_not_a_local_read():
+    from git_visualizer.infrastructure.git.git_runner import _native_transport_detach
+    assert _native_transport_detach(["git","-c","credential.helper=x","clone","--","a","b"],{})
+    assert _native_transport_detach(["git","fetch","origin"],{"GIT_ALLOW_PROTOCOL":"https"})
+    assert not _native_transport_detach(["git","fetch","origin"],{"GIT_ALLOW_PROTOCOL":""})
+    assert not _native_transport_detach(["git","status"],{})
+    assert not _native_transport_detach(["git","show","hint","push"],{})
 
 
 # 5. Настоящий Git
@@ -585,3 +674,74 @@ def test_real_git_commit_message_via_stdin_survives_unicode(tmp_path: Path) -> N
     logged = runner.run(["log", "-1", "--format=%B"], cwd=tmp_path)
 
     assert logged.stdout.strip() == message
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Git for Windows shim identity")
+def test_no_lazy_capability_tracks_installed_git_implementation(tmp_path, monkeypatch):
+    from git_visualizer.infrastructure.git import git_runner as module
+    shim = tmp_path / "cmd/git.exe"
+    impl = tmp_path / "ucrt64/bin/git.exe"
+    for path in (shim, impl):
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"synthetic executable identity")
+    monkeypatch.setattr(module, "resolve_executable", lambda _: str(shim))
+    runner = GitRunner()
+    calls = []
+    def probe(args, **kwargs):
+        calls.append(tuple(args))
+        return module.GitBytesResult(command=("git", *args), returncode=0,
+                                     stdout=b"git version 2.56.1.windows.1\n", stderr="")
+    monkeypatch.setattr(runner, "run_bytes", probe)
+    runner.probe_no_lazy_fetch(cwd=tmp_path, timeout=1)
+    runner.probe_no_lazy_fetch(cwd=tmp_path, timeout=1)
+    assert len(calls) == 1
+    # Updating the implementation without touching the shim invalidates
+    # the capability, including when a false/positive version was cached.
+    impl.write_bytes(b"changed immutable implementation")
+    runner.probe_no_lazy_fetch(cwd=tmp_path, timeout=1)
+    assert len(calls) == 2
+    # Ambiguous/unknown executable layout gets no persistent capability.
+    extra = tmp_path / "mingw64/bin/git.exe"
+    extra.parent.mkdir(parents=True)
+    extra.write_bytes(b"unknown implementation")
+    for _ in range(2):
+        runner.probe_no_lazy_fetch(cwd=tmp_path, timeout=1)
+    assert len(calls) == 4
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="real Windows Job success-detach")
+@pytest.mark.parametrize("legacy", [False, True])
+def test_native_transport_success_allows_only_authorized_synthetic_helper(
+        python_runner, tmp_path, monkeypatch, legacy):
+    from git_visualizer.infrastructure.git import _windows_primary_process
+    if legacy:
+        monkeypatch.setattr(_windows_primary_process, "primary_available", lambda: False)
+    # "fetch" is a fixed synthetic Python script in an isolated cwd, not
+    # a real transport. The helper exits on the test gate or after 5 seconds.
+    (tmp_path / "fetch").write_text(
+        "import subprocess,sys,time\nfrom pathlib import Path\n"
+        "subprocess.Popen([sys.executable,'helper.py'])\n"
+        "for _ in range(200):\n"
+        "    if Path('started').is_file(): break\n"
+        "    time.sleep(.01)\n", encoding="utf-8")
+    (tmp_path / "helper.py").write_text(
+        "import time\nfrom pathlib import Path\n"
+        "Path('started').write_text('started')\n"
+        "for _ in range(500):\n"
+        "    if Path('release').is_file():\n"
+        "        Path('done').write_text('finished')\n"
+        "        break\n"
+        "    time.sleep(.01)\n", encoding="utf-8")
+    try:
+        # Same runner/Job as authorized native transport, no actual network
+        # operation or credential access. Protected permit remains denied.
+        result = python_runner.run(["fetch"], cwd=tmp_path, timeout=5,
+            _environment={**os.environ, "GIT_ALLOW_PROTOCOL": "file"})
+        assert result.returncode == 0 and (tmp_path / "started").is_file()
+        (tmp_path / "release").touch()
+        deadline = time.monotonic() + 5
+        while not (tmp_path / "done").is_file() and time.monotonic() < deadline:
+            time.sleep(.02)
+        assert (tmp_path / "done").read_text() == "finished"
+    finally:
+        (tmp_path / "release").touch()

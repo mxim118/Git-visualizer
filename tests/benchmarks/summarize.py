@@ -55,12 +55,42 @@ def main():
     parser.add_argument("--root",type=Path,required=True)
     parser.add_argument("--prefix",required=True)
     parser.add_argument("--output",type=Path,required=True)
+    parser.add_argument("--matched",action="store_true")
     args=parser.parse_args()
     root=args.root/"reports"
-    result={variant:summarize(load(root/f"{args.prefix}-{variant}.jsonl"),variant,count)
+    all_runs=load(root/"runs.jsonl")
+    if args.matched:
+        prefixes=(args.prefix+"-a",args.prefix+"-b")
+        result={peer:summarize_peer(root,prefix,all_runs,matched=True)
+                for peer,prefix in zip(("baseline","candidate"),prefixes)}
+        base,after=result["baseline"],result["candidate"]
+        comparison={}
+        for variant in ("current","old"):
+            comparison[variant]={}
+            for name in ROUTES:
+                first=base[variant]["routes"][name]
+                second=after[variant]["routes"][name]
+                a=first["duration"]["median_ms"]; b=second["duration"]["median_ms"]
+                comparison[variant][name]={
+                    "median_change_pct":round((b/a-1)*100,2) if a else None,
+                    "p95_change_ms":round(second["duration"]["p95_ms"]-first["duration"]["p95_ms"],2),
+                    "no_regression":b-a<=max(.10*a,300) and
+                        second["duration"]["p95_ms"]-first["duration"]["p95_ms"]<=max(
+                            .10*first["duration"]["p95_ms"],300)}
+        result["comparison"]=comparison
+        result["total_nonoverlap_child_wall_seconds"]=round(sum(
+            r["wall_seconds"] if "wall_seconds" in r else sum(r["active_seconds_by_rep"])
+            for p in (base,after) for r in p["runs"]),3)
+    else:
+        result=summarize_peer(root,args.prefix,all_runs,matched=False)
+    args.output.write_text(json.dumps(result,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
+    print("summarized exact series",args.prefix)
+
+def summarize_peer(root,prefix,all_runs,*,matched):
+    suffix="-matched" if matched else ""
+    result={variant:summarize(load(root/f"{prefix}-{variant}{suffix}.jsonl"),variant,count)
             for variant,count in (("current",10),("old",3))}
-    runs=load(root/"runs.jsonl")
-    runs=[x for x in runs if x["run"].startswith(args.prefix+"-")]
+    runs=[x for x in all_runs if x["run"].startswith(prefix+"-")]
     assert len({r["run"] for r in runs})==len(runs)
     assert all(r["exit_code"]==0 for r in runs)
     cold={}
@@ -69,7 +99,7 @@ def main():
         assert len(parts)==3 and all(r["launch_to_cold_ready_ms"] is not None for r in parts)
         times=[r["launch_to_cold_ready_ms"] for r in parts]
         cold[scope]=dict(summary=stats(times),gate_max_ms=18000,passed=max(times)<=18000)
-    life=[r for r in load(root/f"{args.prefix}-lifecycle.jsonl") if r["label"]=="lifecycle"]
+    life=[r for r in load(root/f"{prefix}-lifecycle.jsonl") if r["label"]=="lifecycle"]
     assert len(life)==1
     life=life[0]
     assert len(life["calibration"])==3 and len(life["samples"])==24
@@ -80,8 +110,11 @@ def main():
         "endpoint_pass":abs(delta)<=limit,"monotonic_growth":values[-1]>values[0] and all(x<=y for x,y in zip(values,values[1:])),
         "top_level_baseline":life["calibration"][-1]["top_level_windows"],
         "top_level_after":life["samples"][-1]["top_level_windows"],"max_descendants":max(r["descendants"] for r in life["samples"])}
-    result.update(cold=cold,lifecycle=life,runs=runs,total_process_wall_seconds=round(sum(r["wall_seconds"] for r in runs),3))
-    args.output.write_text(json.dumps(result,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
-    print("summarized",len(result["current"]["routes"]),result["current"]["returned"],result["old"]["returned"])
+    active=round(sum(r["wall_seconds"] if "wall_seconds" in r else sum(r["active_seconds_by_rep"])
+                     for r in runs),3)
+    result.update(cold=cold,lifecycle=life,runs=runs,total_process_active_seconds=active)
+    if not matched:
+        result["total_process_wall_seconds"]=active  # preserve standalone baseline format
+    return result
 if __name__=="__main__":
     main()

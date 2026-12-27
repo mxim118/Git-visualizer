@@ -4,7 +4,7 @@
 описания, поэтому их можно тестировать с подменой, без запуска Git.
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Protocol
 
@@ -331,6 +331,10 @@ class GitRepositoryPort(Protocol):
     def get_ahead_behind(
         self, *, upstream_ref: str, local_branch_ref: str
     ) -> tuple[int, int]: ...
+
+    def get_ahead_behind_batch(
+        self, *, branches: Sequence[Branch], pairs: Mapping[str, str],
+    ) -> Mapping[str, tuple[int, int] | None]: ...
 
     def get_remotes(self) -> tuple[Remote, ...]: ...
 

@@ -2193,6 +2193,45 @@ class GitRepository:
         return parse_ahead_behind(result.stdout, command=result.command)
 
 
+    def get_ahead_behind_batch(
+        self, *, branches: Sequence[Branch], pairs: Mapping[str, str],
+    ) -> Mapping[str, tuple[int, int] | None]:
+        from git_visualizer.infrastructure.git.tracking_batch import (
+            TRACKING_ARGUMENTS, TRACKING_OUTPUT_BYTES, proven_tracking,
+        )
+        results = dict.fromkeys(pairs)
+        if not pairs:
+            return results
+        try:
+            # For automatic refresh keep its established local-only reader;
+            # otherwise establish the bounded local object-read contract.
+            reader = (self._local_refresh_reader.reader if self._local_refresh_reader is not None
+                      else LocalObjectReader(self._runner, self._path, 30))
+        except GitError:
+            return results  # uncertain partial/alternate storage: fail closed
+        try:
+            output = reader.run(TRACKING_ARGUMENTS, limit=TRACKING_OUTPUT_BYTES)
+            # Warnings (e.g. unavailable graph/ref) are not an equality
+            # proof, even when Git exits zero; use individual local reads.
+            if not output.stderr:
+                results.update(proven_tracking(output.stdout, branches, pairs, command=output.command))
+        except GitError:
+            pass  # individual bounded read below, never a writer or transport
+        comparable = {branch.ref_name for branch in branches if branch.is_comparable}
+        for local_ref, upstream_ref in pairs.items():
+            if results[local_ref] is not None:
+                continue
+            if local_ref not in comparable or upstream_ref not in comparable:
+                continue
+            try:
+                result = reader.run(build_ahead_behind_arguments(
+                    upstream_ref=upstream_ref, local_branch_ref=local_ref), limit=65536)
+                results[local_ref] = parse_ahead_behind(
+                    result.stdout.decode("utf-8", errors="strict"), command=result.command)
+            except (GitError, UnicodeError):
+                pass
+        return results
+
     def get_remotes(self) -> tuple[Remote, ...]:
         """Настроенные remote; пустой кортеж, если их нет."""
         result = self._run(["remote", "-v"])

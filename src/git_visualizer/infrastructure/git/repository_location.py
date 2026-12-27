@@ -19,16 +19,16 @@ def read_location(runner, cwd: Path) -> RepositoryLocation:
     return _read_location(runner, cwd, verify_objects=False)
 
 
-def read_replay_location(runner, cwd: Path) -> RepositoryLocation:
+def read_replay_location(runner, cwd: Path, *, verify_object_path=None) -> RepositoryLocation:
     """Verify the actual object store as part of the fresh directory probe.
 
     A history-changing proof rejects alternate/promisor storage and overridden
     object paths, rather than doing the generic local-reader discovery twice.
     """
-    return _read_location(runner, cwd, verify_objects=True)
+    return _read_location(runner, cwd, verify_objects=True, verify_object_path=verify_object_path)
 
 
-def _read_location(runner, cwd, *, verify_objects):
+def _read_location(runner, cwd, *, verify_objects, verify_object_path=None):
     # Git 2.23 and current Git return these paths in option order. Resolve
     # every directory identity independently, in one fresh CLI snapshot.
     args = ["rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir"]
@@ -59,6 +59,10 @@ def _read_location(runner, cwd, *, verify_objects):
             expected = location.common_dir.path / "objects"
             if identities[3].path != expected or directory_identity(expected) != identities[3]:
                 raise ValueError("Unverified physical object storage")
+            if verify_object_path is not None:
+                # The stricter child writer also checks the lexical path
+                # and every original component, not only the resolved ID.
+                verify_object_path(cwd, rows[3].removesuffix(b"\r"), expected)
         return location
     except (OSError, RuntimeError, ValueError, UnicodeError) as error:
         raise GitOutputParseError(

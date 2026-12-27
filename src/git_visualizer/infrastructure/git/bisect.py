@@ -42,6 +42,38 @@ def _oid(value):
 
 
 class BisectSafety(ReplaySafety):
+    def __init__(self, runner, path, *, timeout=30, capture_refs=False):
+        self._capture_storage_refs = capture_refs
+        self._storage_refs = None
+        try:
+            super().__init__(runner, path, timeout=timeout)
+        finally:
+            self._capture_storage_refs = False
+
+    def _verify_replaced_history(self):
+        if self._capture_storage_refs:
+            # At the same fresh storage boundary, prove all refs including
+            # refs/replace. Reuse these exact rows only as the initial
+            # listing of this proof; the end-of-proof listing stays fresh.
+            self._storage_refs = self.refs_snapshot()
+        else:
+            super()._verify_replaced_history()
+
+    def take_storage_refs(self):
+        refs, self._storage_refs = self._storage_refs, None
+        if refs is None:
+            fail("No same-phase reference proof")
+        return refs
+
+    def verify_again_with_refs(self):
+        self._capture_storage_refs = True
+        try:
+            self.verify_again()
+            return self.take_storage_refs()
+        finally:
+            self._capture_storage_refs = False
+            self._storage_refs = None
+
     def _read_prefix(self, timeout):
         # The stronger Bisect proof independently resolves the actual object
         # directory, rejects all promisor configuration, alternates, grafts,
@@ -108,8 +140,10 @@ class BisectSafety(ReplaySafety):
         for row in rows:
             fields = row.split(b"\0")
             if (len(fields) != 3 or not fields[0].startswith(b"refs/")
-                    or fields[0] in names or fields[0].startswith(b"refs/replace/")):
+                    or fields[0] in names):
                 fail("Unverified reference listing")
+            if fields[0] == b"refs/replace" or fields[0].startswith(b"refs/replace/"):
+                fail("Replaced history is unsupported")
             require_oid(fields[1])
             names.add(fields[0])
         return rows
@@ -513,8 +547,8 @@ class Bisect:
             fail("The approved Bisect phase changed outside the application")
         return state, stamp, marks
 
-    def _read_owned(self, proof, data):
-        refs = proof.refs_snapshot()
+    def _read_owned(self, proof, data, *, initial_refs=None):
+        refs = proof.refs_snapshot() if initial_refs is None else initial_refs
         foreign = proof.foreign_refs(refs)
         state, stamp, marks = self._resolve(proof, data, refs, foreign)
         # Recheck the complete ref listing after the phase/graph reads, so
@@ -544,10 +578,10 @@ class Bisect:
             return None
         proof = None
         try:
-            proof = BisectSafety(self.runner, self.path)
+            proof = BisectSafety(self.runner, self.path, capture_refs=True)
             if proof.location != receipt.location:
                 fail("The physical Bisect receipt location changed")
-            state, _, _, _ = self._read_owned(proof, data)
+            state, _, _, _ = self._read_owned(proof, data, initial_refs=proof.take_storage_refs())
             if state.phase is BisectPhase.FINISHED:
                 receipt.remove(data)
                 return None
@@ -571,9 +605,9 @@ class Bisect:
         # The receipt is durable before Git starts. Revalidate under the same
         # shared reservation after recording it and before launching the child.
         try:
-            proof = BisectSafety(self.runner, self.path)
+            proof = BisectSafety(self.runner, self.path, capture_refs=True)
             action = data["pending"]["action"]
-            refs = proof.refs_snapshot()
+            refs = proof.take_storage_refs()
             if (proof.location != receipt.location or receipt.read() != data
                     or proof.config != data["config"]
                     or proof.foreign_refs(refs) != data["pending"]["foreign"]
@@ -586,8 +620,7 @@ class Bisect:
             # independent, late launch boundary after the path checks.
             proof.protect_paths(set(data["paths"]))
             proof.clean()
-            proof.verify_again()
-            refs = proof.refs_snapshot()
+            refs = proof.verify_again_with_refs()
             if (proof.foreign_refs(refs) != data["pending"]["foreign"]
                     or proof.origin(data["branch"], refs) != (data["original"], True)):
                 fail("The Bisect context changed at launch")
@@ -626,10 +659,10 @@ class Bisect:
         if rc is not None:
             data = dict(data, pending=dict(data["pending"], rc=rc))
             receipt.write(data)
-        proof = BisectSafety(self.runner, self.path)
+        proof = BisectSafety(self.runner, self.path, capture_refs=True)
         if proof.location != receipt.location:
             fail("The physical Bisect receipt location changed")
-        state, stamp, marks, _ = self._read_owned(proof, data)
+        state, stamp, marks, _ = self._read_owned(proof, data, initial_refs=proof.take_storage_refs())
         self._settle(receipt, data, state, stamp, marks)
         if error is not None:
             raise error
@@ -650,12 +683,12 @@ class Bisect:
         return self._run(receipt, data, ["start", preview.bad, preview.good, "--"], timeout=timeout)
 
     def _guard(self, expected, *, mark=None):
-        proof = BisectSafety(self.runner, self.path)
+        proof = BisectSafety(self.runner, self.path, capture_refs=True)
         receipt = Receipt(proof.location, purpose="bisect")
         data = receipt.read()
         if data is None:
             fail("No owned Bisect receipt")
-        live, stamp, marks, foreign = self._read_owned(proof, data)
+        live, stamp, marks, foreign = self._read_owned(proof, data, initial_refs=proof.take_storage_refs())
         if expected != live or not (live.can_mark if mark is not None else live.can_finish):
             fail("The confirmed Bisect state is no longer actionable")
         if mark is not None:
@@ -672,8 +705,8 @@ class Bisect:
         # the child. Receipt-only recovery/auto-finish gets its own late
         # proof here, because neither case necessarily launches a child.
         if data.get("pending") or not live.native_active:
-            proof.verify_again()
-            again, new_stamp, _, fresh_foreign = self._read_owned(proof, data)
+            initial_refs = proof.verify_again_with_refs()
+            again, new_stamp, _, fresh_foreign = self._read_owned(proof, data, initial_refs=initial_refs)
             proof.clean()
             if again != live or new_stamp != stamp or fresh_foreign != foreign or receipt.read() != data:
                 fail("The Bisect phase changed before the checkout")

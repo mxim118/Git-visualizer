@@ -103,3 +103,20 @@ def test_active_snapshot_reads_one_fresh_marker_and_status_pair(make_repo, git, 
     assert second.state.kind is GitOperationKind.MERGE
     assert second.state.can_continue and not second.state.conflicted_paths
     assert calls == {"markers": 2, "status": 2, "duplicate_status": 0}
+
+
+def test_bisect_storage_full_refs_still_reject_replacements(make_repo, git):
+    from git_visualizer.infrastructure.git.git_errors import GitLocalReadUnavailable
+    root = make_repo("bisect-full-ref-proof", commits=3)
+    runner = GitRunner()
+    proof = BisectSafety(runner, root, capture_refs=True)
+    assert proof.take_storage_refs() == proof.refs_snapshot()
+    with pytest.raises(GitLocalReadUnavailable):
+        proof.take_storage_refs()
+    head = git(root, "rev-parse", "HEAD").strip()
+    parent = git(root, "rev-parse", "HEAD^").strip()
+    git(root, "replace", head, parent)
+    for check in (lambda: BisectSafety(runner, root, capture_refs=True),
+                  proof.verify_again_with_refs):
+        with pytest.raises(GitLocalReadUnavailable, match="Replaced history"):
+            check()

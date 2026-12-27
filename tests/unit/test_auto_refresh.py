@@ -91,3 +91,44 @@ def test_pending_manual_source_is_not_overwritten_by_watcher():
     queue.started()
     queue.request(GitCommandSource.BACKGROUND)
     assert queue.source is GitCommandSource.BACKGROUND
+
+
+def test_periodic_deadline_restarts_only_after_real_accepted_sample(qt_app):
+    from types import SimpleNamespace
+    from PySide6.QtWidgets import QWidget
+    from git_visualizer.presentation.workers.auto_refresh import LocalRefreshCoordinator
+    host = QWidget()
+    now = [0.]
+    callbacks = []
+    accepted = [False]
+    def request(target, accept, finished, **kwargs):
+        if accepted[0]:
+            callbacks.append(finished)
+        return accepted[0]
+    pane = SimpleNamespace(controller=SimpleNamespace(location=object(), request_local_refresh=request),
+                           _open_worktree_diff=None, _last_worktree_diff=None)
+    coord = LocalRefreshCoordinator(host, True, clock=lambda: now[0])
+    try:
+        # The real coordinator, isolated from the filesystem only for this
+        # scheduling invariant; real watcher/poll exercised in integration.
+        coord._subscribe = lambda: None
+        coord.pane = pane
+        coord.active_visible = True
+        coord.poll.start(1000)
+        coord.request()
+        now[0] = 1.
+        coord._attempt()
+        assert coord.queue.inflight is None and coord.queue.pending
+        assert coord.poll.interval() == 1000  # rejection didn't reset it
+        accepted[0] = True
+        coord.poll.setInterval(10000)
+        coord._attempt()
+        assert coord.queue.inflight is not None and not coord.queue.pending
+        assert coord.poll.remainingTime() > 9000
+        # A newer event must not be coalesced out of an in-flight sample.
+        coord.request()
+        callbacks[0]()
+        assert coord.queue.pending and coord.queue.inflight is None
+    finally:
+        coord.close()
+        host.deleteLater()

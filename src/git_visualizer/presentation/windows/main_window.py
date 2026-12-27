@@ -381,6 +381,10 @@ class MainWindow(QMainWindow):
         if tab_host is not None:
             self.setWindowFlags(Qt.WindowType.Widget)
         self._controller = controller
+        # The pane owns its controller, but is retired only after its work
+        # has drained. Qt destroys the controller's callback connections too.
+        if controller.parent() is None:
+            controller.setParent(self)
         self._branch_review_dialog = None
         self._reset_dialog = None
         self._reflog_dialog = None

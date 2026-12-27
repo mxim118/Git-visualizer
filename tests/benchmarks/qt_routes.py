@@ -116,18 +116,33 @@ class MeasuredPopen(OriginalPopen):
             event("launch",name="create_process",start=t,end=clock())
             with lock:children.append(self.pid)
 subprocess.Popen=MeasuredPopen
-old_assign=WindowsJob.assign
-def assign(self,*a,**kw):
-    t=clock()
-    try:return old_assign(self,*a,**kw)
-    finally:event("launch",name="assign_job",start=t,end=clock())
-WindowsJob.assign=assign
-old_resume=runner_module.resume_suspended_process
-def resume(*a,**kw):
-    t=clock()
-    try:return old_resume(*a,**kw)
-    finally:event("launch",name="resume_thread",start=t,end=clock())
-runner_module.resume_suspended_process=resume
+def timed_launch(owner, attr, metric):
+    old=getattr(owner,attr)
+    @functools.wraps(old)
+    def wrapped(*a,**kw):
+        t=clock()
+        try:return old(*a,**kw)
+        finally:event("launch",name=metric,start=t,end=clock())
+    setattr(owner,attr,wrapped)
+if hasattr(runner_module,"create_suspended"):
+    from git_visualizer.infrastructure.git import _windows_primary_process as primary
+    # Same event boundaries, with the retained primary handle rather than
+    # Popen's discarded thread. Legacy Popen remains instrumented above.
+    original_init=primary.PrimaryProcess.__init__
+    def measured_init(self,*a,**kw):
+        active=getattr(tls,"work",None) is not None or phase is not None
+        t=clock()
+        original_init(self,*a,**kw)
+        if active:
+            event("launch",name="create_process",start=t,end=clock())
+            with lock:children.append(self.pid)
+    primary.PrimaryProcess.__init__=measured_init
+    timed_launch(WindowsJob,"assign_handle","assign_job")
+    timed_launch(primary,"resume_primary_thread","resume_thread")
+    timed_launch(primary,"resume_suspended_process","resume_thread")
+else:
+    timed_launch(WindowsJob,"assign","assign_job")
+    timed_launch(runner_module,"resume_suspended_process","resume_thread")
 
 # Nested checkpoints kept separate, never added to Git/wall totals.
 def trace(cls,method,label=None):

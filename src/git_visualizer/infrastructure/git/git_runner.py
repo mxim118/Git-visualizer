@@ -17,7 +17,9 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from tempfile import TemporaryFile
+from contextlib import ExitStack
 from types import MappingProxyType
+from threading import Lock
 from typing import Any
 
 from git_visualizer.infrastructure.git.git_errors import (
@@ -36,10 +38,9 @@ from git_visualizer.domain.models.git_journal import (
 
 if sys.platform == "win32":
     from git_visualizer.infrastructure.git._windows_process_tree import (
-        CREATE_SUSPENDED,
         WindowsJob,
-        resume_suspended_process,
     )
+    from git_visualizer.infrastructure.git._windows_primary_process import create_suspended, resolve_executable
 
 DEFAULT_TIMEOUT_SECONDS = 30.0
 _TREE_CLEANUP_TIMEOUT_SECONDS = 5.0
@@ -114,7 +115,10 @@ class GitRunner:
         """
         self._executable = git_executable
         self._default_timeout = default_timeout
+        self._native_process_runner = process_runner is None
         self._process_runner = self._run_process if process_runner is None else process_runner
+        self._capability_lock = Lock()
+        self._no_lazy_capability = None
         self._journal = journal if journal is not None else GitCommandJournal()
 
     @property
@@ -353,76 +357,88 @@ class GitRunner:
         command: list[str], timeout: float | None, input_data: bytes | None, kwargs: dict[str, Any],
         output_limit: int | None = None,
     ) -> subprocess.CompletedProcess[bytes]:
-        job = None
+        # A missing Job is a refusal before creation, not permission to run
+        # an uncontained Git. One owned suspended child, no automatic retry.
+        job = WindowsJob()
+        process = None
         try:
-            job = WindowsJob()
-        except OSError as error:
-            pass  # fallback; do not log process exceptions
-
-        # У subprocess на Windows ожидание EOF на pipe зависит от всех
-        # наследников. Файлы позволяют вернуть даже неполный вывод при сбое
-        # taskkill, не оставляя фоновые потоки чтения открытых pipe.
-        try:
-            with TemporaryFile() as stdout, TemporaryFile() as stderr:
-                kwargs.update(stdout=stdout, stderr=stderr)
-                if job is not None:
-                    kwargs["creationflags"] |= CREATE_SUSPENDED
-                with subprocess.Popen(command, **kwargs) as process:
-                    try:
-                        if job is not None:
-                            try:
-                                job.assign(process.pid)
-                            except OSError as error:
-                                pass  # fallback; do not log process exceptions
-                                job.close()
-                                job = None
-                            # До назначения Git не может запустить SSH или remote helper.
-                            try:
-                                resume_suspended_process(process.pid)
-                            except OSError:
-                                process.kill()
-                                raise
-                        if output_limit is None:
-                            process.communicate(input_data, timeout=timeout)
-                        else:
-                            GitRunner._wait_bounded(process, stdout, timeout, output_limit, command)
-                    except subprocess.TimeoutExpired as error:
-                        if job is not None:
-                            job.close()
-                        else:
-                            GitRunner._taskkill_tree(process.pid)
-                        try:
-                            process.wait(timeout=_TREE_CLEANUP_TIMEOUT_SECONDS)
-                        except subprocess.TimeoutExpired:
-                            process.kill()
-                        stdout.seek(0)
-                        stderr.seek(0)
-                        error.output = stdout.read() if output_limit is None else b""
-                        error.stderr = stderr.read() if output_limit is None else stderr.read(65536)
-                        raise
-                    except BaseException:
-                        if job is not None:
-                            job.close()
-                        elif process.poll() is None:
-                            GitRunner._taskkill_tree(process.pid)
-                            if process.poll() is None:
-                                process.kill()
-                        raise
-                    if job is not None and process.returncode == 0:
-                        try:
-                            job.allow_remaining_processes()
-                        except OSError as error:
-                            pass  # do not log process exceptions
+            with ExitStack() as stack:
+                stdout = stack.enter_context(TemporaryFile())
+                stderr = stack.enter_context(TemporaryFile())
+                # A seekable, already populated stdin avoids any pipe/EOF wait.
+                # Bounded raw calls may already supply this exact temporary file.
+                if input_data is not None:
+                    stdin = stack.enter_context(TemporaryFile())
+                    stdin.write(input_data)
+                    stdin.seek(0)
+                else:
+                    stdin = kwargs.get("stdin", subprocess.DEVNULL)
+                    if stdin == subprocess.DEVNULL:
+                        stdin = stack.enter_context(open(os.devnull, "rb"))
+                process = create_suspended(
+                    command, stdin=stdin, stdout=stdout, stderr=stderr,
+                    cwd=kwargs["cwd"], env=kwargs["env"], flags=kwargs["creationflags"],
+                )
+                contained = False
+                try:
+                    job.assign_handle(process.handle)
+                    contained = True
+                    process.resume()
+                    if output_limit is None:
+                        process.wait(timeout)
+                    else:
+                        GitRunner._wait_bounded(process, stdout, timeout, output_limit, command)
+                except subprocess.TimeoutExpired as error:
+                    GitRunner._terminate_owned_windows(process, job, contained=contained)
                     stdout.seek(0)
                     stderr.seek(0)
-                    return subprocess.CompletedProcess(
-                        command, process.returncode,
-                        stdout.read() if output_limit is None else stdout.read(output_limit + 1),
-                        stderr.read() if output_limit is None else stderr.read(65536),
-                    )
-        finally:
-            if job is not None:
+                    error.output = stdout.read() if output_limit is None else b""
+                    error.stderr = stderr.read() if output_limit is None else stderr.read(65536)
+                    raise
+                except BaseException:
+                    GitRunner._terminate_owned_windows(process, job, contained=contained)
+                    raise
+
+                # Only a successfully completed, explicitly native transport
+                # may leave its sanctioned credential helper detached. A local
+                # or guarded read never intentionally leaves an owned child.
+                if process.returncode == 0 and _native_transport_detach(command, kwargs["env"]):
+                    try:
+                        job.allow_remaining_processes()
+                    except OSError:
+                        pass  # retaining KILL_ON_JOB_CLOSE is fail-closed
                 job.close()
+                stdout.seek(0)
+                stderr.seek(0)
+                return subprocess.CompletedProcess(
+                    command, process.returncode,
+                    stdout.read() if output_limit is None else stdout.read(output_limit + 1),
+                    stderr.read() if output_limit is None else stderr.read(65536),
+                )
+        finally:
+            job.close()
+            if process is not None:
+                process.close()
+
+    @staticmethod
+    def _terminate_owned_windows(process, job, *, contained: bool) -> None:
+        """Terminate the exact owned root/tree; works even before assignment."""
+        job.close()
+        if process.poll() is not None:
+            return
+        try:
+            if not contained:
+                process.kill()
+            # CloseHandle on a verified Job initiates termination asynchronously.
+            # Wait for the owned root before trying to terminate it a second time.
+            process.wait(timeout=_TREE_CLEANUP_TIMEOUT_SECONDS)
+        except (OSError, subprocess.TimeoutExpired):
+            if process.poll() is None:
+                # Emergency cleanup only, never a reason to start uncontained.
+                # The owned process handle remains open until cleanup ends.
+                GitRunner._taskkill_tree(process.pid)
+                process.kill()
+                process.wait(timeout=_TREE_CLEANUP_TIMEOUT_SECONDS)
 
     @staticmethod
     def _wait_bounded(process, stdout, timeout, limit, command):
@@ -457,6 +473,67 @@ class GitRunner:
             )
         except (OSError, subprocess.SubprocessError) as error:
             pass  # do not log process exceptions
+
+    def _executable_identity(self):
+        if not self._native_process_runner or sys.platform != "win32":
+            return None
+        try:
+            from pathlib import Path
+            path = Path(resolve_executable(self._executable))
+            def identity(candidate):
+                info = candidate.stat()
+                if not info.st_ino:
+                    raise OSError("Unidentified executable")
+                return (os.path.normcase(str(candidate.resolve(strict=True))),
+                        info.st_dev, info.st_ino, info.st_size,
+                        info.st_mtime_ns, info.st_ctime_ns,
+                        getattr(info, "st_birthtime_ns", None))
+            # Git for Windows cmd/bin/git.exe is a shim (often hardlinked),
+            # not the installed interpreter. A Git upgrade can replace
+            # mingw64/ucrt64/bin/git.exe while the shim's stamp stays equal.
+            if path.parent.name.lower() in ("cmd", "bin") and path.parent.parent.name.lower() not in ("mingw64", "ucrt64", "mingw32"):
+                root = path.parent.parent
+                actual = [root / layout / "bin" / "git.exe"
+                          for layout in ("ucrt64", "mingw64", "mingw32")
+                          if (root / layout / "bin" / "git.exe").is_file()]
+                if len(actual) != 1:
+                    return None  # unknown wrapper: always perform real probe
+                return identity(path), identity(actual[0])
+            if (path.parent.name.lower() == "bin" and
+                    path.parent.parent.name.lower() in ("mingw64", "ucrt64", "mingw32")):
+                return (identity(path),)
+            return None
+        except OSError:
+            return None
+
+    def probe_no_lazy_fetch(self, *, cwd, timeout):
+        """Cache only a proved immutable executable capability, not repo data."""
+        key = self._executable_identity()
+        if key is not None:
+            with self._capability_lock:
+                cached = self._no_lazy_capability
+                if cached is not None and cached[0] == key:
+                    return cached[2]
+        support = self.run_bytes(["--no-lazy-fetch", "--version"], cwd=cwd,
+                                 timeout=timeout, max_bytes=65536, check=False)
+        if key is None:
+            return support
+        version = None
+        if support.returncode == 0:
+            version = _decode(support.stdout)
+        elif support.returncode == 129 and "unknown option" in support.stderr.lower():
+            # Store a negative capability only with an actual, identified
+            # version of the same executable.
+            try:
+                version_result = self.run_bytes(["--version"], cwd=cwd, timeout=timeout,
+                                                max_bytes=65536)
+                version = _decode(version_result.stdout)
+            except (GitCommandError, GitReadLimitError, GitTimeoutError, GitLaunchError, GitNotFoundError):
+                return support
+        if version and _VERSION_PATTERN.search(version) and self._executable_identity() == key:
+            with self._capability_lock:
+                self._no_lazy_capability = (key, version, support)
+        return support
 
     def get_version(self) -> GitVersion:
         """Возвращает версию Git; одновременно служит проверкой наличия Git в системе.
@@ -509,6 +586,24 @@ class GitRunner:
             )
         return path
 
+
+
+def _native_transport_detach(command: Sequence[str], environment: Mapping[str, str]) -> bool:
+    if environment.get("GIT_ALLOW_PROTOCOL") == "":
+        return False
+    tokens = iter(command[1:])
+    for arg in tokens:
+        if arg in ("-c", "-C", "--git-dir", "--work-tree", "--namespace", "--config-env"):
+            if next(tokens, None) is None:
+                return False
+        elif arg in ("--no-optional-locks", "--no-pager", "--no-lazy-fetch",
+                     "--no-replace-objects", "--literal-pathspecs"):
+            continue
+        elif arg.startswith(("--git-dir=", "--work-tree=", "--namespace=", "--config-env=")):
+            continue
+        else:
+            return arg in ("clone", "fetch", "pull", "push")
+    return False
 
 def _elapsed_ms(started: float) -> int:
     """Миллисекунды с момента ``started`` (для журнала; не меньше нуля)."""

@@ -73,6 +73,8 @@ class TabbedMainWindow(QMainWindow):
         self._closing_requested = False
         self._accepted_close = False
         self._probe = controller_factory()
+        if self._probe.parent() is None:
+            self._probe.setParent(self)
         self.setWindowTitle("Git Visualizer")
         self.resize(1280, 800)
         if settings.window_geometry() is not None:

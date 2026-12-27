@@ -226,6 +226,11 @@ class LocalRefreshCoordinator(QObject):
         if pane.controller.request_local_refresh(target, accept, finished,
                                                  journal_source=self.queue.source):
             self.queue.started()
+            # Each accepted fresh sample also satisfies the periodic read.
+            # Schedule the next poll from its actual start rather than an
+            # arbitrary activation tick. A slow (>10s) sample still queues
+            # another poll; watcher and manual requests are never discarded.
+            self.poll.start()
         else:
             # One pending bit, regardless of how many signals arrive while busy.
             self.timer.start(250)

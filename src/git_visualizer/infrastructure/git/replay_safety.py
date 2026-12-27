@@ -218,6 +218,9 @@ class ReplaySafety:
             pass
         except OSError:
             fail("Unverified object pack storage")
+        self._verify_replaced_history()
+
+    def _verify_replaced_history(self):
         if self.raw(["for-each-ref", "--format=%(refname)", "refs/replace"], limit=65536).stdout:
             fail("Replaced history is unsupported")
 
@@ -281,8 +284,9 @@ class ReplaySafety:
             fail("Unverified Bisect operation markers")
         return tuple(found)
 
-    def branch(self):
-        result = self.raw(["symbolic-ref", "-q", "HEAD"], check=False, limit=65536)
+    def branch(self, *, symbolic=None):
+        result = (self.raw(["symbolic-ref", "-q", "HEAD"], check=False, limit=65536)
+                  if symbolic is None else symbolic)
         if result.returncode or not result.stdout.endswith(b"\n"):
             fail("A current local branch is required")
         branch = result.stdout[:-1].decode("utf-8", "strict")
@@ -398,12 +402,17 @@ class ReplaySafety:
         trees = tuple(dict.fromkeys(require_oid(self.commit(oid)[0].split(b"\n", 1)[0][5:]) for oid in oids))
         return self.checkout_paths(trees)
 
-    def checkout_paths(self, trees, *, verify_blobs=False):
+    def checkout_paths(self, trees, *, verify_blobs=False, tree_evidence=None):
+        # Optional evidence is scoped to this proof and invocation. Callers
+        # may consume it in the same phase, not across a permit or a write.
+        if tree_evidence is not None and (not verify_blobs or tree_evidence):
+            fail("Invalid checkout tree evidence request")
         paths, aliases, folders, attribute_objects, blobs = set(), {}, set(), set(), set()
         count = 0
         for tree in dict.fromkeys(trees):
             listing = records(self.raw(["ls-tree", "-r", "-z", tree, "--"]).stdout)
             count += len(listing)
+            entries = {}
             if count > MAX_TOTAL_ENTRIES:
                 fail("The replay path proof exceeds its limit")
             for row in listing:
@@ -414,6 +423,10 @@ class ReplaySafety:
                 if verify_blobs:
                     blobs.add(require_oid(fields[2]))
                 path = validate_path(raw)
+                if tree_evidence is not None:
+                    if path in entries:
+                        fail("Duplicate checkout tree path")
+                    entries[path] = (fields[0], fields[2])
                 parts = path.split("/")
                 for n in range(1, len(parts)+1):
                     prefix = "/".join(parts[:n])
@@ -426,6 +439,8 @@ class ReplaySafety:
                     attribute_objects.add(require_oid(fields[2]))
                 if len(paths) > MAX_PATHS:
                     fail("Too many unique paths for a bounded replay proof")
+            if tree_evidence is not None:
+                tree_evidence[tree] = entries
         if paths & folders:
             fail("File-directory transitions are not supported in this replay")
         # Historical attributes may become active only at an intermediate

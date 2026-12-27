@@ -78,10 +78,12 @@ def build_main_window(settings: AppSettings | None = None) -> TabbedMainWindow:
     """One pool and shared Git process runner for all repository contexts."""
     tasks = TaskRunner()
     git = GitRunner()
-    return TabbedMainWindow(
+    window = TabbedMainWindow(
         lambda: build_repository_controller(runner=git, task_runner=tasks.scope()),
         settings or AppSettings.from_default(), tasks, journal=git.journal,
     )
+    tasks.setParent(window)
+    return window
 
 
 def main() -> int:

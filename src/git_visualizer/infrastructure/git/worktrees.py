@@ -17,7 +17,7 @@ from git_visualizer.domain.models.worktree import (
     WorktreeAddPlan, WorktreeBranch, WorktreeEntry, WorktreeRefusal,
     WorktreeRemovePlan, WorktreeSnapshot,
 )
-from git_visualizer.infrastructure.git.git_errors import GitError
+from git_visualizer.infrastructure.git.git_errors import GitError, GitLocalReadUnavailable
 from git_visualizer.infrastructure.git.repository_location import directory_identity, read_location
 from git_visualizer.infrastructure.git.replay_receipt import _check_path
 from git_visualizer.infrastructure.git.replay_safety import (
@@ -551,12 +551,21 @@ class WorktreeStorage:
             refuse(_STALE)
         return hashlib.sha256(repr(sorted(stamps)).encode("utf-8")).hexdigest()
 
-    def _clean_proof(self, proof, oid, deadline):
-        """Do not trust a clean stat-cached status or an ignored-file omission."""
+    def _clean_proof(self, proof, oid, deadline, *, next_oid=None,
+                     verified_tracked=None, dirty_reason=None):
+        """One strict tree/index/bytes proof, optionally including a target tree.
+
+        The combined path proof covers every current and target path before
+        status; no cached tree/index data from an earlier phase is accepted.
+        """
         try:
-            paths = proof.checkout_paths((oid,), verify_blobs=True)
+            trees = (oid,) if next_oid is None else (oid, next_oid)
+            evidence = {}
+            checkout_paths = proof.checkout_paths(trees, verify_blobs=True,
+                                                  tree_evidence=evidence)
+            head = evidence[oid]
+            paths = set(head)
             tracked = {}
-            head = {}
             index_rows = proof.raw(["ls-files", "-v", "--stage", "-z"]).stdout
             if index_rows and not index_rows.endswith(b"\0"):
                 refuse("Индекс получен не полностью.")
@@ -570,22 +579,13 @@ class WorktreeStorage:
                 if name in tracked or mode not in (b"100644", b"100755") or not OID.fullmatch(obj.decode("ascii")):
                     refuse("Не удалось подтвердить обычные отслеживаемые файлы.")
                 tracked[name] = (mode, obj)
-            tree_rows = proof.raw(["ls-tree", "-r", "-z", oid, "--"]).stdout
-            if tree_rows and not tree_rows.endswith(b"\0"):
-                refuse("Дерево получено не полностью.")
-            for row in tree_rows.split(b"\0")[:-1]:
-                metadata, sep, path = row.partition(b"\t")
-                mode, kind, obj = metadata.split()
-                if not sep or kind != b"blob":
-                    refuse("В целевом дереве есть неподдерживаемые записи.")
-                head[validate_path(path)] = (mode, obj)
             if tracked != head or set(tracked) != paths:
-                refuse("Индекс отличается от HEAD.")
-            proof.protect_paths(paths, tracked=set(tracked))
+                refuse(dirty_reason or "Индекс отличается от HEAD.")
+            proof.protect_paths(checkout_paths, tracked=set(tracked))
             status = proof.raw(["status", "--porcelain=v1", "-z", "--untracked-files=all",
                                 "--ignored", "--ignore-submodules=none"]).stdout
             if status:
-                refuse("Рабочее дерево содержит изменения, неотслеживаемые или игнорируемые файлы.")
+                refuse(dirty_reason or "Рабочее дерево содержит изменения, неотслеживаемые или игнорируемые файлы.")
             root = proof.location.worktree.path
             allowed_dirs = {str(Path(name).parent.as_posix()) for name in paths}
             for folder in tuple(allowed_dirs):
@@ -636,9 +636,15 @@ class WorktreeStorage:
             proof.verify_again()
             if proof.markers():
                 refuse("В рабочем дереве появилась Git-операция.")
+            if verified_tracked is not None:
+                verified_tracked.update(tracked)
             return hashlib.sha256(repr(sorted(stamps)).encode("utf-8")).hexdigest()
         except (OSError, ValueError, UnicodeError, GitError) as error:
             if isinstance(error, WorktreeRefusal):
+                raise
+            if next_oid is not None and isinstance(error, GitLocalReadUnavailable):
+                # The combined Submodule proof retains its specific safe
+                # refusal classification (nested gitlink, filter, etc.).
                 raise
             raise WorktreeRefusal("Не удалось полностью доказать чистоту и безопасность файлов рабочего дерева.") from error
 

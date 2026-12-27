@@ -294,3 +294,25 @@ def test_retargeted_child_config_refused_before_child_git_discovery(modules, git
     with pytest.raises(SubmoduleRefusal):
         r.verify_submodule_open(snap, entry=row)
     assert not any(cwd == child for _, _, cwd in runner.calls)
+
+
+@pytest.mark.parametrize("kind", ["promisor", "alternate"])
+def test_combined_child_storage_proof_refuses_uncertain_store(modules, git, kind):
+    root, child, path, latest, older, _ = modules
+    git(child, "checkout", "--detach", older)
+    runner = RecordingRunner()
+    r, snap, row, detail = inspect(root, path, runner)
+    assert detail.plan is not None, detail
+    admin = Path(git(child, "rev-parse", "--absolute-git-dir").strip())
+    if kind == "promisor":
+        git(child, "config", "remote.origin.promisor", "true")
+    else:
+        alternates = admin / "objects/info/alternates"
+        # Empty alternates metadata is also not trusted for a checkout.
+        alternates.write_bytes(b"")
+    runner.calls.clear()
+    with pytest.raises(SubmoduleRefusal):
+        r.checkout_pinned_submodule(detail.plan)
+    assert not any(not read for _, read, _ in runner.calls)
+    assert not any(set(args) & {"fetch", "pull", "push", "submodule"} for args, _, _ in runner.calls)
+    assert git(child, "rev-parse", "HEAD").strip() == older

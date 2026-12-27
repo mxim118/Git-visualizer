@@ -21,7 +21,7 @@ from git_visualizer.infrastructure.git.bisect_markers import found_markers
 from git_visualizer.infrastructure.git.local_refresh_reader import records
 from git_visualizer.domain.models.worktree import WorktreeRefusal
 from git_visualizer.infrastructure.git.replay_safety import ReplaySafety, local_environment, validate_path
-from git_visualizer.infrastructure.git.repository_location import read_location
+from git_visualizer.infrastructure.git.repository_location import read_location, read_replay_location
 from git_visualizer.infrastructure.git.replay_receipt import _check_path
 from git_visualizer.infrastructure.git.snapshot import LocalObjectReader
 from git_visualizer.infrastructure.git.worktrees import (
@@ -177,6 +177,13 @@ class _DeadlineRunner:
         kwargs["timeout"] = min(kwargs.get("timeout", available), available)
         return self.runner.run_bytes(args, **kwargs)
 
+    def probe_no_lazy_fetch(self, *, cwd, timeout):
+        timeout = min(timeout, _remaining(self.deadline))
+        if callable(getattr(type(self.runner), "probe_no_lazy_fetch", None)):
+            return self.runner.probe_no_lazy_fetch(cwd=cwd, timeout=timeout)
+        return self.runner.run_bytes(["--no-lazy-fetch", "--version"], cwd=cwd,
+                                     timeout=timeout, max_bytes=65536, check=False)
+
 
 class _ChildSafety(ReplaySafety):
     """The only exception is a verified own core.worktree in an absorbed child.
@@ -191,11 +198,25 @@ class _ChildSafety(ReplaySafety):
             refuse(_STALE)
 
     def _read_location(self):
-        return read_location(_DeadlineRunner(self.runner, self.deadline), self.path)
+        def verify_objects(cwd, raw, expected_obj):
+            actual = _link_path(cwd, raw.decode("utf-8", "strict"))
+            if (_path_key(actual) != _path_key(expected_obj)
+                    or _chain(actual) != _chain(expected_obj)):
+                refuse(_UNSAFE)
+        # One native location command proves the actual objects path as
+        # well, including the original component/reparse checks. Repeated
+        # independently for _late and the post-write safety construction.
+        return read_replay_location(_DeadlineRunner(self.runner, self.deadline),
+                                    self.path, verify_object_path=verify_objects)
 
     def _read_prefix(self, timeout):
-        return LocalObjectReader(_DeadlineRunner(self.runner, self.deadline), self.path,
-                                 _remaining(self.deadline)).prefix
+        # Like BisectSafety: _config and _storage reject all promisor config,
+        # pack markers, alternates, grafts and replacements on BOTH Git
+        # versions before object reads. _read_location verifies their actual
+        # directory, with the additional child lexical/identity proof above.
+        return LocalObjectReader.no_lazy_prefix(
+            _DeadlineRunner(self.runner, self.deadline), self.path,
+            _remaining(self.deadline))
 
     def _config(self, *, names=None, values=None):
         names = self._config_names() if names is None else names
@@ -434,11 +455,11 @@ class SubmoduleStorage:
             refuse(_UNSAFE)
         return child
 
-    def _branch(self, proof):
+    def _branch(self, proof, head_oid):
         result = proof.raw(["symbolic-ref", "-q", "HEAD"], check=False, limit=65536)
         if result.returncode == 0:
-            return proof.branch()
-        if result.returncode == 1 and not result.stdout and _scalar(proof.location.git_dir.path / "HEAD") == proof.head():
+            return proof.branch(symbolic=result)
+        if result.returncode == 1 and not result.stdout and _scalar(proof.location.git_dir.path / "HEAD") == head_oid:
             return None
         refuse("HEAD подмодуля не подтверждён.")
 
@@ -456,17 +477,11 @@ class SubmoduleStorage:
             pass
         else:
             refuse("Конфигурация подмодуля заблокирована.")
-        object_path = proof.raw(["rev-parse", "--git-path", "objects"], limit=65536).stdout
-        if not object_path.endswith(b"\n") or b"\n" in object_path[:-1]:
-            refuse(_UNSAFE)
-        actual = _link_path(child.worktree.path, object_path[:-1].decode("utf-8"))
-        expected_obj = child.common_dir.path / "objects"
-        if (_path_key(actual) != _path_key(expected_obj)
-                or _chain(actual) != _chain(expected_obj)):
-            refuse(_UNSAFE)
         attrs = self.worktrees._external_attributes(proof)
+        raw_head = self._file_evidence(child.git_dir.path / "HEAD", 65536)
+        raw_index = self._file_evidence(child.git_dir.path / "index")
         old = proof.head()
-        branch = self._branch(proof)
+        branch = self._branch(proof, old)
         target = entry.index_oid
         if not target or len(target) != 40:
             refuse("Нужен существующий stage 0 и полный SHA-1 коммита.")
@@ -474,15 +489,14 @@ class SubmoduleStorage:
             refuse("Коммит stage 0 отсутствует в локальном подмодуле.")
         # Verify both trees and all blobs; no nested gitlinks/symlinks, unknown
         # historical attrs, or path aliases. Check live attrs BEFORE status.
-        paths = proof.checkout_paths((old, target), verify_blobs=True)
-        tracked = proof.tracked()
-        proof.protect_paths(paths, tracked=tracked)
-        status = proof.raw(["status", "--porcelain=v1", "-z", "--untracked-files=all",
-                            "--ignored", "--ignore-submodules=none"]).stdout
-        if status:
-            refuse(_DIRTY)
+        tracked = set()
         try:
-            clean = self.worktrees._clean_proof(proof, old, deadline)
+            clean = self.worktrees._clean_proof(proof, old, deadline,
+                next_oid=target, verified_tracked=tracked, dirty_reason=_DIRTY)
+        except WorktreeRefusal as error:
+            if str(error) == _DIRTY:
+                refuse(_DIRTY)
+            raise
         except ValueError as error:
             raise SubmoduleRefusal("Не удалось доказать побайтовую чистоту подмодуля.") from error
         if branch is None and old != target:
@@ -499,8 +513,6 @@ class SubmoduleStorage:
                     stable = True
             if not stable:
                 refuse("Прежний detached HEAD не сохранён в локальной ветке или теге.")
-        raw_head = self._file_evidence(child.git_dir.path / "HEAD", 65536)
-        raw_index = self._file_evidence(child.git_dir.path / "index")
         refs = proof.refs()
         proof.verify_again()
         if proof.markers() or self.worktrees._external_attributes(proof) != attrs or self._child(expected.source, entry, deadline) != child:
@@ -623,7 +635,7 @@ class SubmoduleStorage:
         proof = _ChildSafety(self.runner, child.worktree.path, expected=child,
                              timeout=self.remaining(deadline))
         if (proof.markers() or proof.refs() != plan.refs_digest or proof.head() != plan.old_oid
-                or self._branch(proof) != plan.branch
+                or self._branch(proof, plan.old_oid) != plan.branch
                 or _digest(proof.config, self.worktrees._external_attributes(proof)) != plan.config_digest
                 or self._file_evidence(child.git_dir.path / "HEAD", 65536) != plan.raw_head
                 or self._file_evidence(child.git_dir.path / "index") != plan.raw_index):
@@ -669,10 +681,9 @@ class SubmoduleStorage:
                           deadline, path=child.worktree.path, writing=True)
                 final = _ChildSafety(self.runner, child.worktree.path, expected=child,
                                      timeout=self.remaining(deadline))
-                if (final.head() != plan.target_oid or self._branch(final) is not None or
+                if (final.head() != plan.target_oid or self._branch(final, plan.target_oid) is not None or
                         final.refs() != plan.refs_digest or final.markers()):
                     refuse("Checkout завершился с неподтверждённым состоянием подмодуля.")
-                final.checkout_paths((plan.target_oid,), verify_blobs=True)
                 if _digest(final.config, self.worktrees._external_attributes(final)) != plan.config_digest:
                     refuse("Конфигурация подмодуля изменилась во время checkout.")
                 self.worktrees._clean_proof(final, plan.target_oid, deadline)

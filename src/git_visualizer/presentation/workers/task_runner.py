@@ -229,6 +229,10 @@ class BackgroundTask(QObject):
             # при удалении объекта в потоке владельца.
             signals.deleteLater()
         self.finished.emit()
+        # Qt connections to Python callbacks retain their closures even when
+        # the runner has removed a task from its reservations. Retire only
+        # after all result/finished slots (including _release) returned.
+        self.deleteLater()
 
 
 class TaskRunner(QObject):

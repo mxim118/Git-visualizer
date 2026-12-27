@@ -84,8 +84,11 @@ class LocalObjectReader:
 
     @staticmethod
     def no_lazy_prefix(runner, path, timeout):
-        support = runner.run_bytes(["--no-lazy-fetch", "--version"], cwd=path,
-                                   timeout=timeout, max_bytes=65536, check=False)
+        if callable(getattr(type(runner), "probe_no_lazy_fetch", None)):
+            support = runner.probe_no_lazy_fetch(cwd=path, timeout=timeout)
+        else:
+            support = runner.run_bytes(["--no-lazy-fetch", "--version"], cwd=path,
+                                       timeout=timeout, max_bytes=65536, check=False)
         if support.returncode == 0:
             return ["--no-lazy-fetch"]
         if support.returncode == 129 and "unknown option" in support.stderr.lower():

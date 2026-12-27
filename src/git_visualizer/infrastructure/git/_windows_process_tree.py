@@ -8,6 +8,7 @@ _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
 _PROCESS_SET_QUOTA = 0x0100
 _PROCESS_TERMINATE = 0x0001
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _TH32CS_SNAPTHREAD = 0x00000004
 _THREAD_SUSPEND_RESUME = 0x0002
 _INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
@@ -84,6 +85,7 @@ _set_job_information = _bind(
 )
 _open_process = _bind("OpenProcess", wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
 _assign_job = _bind("AssignProcessToJobObject", wintypes.BOOL, wintypes.HANDLE, wintypes.HANDLE)
+_is_process_in_job = _bind("IsProcessInJob", wintypes.BOOL, wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL))
 _close_handle = _bind("CloseHandle", wintypes.BOOL, wintypes.HANDLE)
 _snapshot_threads = _bind("CreateToolhelp32Snapshot", wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD)
 _first_thread = _bind("Thread32First", wintypes.BOOL, wintypes.HANDLE, ctypes.POINTER(_ThreadEntry))
@@ -121,13 +123,24 @@ class WindowsJob:
         """После успеха оставляет штатные отсоединённые процессы работать."""
         self._set_limits(0)
 
+    def assign_handle(self, process) -> None:
+        """Assign and verify the exact owned suspended process, before resume."""
+        if not _assign_job(self._handle, process):
+            raise ctypes.WinError(ctypes.get_last_error())
+        member = wintypes.BOOL()
+        if not _is_process_in_job(process, self._handle, ctypes.byref(member)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if not member.value:
+            raise OSError("Git process containment could not be verified")
+
     def assign(self, pid: int) -> None:
-        process = _open_process(_PROCESS_TERMINATE | _PROCESS_SET_QUOTA, False, pid)
+        process = _open_process(
+            _PROCESS_TERMINATE | _PROCESS_SET_QUOTA | _PROCESS_QUERY_LIMITED_INFORMATION, False, pid
+        )
         if not process:
             raise ctypes.WinError(ctypes.get_last_error())
         try:
-            if not _assign_job(self._handle, process):
-                raise ctypes.WinError(ctypes.get_last_error())
+            self.assign_handle(process)
         finally:
             _close_handle(process)
 
@@ -135,6 +148,14 @@ class WindowsJob:
         if self._handle is not None:
             _close_handle(self._handle)
             self._handle = None
+
+
+def resume_primary_thread(thread) -> None:
+    previous = _resume_thread(thread)
+    if previous == _DWORD_ERROR:
+        raise ctypes.WinError(ctypes.get_last_error())
+    if previous != 1:
+        raise OSError("Unexpected suspend count for the owned Git process")
 
 
 def resume_suspended_process(pid: int) -> None:
@@ -151,8 +172,7 @@ def resume_suspended_process(pid: int) -> None:
                 if not thread:
                     raise ctypes.WinError(ctypes.get_last_error())
                 try:
-                    if _resume_thread(thread) == _DWORD_ERROR:
-                        raise ctypes.WinError(ctypes.get_last_error())
+                    resume_primary_thread(thread)
                 finally:
                     _close_handle(thread)
                 return
