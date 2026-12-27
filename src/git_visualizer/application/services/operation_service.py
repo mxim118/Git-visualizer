@@ -160,8 +160,20 @@ class GitOperationService:
         if state is not None:
             raise OperationWriteBlockedError(state)
 
+    def read_conflict_stages(self, repository, path, *, expected_kind, expected_location=None):
+        git = self._git_repository_factory(repository.path)
+        document = git.read_conflict_stages(path, timeout=self._timeout)
+        if document.kind != expected_kind or (expected_location and document.location != expected_location):
+            raise OperationNotAvailableError(reason=REASON_STEP_CHANGED)
+        return document
+
+    def save_resolution(self, repository, document, text, *, is_current):
+        return self._git_repository_factory(repository.path).save_resolution(
+            document, text, timeout=self._timeout, is_current=is_current)
+
     def mark_resolved(
-        self, repository: Repository, path: str, *, expected_snapshot: GitOperationSnapshot | None = None
+        self, repository: Repository, path: str, *, expected_snapshot: GitOperationSnapshot | None = None,
+        editor_document=None
     ) -> ConflictResolutionResult:
         """Отмечает разрешённым ровно один конфликтный путь.
 
@@ -204,6 +216,11 @@ class GitOperationService:
         # index (передавать его в argv нельзя — pathspec не совпал бы). Старый
         # путь сохранён в ``ChangedFile.old_path`` только для отображения.
         options = {}
+        if editor_document is not None:
+            def check_editor():
+                if git.read_conflict_stages(path, timeout=self._timeout) != editor_document:
+                    raise OperationNotAvailableError(reason=REASON_STEP_CHANGED)
+            options["editor_check"] = check_editor
         if state.rebase and state.rebase.owned_plan:
             def check():
                 if self.get_snapshot(repository) != fresh:
@@ -216,6 +233,8 @@ class GitOperationService:
             change.is_conflicted and change.path == path
             for change in snapshot.changes
         )
+        if editor_document is not None and resolved:
+            resolved = not git.has_conflict_stages(path, timeout=self._timeout)
         return ConflictResolutionResult(
             path=path, resolved=resolved, snapshot=snapshot
         )

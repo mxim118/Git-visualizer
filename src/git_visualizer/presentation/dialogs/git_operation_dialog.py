@@ -36,6 +36,7 @@ _MARK_RESOLVED_TEXT = "Отметить разрешённым"
 class GitOperationDialog(QDialog):
     """Показывает снимок из контроллера и передаёт запросы пользователя."""
 
+    edit_conflict_requested = Signal(str)
     mark_resolved_requested = Signal(str)
     continue_requested = Signal()
     skip_requested = Signal()
@@ -87,6 +88,9 @@ class GitOperationDialog(QDialog):
         self.abort_operation_button = QPushButton("Отменить операцию", self)
         self.abort_operation_button.clicked.connect(self.abort_requested)
         file_actions = action_row()
+        self.edit_conflict_button = QPushButton("Редактировать конфликт…", self)
+        self.edit_conflict_button.clicked.connect(self._request_edit)
+        file_actions.addWidget(self.edit_conflict_button)
         file_actions.addWidget(self.mark_resolved_button)
         file_actions.addStretch(1)
         file_actions.addWidget(self.refresh_button)
@@ -224,6 +228,8 @@ class GitOperationDialog(QDialog):
         self.mark_resolved_button.setEnabled(
             available and bool(self.conflicts_tree.selectedItems())
         )
+        self.edit_conflict_button.setVisible(supported)
+        self.edit_conflict_button.setEnabled(self.mark_resolved_button.isEnabled())
         self.continue_operation_button.setEnabled(
             available and state is not None and state.can_continue
         )
@@ -253,6 +259,11 @@ class GitOperationDialog(QDialog):
             return None
         return item.data(0, Qt.ItemDataRole.UserRole)
 
+    def _request_edit(self) -> None:
+        path = self._item_path(self.conflicts_tree.currentItem())
+        if path and self.edit_conflict_button.isEnabled():
+            self.edit_conflict_requested.emit(path)
+
     def _request_mark_resolved(self) -> None:
         if not self.mark_resolved_button.isEnabled():
             return
@@ -269,9 +280,11 @@ class GitOperationDialog(QDialog):
             return
         path = self._item_path(item)
         menu = QMenu(self)
+        edit = menu.addAction(self.edit_conflict_button.text())
         mark = menu.addAction(_MARK_RESOLVED_TEXT)
-        if (
-            menu.exec(self.conflicts_tree.viewport().mapToGlobal(position)) is mark
-            and self._item_path(self.conflicts_tree.currentItem()) == path
-        ):
-            self._request_mark_resolved()
+        chosen = menu.exec(self.conflicts_tree.viewport().mapToGlobal(position))
+        if self._item_path(self.conflicts_tree.currentItem()) == path:
+            if chosen is mark:
+                self._request_mark_resolved()
+            elif chosen is edit:
+                self._request_edit()
