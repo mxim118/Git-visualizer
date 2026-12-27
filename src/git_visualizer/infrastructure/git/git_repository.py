@@ -1452,11 +1452,20 @@ class GitRepository:
         self._run(build_init_arguments(target_path))
 
     def clone_repository(
-        self, *, source: str, destination: Path, timeout: float
-    ) -> None:
+        self, *, source: str, destination: Path, timeout: float,
+        options=None, target_plan=None, protocol=None,
+    ):
         """Клонирует в новый рабочий каталог, используя родителя как cwd."""
         if not destination.is_absolute() or destination.parent != self._path:
             raise ValueError("Clone destination must be an absolute child of the repository cwd")
+        if options is not None:
+            from git_visualizer.infrastructure.git.advanced_clone import AdvancedClone
+            from git_visualizer.domain.models.clone import CloneTarget, validate_options
+            if validate_options(options).advanced:
+                if not isinstance(target_plan, CloneTarget) or target_plan.path != destination:
+                    raise ValueError("Unverified advanced Clone destination")
+                return AdvancedClone(self._runner, target_plan, options, timeout).run(
+                    source, protocol=protocol)
         self._run(["clone", "--progress", "--", source, str(destination)], timeout=timeout)
 
     def get_toplevel(self) -> Path:

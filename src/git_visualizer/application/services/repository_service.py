@@ -10,6 +10,8 @@ commit и открывает его тем же сценарием. Ожидае
 """
 
 import ipaddress
+import stat
+from time import monotonic
 import os
 import re
 from dataclasses import dataclass, replace
@@ -40,7 +42,8 @@ from git_visualizer.application.ports import GitRepositoryFactory
 from git_visualizer.domain.models import Remote, Repository
 from git_visualizer.domain.models.favorite_repository import FavoriteRepository
 from git_visualizer.domain.models.git_config import validate_plan
-from git_visualizer.domain.models.repository_location import OpenedRepository, RepositoryLocation
+from git_visualizer.domain.models.repository_location import DirectoryIdentity, OpenedRepository, RepositoryLocation
+from git_visualizer.domain.models.clone import CloneOptions, CloneTarget, CloneCheckout, CloneRefusal, validate_options
 from git_visualizer.infrastructure.git.git_errors import (
     GitCommandError,
     GitError,
@@ -378,8 +381,38 @@ class RepositoryService:
                 details=error.technical_details(),
             ) from error
 
-    def clone_repository(self, *, source: str, destination: str | os.PathLike[str]) -> Repository:
+    def prepare_clone_target(self, destination: str | os.PathLike[str]) -> CloneTarget:
+        target = _clone_target(destination)
+        try:
+            raw = Path(os.fspath(destination)).expanduser()
+            if raw.drive.startswith("\\\\") or ".." in raw.parts or os.path.normcase(str(raw.parent)) != os.path.normcase(str(target.parent)):
+                raise ValueError("Unverified parent")
+            for part in (*reversed(raw.parent.parents), raw.parent):
+                info = part.lstat()
+                if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0):
+                    raise ValueError("Unverified parent")
+            if os.name == "nt":
+                import ctypes
+                if ctypes.windll.kernel32.GetDriveTypeW(str(target.anchor)) not in (2, 3):
+                    raise ValueError("Unverified local volume")
+            info = target.parent.stat()
+            if not info.st_ino:
+                raise ValueError("Missing physical identity")
+            return CloneTarget(path=target, parent=DirectoryIdentity(path=target.parent, device=info.st_dev, file_id=info.st_ino))
+        except (OSError, RuntimeError, ValueError):
+            raise CloneValidationError("clone_parent") from None
+
+    def clone_repository(self, *, source: str, destination: str | os.PathLike[str],
+                         options: CloneOptions | None = None, target_plan: CloneTarget | None = None) -> Repository | OpenedRepository:
         """Проверяет входные данные, клонирует и открывает новый рабочий каталог."""
+        started = monotonic()
+        if options is not None:
+            try:
+                options = validate_options(options)
+            except (CloneRefusal, UnicodeError) as error:
+                raise CloneValidationError(str(error) if isinstance(error, CloneRefusal) else "clone_branch") from None
+            if options.advanced:
+                return self._advanced_clone(source, destination, options, target_plan, started)
         remote_path = _parse_clone_source(source)
         local_source = None if remote_path is not None else _resolve_clone_source(source)
         target = _clone_target(destination)
@@ -413,6 +446,60 @@ class RepositoryService:
         except (RepositoryOpenError, GitError, OSError, RuntimeError):
             pass
         raise _clone_failure("open_failed", target)
+
+    def _advanced_clone(self, source, destination, options, plan, started):
+        remote_path = _parse_clone_source(source)
+        local = None if remote_path is not None else _resolve_clone_source(source)
+        prepared = self.prepare_clone_target(destination)
+        target = prepared.path
+        if plan is not None and plan != prepared:
+            raise CloneValidationError("clone_stale")
+        if local is not None and _clone_target_inside_source(target, local):
+            raise CloneValidationError("target_inside_source")
+        _require_absent_clone_target(target)
+        _check_clone_parent_writable(target.parent)
+        protocol = "file" if local is not None else "https" if source.lower().startswith("https://") else "ssh"
+        git = self._git_repository_factory(target.parent)
+        remaining = DEFAULT_CLONE_TIMEOUT_SECONDS - (monotonic() - started)
+        if remaining <= 0:
+            raise CloneValidationError("timeout")
+        try:
+            result = git.clone_repository(source=str(local) if local is not None else source,
+                destination=target, timeout=remaining, options=options, target_plan=prepared, protocol=protocol)
+            if (not isinstance(result, CloneCheckout) or result.location.worktree.path != target
+                    or result.location.git_dir.path != target / ".git" or result.location.common_dir != result.location.git_dir
+                    or monotonic() - started >= DEFAULT_CLONE_TIMEOUT_SECONDS):
+                raise CloneRefusal("clone_proof")
+            # This is the same physically verified model consumed by the
+            # standard repository-open controller; no second transport or
+            # unguarded repository discovery after checkout.
+            self.verify_directories(result.location)
+            if monotonic() - started >= DEFAULT_CLONE_TIMEOUT_SECONDS:
+                raise CloneRefusal('timeout')
+            repository = Repository(path=target, name=target.name, current_branch=result.branch, head_commit=result.head)
+            return OpenedRepository(repository=repository, location=result.location, clone_summary=result.summary)
+        except CloneRefusal as error:
+            raise _clone_failure(str(error), target) from None
+        except GitError as error:
+            raise _clone_failure(_clone_error_reason(error), target) from None
+        except (OSError, ValueError, RuntimeError, RepositoryOpenError):
+            raise _clone_failure("clone_proof", target) from None
+
+    def initial_clone_snapshot(self, repository):
+        from git_visualizer.application.services.operation_service import GitOperationService
+        from git_visualizer.application.services.commit_service import CommitService
+        from git_visualizer.application.errors import RevertUnavailableError
+        view = self._git_repository_factory(repository.path).local_refresh_view()
+        factory = lambda _path: view
+        result = GitOperationService(factory).get_snapshot(repository, include_manual_evidence=True)
+        revert_error = None
+        if result.state is None and not result.changes:
+            try:
+                CommitService(factory).check_revert_destination(repository)
+            except (RevertUnavailableError, GitError) as error:
+                revert_error = error
+        view.finish_local_refresh()
+        return result, revert_error
 
     def _check_local_clone_repository(self, source: Path) -> None:
         git = self._git_repository_factory(source)

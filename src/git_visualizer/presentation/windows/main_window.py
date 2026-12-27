@@ -65,7 +65,7 @@ from git_visualizer.domain.models.discard import DiscardPlan
 from git_visualizer.domain.models.branch import BranchTip, validate_branch_pair
 from git_visualizer.domain.models.comparison import BranchComparison
 from git_visualizer.domain.models.search import SearchFilters, SearchQuery
-from git_visualizer.infrastructure.git.git_errors import GitTimeoutError, BranchPairUnavailable, SearchPcreUnavailable
+from git_visualizer.infrastructure.git.git_errors import GitTimeoutError, BranchPairUnavailable, SearchPcreUnavailable, GitLocalReadUnavailable
 from git_visualizer.domain.models import (
     Branch,
     ChangedFile,
@@ -510,6 +510,8 @@ class MainWindow(QMainWindow):
         self._workspace_update_in_progress = False
         # Сообщение, которое нужно показать после перезагрузки после смены HEAD.
         self._pending_workspace_status: str | None = None
+        self._initial_advanced_clone = None
+        self._guarded_clone_changes = False
         self._pending_merge_status: str | None = None
         self._pending_rebase_status: str | None = None
         self._amend_reload_head: str | None = None
@@ -1383,6 +1385,7 @@ class MainWindow(QMainWindow):
         dialog = CloneRepositoryDialog(self)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.clone_requested.connect(self._start_repository_clone)
+        dialog.advanced_clone_requested.connect(self._start_repository_clone)
         dialog.finished.connect(self._forget_clone_dialog)
         self._clone_dialog = dialog
         dialog.open()
@@ -1390,14 +1393,15 @@ class MainWindow(QMainWindow):
     def _forget_clone_dialog(self) -> None:
         self._clone_dialog = None
 
-    def _start_repository_clone(self, source: str, destination: str) -> None:
+    def _start_repository_clone(self, source: str, destination: str, options=None) -> None:
         if self._tab_host is not None and self._tab_host.drop_in_progress:
             self.action_problem("Дождитесь завершения открытия перетащенных папок и повторите.")
             return
         dialog = self._clone_dialog
         if dialog is None or dialog.is_running:
             return
-        if self._controller.clone_repository(source=source, destination=destination):
+        if self._controller.clone_repository(source=source, destination=destination,
+                **({'options': options} if options is not None else {})):
             dialog.start_clone(destination)
             self.statusBar().showMessage("Клонирование репозитория…")
         else:
@@ -1974,6 +1978,8 @@ class MainWindow(QMainWindow):
         self._stash_status_holds = False
         self._reset_branch_operation()
         self._pending_workspace_status = None
+        self._initial_advanced_clone = None
+        self._guarded_clone_changes = False
         self._pending_merge_status = None
         self._pending_reveal = None
         self._blame_history_read_view = None
@@ -1996,6 +2002,7 @@ class MainWindow(QMainWindow):
     def _on_repository_opened(self, repository: Repository) -> None:
         if self._clone_dialog is not None and self._clone_dialog.is_running:
             self._pending_workspace_status = f"Репозиторий клонирован в «{repository.path}»."
+            self._initial_advanced_clone = self._controller.clone_summary
             self._clone_dialog.clone_succeeded()
         self._current_repository_path = str(repository.path)
         self.setWindowTitle(f"{_WINDOW_TITLE} — {repository.name}")
@@ -2255,7 +2262,18 @@ class MainWindow(QMainWindow):
         finally:
             self._workspace_update_in_progress = False
         # Статус рабочей директории — отдельный запрос: он меняется независимо от HEAD.
-        self._controller.load_changes()
+        clone = self._initial_advanced_clone
+        self._initial_advanced_clone = None
+        if clone is not None:
+            self._guarded_clone_changes = True
+            self._controller.load_changes(guarded_clone=True)
+            scope = "Одна ветка." if clone.single else "Все ветки."
+            history = ("История shallow." if clone.shallow else
+                       "Полная история в выбранной области (короткая история не обязательно shallow).")
+            show_action_feedback(self, "Клонирование завершено",
+                scope+" "+history+" LFS payload не скачивался; указатели сохранены.")
+        else:
+            self._controller.load_changes()
         self._update_stash_context()
         self._ensure_stashes_loaded()
         if self._pending_workspace_status is not None:
@@ -3038,6 +3056,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Загрузка изменений…")
 
     def _on_changes_loaded(self, changes: tuple[ChangedFile, ...]) -> None:
+        self._guarded_clone_changes = False
         panel = self.workspace_page.changes_panel
         if self._controller.local_refresh_applying:
             if tuple(changes) != panel.changes or self._auto_refresh_failed:
@@ -3085,7 +3104,18 @@ class MainWindow(QMainWindow):
         )
         self._update_stash_context()
         self.statusBar().showMessage("Не удалось загрузить изменения.")
-        self._show_error("Не удалось загрузить изменения", failure.exception)
+        if self._guarded_clone_changes and isinstance(failure.exception, GitLocalReadUnavailable):
+            text = "Автоматический статус пропущен: локальная безопасность фильтров/атрибутов не подтверждена. История открыта; проверьте настройки Git перед ручным обновлением."
+            self.workspace_page.changes_panel.set_error(text)
+            summary = self._controller.clone_summary
+            if summary is not None:
+                scope = "Одна ветка." if summary.single else "Все ветки."
+                history = "История shallow." if summary.shallow else "Полная история в выбранной области."
+                text = scope+" "+history+" LFS payload не скачивался. "+text
+            show_action_feedback(self, "Клонирование завершено; изменения не проверены", text)
+        else:
+            self._show_error("Не удалось загрузить изменения", failure.exception)
+        self._guarded_clone_changes = False
 
     # --- незавершённая Git-операция: состояние и действия ---
 

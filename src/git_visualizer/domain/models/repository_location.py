@@ -2,6 +2,10 @@
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .clone import CloneSummary
 
 from git_visualizer.domain.models.repository import Repository
 
@@ -32,3 +36,4 @@ class RepositoryLocation:
 class OpenedRepository:
     repository: Repository
     location: RepositoryLocation
+    clone_summary: 'CloneSummary | None' = None

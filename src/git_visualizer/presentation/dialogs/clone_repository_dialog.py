@@ -8,6 +8,9 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
+    QComboBox,
+    QSpinBox,
+    QToolButton,
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
@@ -21,10 +24,12 @@ from PySide6.QtWidgets import (
 
 from git_visualizer.application.services.repository_service import suggest_clone_directory_name
 from git_visualizer.presentation.error_texts import clone_user_message
+from git_visualizer.domain.models.clone import CloneOptions, CloneScope
 
 
 class CloneRepositoryDialog(QDialog):
     clone_requested = Signal(str, str)
+    advanced_clone_requested = Signal(str, str, object)
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
@@ -69,6 +74,37 @@ class CloneRepositoryDialog(QDialog):
 
         layout = QVBoxLayout(self)
         layout.addLayout(form)
+        self.options_toggle = QToolButton(self)
+        self.options_toggle.setText("Параметры")
+        self.options_toggle.setCheckable(True)
+        self.options_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.options_toggle.setArrowType(Qt.ArrowType.RightArrow)
+        layout.addWidget(self.options_toggle)
+        self.options_panel = QWidget(self)
+        option_form = QFormLayout(self.options_panel)
+        self.branch_edit = QLineEdit(self)
+        self.branch_edit.setPlaceholderText("HEAD источника")
+        self.depth_spin = QSpinBox(self)
+        self.depth_spin.setRange(0, 10000)
+        self.depth_spin.setSpecialValueText("Полная история")
+        self.scope_combo = QComboBox(self)
+        self.scope_combo.addItem("По умолчанию Git", CloneScope.DEFAULT)
+        self.scope_combo.addItem("Только одна ветка", CloneScope.SINGLE)
+        self.scope_combo.addItem("Все ветки", CloneScope.ALL)
+        option_form.addRow("Имя ветки", self.branch_edit)
+        option_form.addRow("Глубина", self.depth_spin)
+        option_form.addRow("Область веток", self.scope_combo)
+        self.options_panel.hide()
+        layout.addWidget(self.options_panel)
+        self.advanced_note = QLabel(self)
+        self.advanced_note.setWordWrap(True)
+        self.advanced_note.setTextFormat(Qt.TextFormat.PlainText)
+        self.advanced_note.hide()
+        layout.addWidget(self.advanced_note)
+        self.options_toggle.toggled.connect(self._toggle_options)
+        self.branch_edit.textChanged.connect(self._update_options_note)
+        self.depth_spin.valueChanged.connect(self._update_options_note)
+        self.scope_combo.currentIndexChanged.connect(self._update_options_note)
         layout.addWidget(self.status_label)
         layout.addWidget(self.progress)
         layout.addWidget(buttons)
@@ -117,7 +153,8 @@ class CloneRepositoryDialog(QDialog):
         self._running = running
         for widget in (
             self.source_edit, self.destination_edit, self.parent_button,
-            self.clone_button, self.cancel_button,
+            self.clone_button, self.cancel_button, self.options_toggle,
+            self.branch_edit, self.depth_spin, self.scope_combo,
         ):
             widget.setEnabled(not running)
         self.progress.setVisible(running)
@@ -148,6 +185,32 @@ class CloneRepositoryDialog(QDialog):
     def _destination_edited(self, _: str) -> None:
         self._selected_parent = None
 
+    def _toggle_options(self, opened):
+        self.options_panel.setVisible(opened)
+        self.options_toggle.setArrowType(Qt.ArrowType.DownArrow if opened else Qt.ArrowType.RightArrow)
+
+    def options(self):
+        return CloneOptions(branch=self.branch_edit.text() or None,
+                            depth=self.depth_spin.value() or None,
+                            scope=self.scope_combo.currentData())
+
+    def _update_options_note(self, *_):
+        opts=self.options()
+        self.options_toggle.setText("Параметры (заданы)" if opts.advanced else "Параметры")
+        scope = ("Только одна ветка (в том числе при глубине по умолчанию Git)." if opts.single
+                 else "Все ветки.")
+        self.advanced_note.setText(
+            scope+" Расширенное клонирование: только Git-данные. LFS-указатели останутся указателями; "
+            "содержимое LFS не скачивается. Без импорта Git-шаблонов; неизвестные hooks/filters отклоняются. "
+            "При невозможности безопасной проверки новая папка может остаться неполной.")
+        self.advanced_note.setVisible(opts.advanced)
+
     def _request_clone(self) -> None:
         if not self._running:
-            self.clone_requested.emit(self.source_edit.text(), self.destination_edit.text())
+            self.depth_spin.interpretText()
+            opts=self.options()
+            source,destination=self.source_edit.text(),self.destination_edit.text()
+            if opts.advanced:
+                self.advanced_clone_requested.emit(source,destination,opts)
+            else:
+                self.clone_requested.emit(source,destination)

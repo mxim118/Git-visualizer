@@ -10,6 +10,7 @@ from typing import Protocol
 
 from git_visualizer.domain.enums import IdentityField, IdentityScope
 from git_visualizer.domain.models.root_ignore import IgnoreMatch, IgnoreSnapshot
+from git_visualizer.domain.models.clone import CloneOptions, CloneTarget, CloneCheckout
 from git_visualizer.domain.models.git_config import ConfigApplyResult, ConfigPlan, ConfigSnapshot
 from git_visualizer.domain.models.lfs import LFSDetail, LFSEntry, LFSOverview
 from git_visualizer.domain.models.discard import DiscardState
@@ -113,8 +114,10 @@ class GitRepositoryPort(Protocol):
     def init_repository(self, target_path: Path) -> None: ...
 
     def clone_repository(
-        self, *, source: str, destination: Path, timeout: float
-    ) -> None: ...
+        self, *, source: str, destination: Path, timeout: float,
+        options: CloneOptions | None = None, target_plan: CloneTarget | None = None,
+        protocol: str | None = None,
+    ) -> CloneCheckout | None: ...
 
     def get_current_branch(self) -> str | None: ...
 

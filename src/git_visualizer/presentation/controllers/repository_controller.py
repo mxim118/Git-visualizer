@@ -21,6 +21,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from git_visualizer.application.errors import (
     RepositoryLocationChangedError,
+    CloneValidationError,
     ManualActionCancelled,
     AmendUnavailableError,
     InvalidSearchQueryError,
@@ -453,6 +454,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, Wo
         self._reflog_target = self._recovery_ticket = None
         self.recovery_busy = self.recovery_read_failed = False
         self._session = 0
+        self.clone_summary = None
         # Идентификатор поиска: новый запрос отменяет прежний, а его результат
         # (даже пришедший позже) не перезаписывает актуальную выдачу.
         self._search_id = 0
@@ -587,8 +589,14 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, Wo
         result = self._repository_service.init_repository(path, confirmed=confirmed)
         return self._repository_service.context_for(result) if self.task_scope else result
 
-    def _clone_candidate(self, *, source: str, destination: str):
-        result = self._repository_service.clone_repository(source=source, destination=destination)
+    def _clone_candidate(self, *, source: str, destination: str, options=None, target_plan=None):
+        if options is None:
+            result = self._repository_service.clone_repository(source=source, destination=destination)
+        else:
+            result = self._repository_service.clone_repository(source=source, destination=destination,
+                options=options, target_plan=target_plan)
+        if isinstance(result, OpenedRepository):
+            return result
         return self._repository_service.context_for(result) if self.task_scope else result
 
     @property
@@ -675,6 +683,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, Wo
         self.cancel_comparison()
         self.cancel_search()
         self._session += 1
+        self.clone_summary = None
         if self.task_scope is not None:
             self.task_scope.generation = self._session
         self._repository = None
@@ -737,17 +746,27 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, Wo
         task.failed.connect(partial(self._handle_init_failed, session))
         return True
 
-    def clone_repository(self, *, source: str, destination: str) -> bool:
+    def clone_repository(self, *, source: str, destination: str, options=None) -> bool:
         """Клонирует в фоне и передаёт открытую модель обычному обработчику."""
         if self._rebase_busy or self.recovery_busy or self.confirmed_write_busy:
             return False
         if self.task_scope is not None:
             self.task_scope.generation = self._session + 1
-        task = self._runner.submit(
-            partial(self._clone_candidate, source=source, destination=destination),
-            name="clone-repository",
-            key=self._destination_key(destination, "clone-repository"),
-        )
+        key = self._destination_key(destination, "clone-repository")
+        candidate = partial(self._clone_candidate, source=source, destination=destination)
+        if options is not None:
+            try:
+                plan = self._repository_service.prepare_clone_target(destination)
+                candidate = partial(self._clone_candidate, source=source, destination=destination,
+                                    options=options, target_plan=plan)
+                if self.task_scope is not None:
+                    key = ResourceKey(resources=(f"destination:{normcase(str(plan.path))}",
+                                                 f"destination-parent:{plan.parent.key}"))
+            except CloneValidationError as error:
+                def rejected(error=error):
+                    raise error
+                candidate = rejected
+        task = self._runner.submit(candidate, name="clone-repository", key=key)
         if task is None:
             if self.task_scope is not None:
                 self.task_scope.generation = self._session
@@ -1472,7 +1491,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, Wo
             names.setdefault(task.name)
         return tuple(names)
 
-    def load_changes(self, *, view: int | None = None, replace: bool = False) -> bool:
+    def load_changes(self, *, view: int | None = None, replace: bool = False, guarded_clone: bool = False) -> bool:
         """Запускает фоновое обновление изменений и состояния операции.
 
         Один worker читает status и markers и публикует согласованный снимок:
@@ -1495,6 +1514,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, Wo
             return False
         key = f"rebase_state:{session}:{view}" if view is not None else f"changes:{session}"
         task = self._runner.submit(
+            partial(self._load_changes_with_revert_availability, repository, guarded_clone=True) if guarded_clone else
             partial(self._load_changes_with_revert_availability, repository), name="changes", key=key)
         if task is None and not replace and self._changes_submission == (session, view, self._changes_request):
             return False  # the same live read already owns the result
@@ -1508,7 +1528,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, Wo
         if task is None:
             active = self._runner.active_task(key)
             if active is not None:
-                active.finished.connect(lambda: QTimer.singleShot(0, lambda: current() and self.load_changes(view=view)))
+                active.finished.connect(lambda: QTimer.singleShot(0, lambda: current() and self.load_changes(view=view, **({'guarded_clone': True} if guarded_clone else {}))))
             return False
         self._changes_submission = (session, view, number)
         if view is None:
@@ -3158,6 +3178,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, Wo
             return False
         session = self._session
         task = self._runner.submit(
+            partial(self._load_data, repository, local_only=True) if self.clone_summary is not None else
             partial(self._load_data, repository),
             name="load-workspace",
             key=self._load_key(),
@@ -3173,12 +3194,13 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, Wo
         return True
 
     def _load_data(
-        self, repository: Repository, *, history_limit: int | None = None
+        self, repository: Repository, *, history_limit: int | None = None, local_only: bool = False
     ) -> WorkspaceData:
         """Worker-функция: выполняется вне GUI-потока, без обращения к виджетам."""
         evidence = self._remote_service.request_fingerprint(repository) if self.task_scope is not None else None
         page = self._history_service.get_history(
-            repository, limit=history_limit or self._history_limit
+            repository, limit=history_limit or self._history_limit,
+            **({'local_only': True} if local_only else {})
         )
         branches = self._branch_service.get_branches(repository)
         tags = self._tag_service.get_tags(repository)
@@ -3279,6 +3301,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, Wo
             return
         if isinstance(repository, OpenedRepository):
             self._set_location(repository.location)
+            self.clone_summary = repository.clone_summary
             repository = repository.repository
         self._repository = repository
         if self.task_scope is not None:
@@ -3463,8 +3486,10 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, Wo
         self.comparison_failed.emit(base_hash, target_hash, failure)
 
     def _load_changes_with_revert_availability(
-        self, repository: Repository
+        self, repository: Repository, *, guarded_clone=False
     ) -> tuple[GitOperationSnapshot, BaseException | None]:
+        if guarded_clone:
+            return self._repository_service.initial_clone_snapshot(repository)
         if self.task_scope is not None:
             snapshot = self._operation_service.get_snapshot(repository, include_manual_evidence=True)
         else:
