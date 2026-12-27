@@ -108,6 +108,10 @@ class FakePort:
     def get_status(self):
         return self.changes
 
+    def get_operation_state_and_changes(self, *, timeout, known_changes=None):
+        state = self.get_operation_state(timeout=timeout)
+        return state, known_changes if state is None and known_changes is not None else self.get_status()
+
     def stage_conflict_paths(self, *, paths, timeout: float):
         self.timeouts.append(timeout)
         self.staged.append(tuple(paths))

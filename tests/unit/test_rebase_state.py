@@ -117,8 +117,10 @@ def test_marker_commands_each_own_result_bounded_timeout_and_literal_path(tmp_pa
     from git_visualizer.infrastructure.git.bisect_markers import BISECT_MARKERS
     direct = set(NAMES) | {"BISECT_START"}
     assert set(paths) == direct | BISECT_MARKERS
-    assert len(calls) == len(direct)
-    assert all(args == ("rev-parse", "--git-path", args[-1]) and t == 30 for args, t in calls)
+    assert len(calls) == 1 + len(direct)
+    batch, timeout = calls[0]
+    assert batch[0] == "rev-parse" and set(batch[2::2]) == direct and timeout == 30
+    assert all(args == ("rev-parse", "--git-path", args[-1]) and t == 30 for args, t in calls[1:])
     assert all(paths[name] == tmp_path / "relative \n dir" / (name + " ") for name in direct)
     assert all(paths[name] == tmp_path / "relative \n dir" / name for name in BISECT_MARKERS-direct)
     monkeypatch.setattr(repo, "_run", lambda *a, **k: SimpleNamespace(stdout="invalid\ufffd\n", command=()))

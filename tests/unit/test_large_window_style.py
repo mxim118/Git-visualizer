@@ -4,7 +4,7 @@ from pathlib import Path
 import os
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QFont, QFontDatabase, QFontMetrics
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
@@ -12,6 +12,9 @@ from PySide6.QtWidgets import (
 )
 
 from git_visualizer.domain.models.git_journal import GitCommandJournal
+from git_visualizer.domain.models.interactive_rebase import RebasePreview, ReplayRow
+from git_visualizer.domain.models.repository_location import DirectoryIdentity, RepositoryLocation
+from git_visualizer.presentation.dialogs.interactive_rebase_dialog import InteractiveRebaseDialog
 from git_visualizer.domain.models import GitOperationKind, GitOperationState, ChangedFile
 from git_visualizer.domain.enums import ConflictType
 from git_visualizer.presentation.dialogs.git_journal_dialog import GitJournalDialog
@@ -230,3 +233,61 @@ def test_long_metadata_wraps_without_changing_selectable_content(qt_app):
         assert metadata.textCursor().selectedText().replace(chr(0x2029),"\n")==text
     finally:
         metadata.close()
+
+
+
+def test_interactive_rebase_native_position_and_plan_reorder_on_scaled_screen(qt_app, tmp_path):
+    """Screen fitting must use QWidget.move, never mutate the reviewed plan."""
+    class ReviewController(QObject):
+        branch_review_ready = Signal(object, object, object)
+        branch_review_finished = Signal(object, object, object)
+
+        def close_branch_review(self, _view):
+            pass
+
+    identity = DirectoryIdentity(path=tmp_path, device=1, file_id=1)
+    location = RepositoryLocation(worktree=identity, git_dir=identity, common_dir=identity)
+    oids = ("1"*40, "2"*40, "3"*40)
+    preview = RebasePreview(location=location, branch="refs/heads/main", base="a"*40,
+                            head=oids[-1], rows=tuple(ReplayRow(oid=oid, subject=oid[:8])
+                                                     for oid in oids),
+                            published=False, fingerprint="fixture")
+    controller = ReviewController()
+    dialog = InteractiveRebaseDialog(controller, 1, None)
+    try:
+        dialog.ready(1, preview, None)
+        area = dialog.screen().availableGeometry()
+        # Force the actual Show event's shared screen-fit timer; the old
+        # InteractiveRebaseDialog.move(offset) shadowed QWidget.move(x, y).
+        QWidget.move(dialog, area.right()-3, area.bottom()-3)
+        dialog.show()
+        qt_app.processEvents()
+        assert area.contains(dialog.frameGeometry())
+        assert tuple(s.oid for s in dialog.steps) == oids
+        dialog.move(area.left()+5, area.top()+5)
+        assert tuple(s.oid for s in dialog.steps) == oids
+
+        # On a small logical screen all form controls remain reachable;
+        # the footer remains outside the scrollable form.
+        scroll = dialog.findChild(QScrollArea, "large_window_scroll")
+        assert scroll is not None
+        for button in (dialog.up, dialog.down, dialog.toggle, dialog.squash,
+                       dialog.fixup, dialog.reset, dialog.edit_message):
+            scroll.ensureWidgetVisible(button)
+            qt_app.processEvents()
+            point = button.mapTo(scroll.viewport(), button.rect().center())
+            assert scroll.viewport().rect().contains(point)
+        for button in (dialog.apply, dialog.retry, dialog.cancel):
+            assert not scroll.isAncestorOf(button)
+            assert dialog.rect().contains(button.mapTo(dialog,button.rect().bottomRight()))
+
+        dialog.table.selectRow(1)
+        dialog.up.click()
+        assert tuple(s.oid for s in dialog.steps) == (oids[1],oids[0],oids[2])
+        assert dialog.plan() is not None and dialog.apply.isEnabled()
+        dialog.down.click()
+        assert tuple(s.oid for s in dialog.steps) == oids
+        assert dialog.table.currentRow() == 1
+        assert dialog.plan() is None and not dialog.apply.isEnabled()
+    finally:
+        dialog.close()

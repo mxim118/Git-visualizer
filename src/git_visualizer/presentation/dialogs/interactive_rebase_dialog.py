@@ -12,7 +12,7 @@ from git_visualizer.domain.models.interactive_rebase import (
 from git_visualizer.domain.models.operation import GitOperationKind
 from git_visualizer.presentation.controllers.manual_action import dispatch_dialog_action
 from git_visualizer.presentation.widgets.action_feedback import show_action_feedback
-from git_visualizer.presentation.widgets.window_style import large_dialog_layout, action_row
+from git_visualizer.presentation.widgets.window_style import large_dialog_layout, ResponsiveActions
 from git_visualizer.infrastructure.git.git_errors import GitLocalReadUnavailable
 from .reset_dialog import message
 from .replay_group_message_dialog import GroupMessageDialog, TAIL_WARNING
@@ -58,7 +58,10 @@ class InteractiveRebaseDialog(QDialog):
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowTitle("Интерактивный Rebase")
         self.resize(930, 565)
-        layout = large_dialog_layout(self)
+        self.apply, self.retry, self.cancel = QPushButton("Переписать"), QPushButton("Обновить"), QPushButton("Отмена")
+        footer = ResponsiveActions((self.apply, self.retry, self.cancel))
+        self.cancel.setDefault(True)
+        layout = large_dialog_layout(self, scrollable=True, footer=footer)
         self.details = QLabel("Загрузка диапазона…")
         self.details.setTextFormat(Qt.TextFormat.PlainText)
         self.details.setWordWrap(True)
@@ -81,11 +84,7 @@ class InteractiveRebaseDialog(QDialog):
         self.squash = QPushButton("Squash")
         self.fixup = QPushButton("Fixup")
         self.reset = QPushButton("Сбросить план")
-        edit = action_row()
-        for button in (self.up, self.down, self.toggle, self.squash, self.fixup, self.reset):
-            edit.addWidget(button)
-            button.setAutoDefault(False)
-        layout.addLayout(edit)
+        layout.addWidget(ResponsiveActions((self.up, self.down, self.toggle, self.squash, self.fixup, self.reset)))
         self.group_details = QLabel()
         self.group_details.setTextFormat(Qt.TextFormat.PlainText)
         self.group_details.setWordWrap(True)
@@ -97,15 +96,8 @@ class InteractiveRebaseDialog(QDialog):
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
-        buttons = action_row()
-        self.apply, self.retry, self.cancel = QPushButton("Переписать"), QPushButton("Обновить"), QPushButton("Отмена")
-        for button in (self.apply, self.retry, self.cancel):
-            buttons.addWidget(button)
-            button.setAutoDefault(False)
-        self.cancel.setDefault(True)
-        layout.addLayout(buttons)
-        self.up.clicked.connect(lambda: self.move(-1))
-        self.down.clicked.connect(lambda: self.move(1))
+        self.up.clicked.connect(lambda: self.move_plan_row(-1))
+        self.down.clicked.connect(lambda: self.move_plan_row(1))
         self.toggle.clicked.connect(self.flip)
         self.squash.clicked.connect(lambda: self.set_action(ReplayAction.SQUASH))
         self.fixup.clicked.connect(lambda: self.set_action(ReplayAction.FIXUP))
@@ -195,7 +187,7 @@ class InteractiveRebaseDialog(QDialog):
                 self.table.selectRow(selected)
         self.update_buttons()
 
-    def move(self, offset):
+    def move_plan_row(self, offset):
         index = self.table.currentRow()
         target = index + offset
         if self.writing or index < 0 or not 0 <= target < len(self.steps):

@@ -10,7 +10,6 @@ from git_visualizer.infrastructure.git.bisect_markers import (
     BISECT_FILES, BISECT_MARKERS, BISECT_REFS, found_markers, marker_paths,
 )
 from git_visualizer.infrastructure.git.git_errors import GitError
-from git_visualizer.infrastructure.git.local_refresh_reader import records
 from git_visualizer.infrastructure.git.rebase_state import _scalar
 from git_visualizer.infrastructure.git.replay_receipt import Receipt, _check_path
 from git_visualizer.infrastructure.git.replay_safety import (
@@ -42,8 +41,10 @@ def _oid(value):
 
 class BisectSafety(ReplaySafety):
     def _config(self):
-        prior = super()._config()
-        names = records(self.raw(["config", "--null", "--name-only", "--list"], limit=1024**2).stdout)
+        # Reuse names only inside this fresh proof; the digest and actual
+        # effective value checks are identical to the separate read.
+        names = self._config_names()
+        prior = super()._config(names=names)
         for raw in names:
             key = raw.decode("utf-8").lower()
             if (key.startswith(("bisect.", "checkout.", "pager."))
@@ -331,11 +332,22 @@ class Bisect:
         present = set(proof.markers())
         if not _REQUIRED <= present or present - _REQUIRED - {"BISECT_EXPECTED_REV"}:
             fail("Incomplete or external Bisect markers")
-        for name in ("BISECT_START", BISECT_REFS):
-            raw = proof.raw(["rev-parse", "--git-path", name], limit=65536).stdout
-            if not raw.endswith(b"\n"):
+        names = ("BISECT_START", BISECT_REFS)
+        raw = proof.raw(["rev-parse", "--git-path", names[0], "--git-path", names[1]],
+                        limit=2*65536).stdout
+        rows = raw[:-1].split(b"\n") if raw.endswith(b"\n") else ()
+        if len(rows) != len(names):
+            # A directory can contain LF on POSIX. Retain the single-path
+            # proof when the batch cannot be split without ambiguity.
+            individual = [proof.raw(["rev-parse", "--git-path", name], limit=65536).stdout
+                          for name in names]
+            if any(not value.endswith(b"\n") for value in individual):
                 fail("Incomplete Bisect metadata location")
-            location = self.path / Path(raw.removesuffix(b"\n").removesuffix(b"\r").decode("utf-8"))
+            rows = [value[:-1] for value in individual]
+        for name, row in zip(names, rows, strict=True):
+            if not row or len(row)+1 > 65536 or b"\0" in row:
+                fail("Incomplete Bisect metadata location")
+            location = self.path / Path(row.removesuffix(b"\r").decode("utf-8"))
             if location.resolve(strict=True) != paths[name]:
                 fail("Bisect markers are not worktree-local")
         values = {name: _marker_bytes(paths[name], MAX_LOG if name == "BISECT_LOG" else 8192)

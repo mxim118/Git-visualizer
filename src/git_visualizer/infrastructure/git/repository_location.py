@@ -16,26 +16,32 @@ def directory_identity(path: Path) -> DirectoryIdentity:
 
 
 def read_location(runner, cwd: Path) -> RepositoryLocation:
-    def one(option: str) -> DirectoryIdentity:
-        result = runner.run_bytes(
-            ["rev-parse", option], cwd=cwd, max_bytes=65536, read_only=True
-        )
+    # Git 2.23 and current Git return these paths in option order. Resolve
+    # every directory identity independently, in one fresh CLI snapshot.
+    result = runner.run_bytes(
+        ["rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir"],
+        cwd=cwd, max_bytes=3 * 65536, read_only=True,
+    )
+    try:
         raw = result.stdout
-        try:
-            if not raw.endswith(b"\n"):
-                raise ValueError("Incomplete path")
-            value = raw.removesuffix(b"\n").removesuffix(b"\r")
-            if not value or b"\x00" in value or b"\n" in value or b"\r" in value:
+        if not raw.endswith(b"\n"):
+            raise ValueError("Incomplete paths")
+        rows = raw[:-1].split(b"\n")
+        if len(rows) != 3:
+            # Previously each path rejected embedded LF. Never guess which
+            # output line belongs to which physical directory.
+            raise ValueError("Ambiguous directory paths")
+        identities = []
+        for row in rows:
+            value = row.removesuffix(b"\r")
+            if (len(row) + 1 > 65536 or not value or
+                    b"\x00" in value or b"\r" in value):
                 raise ValueError("Invalid metadata path")
             path = Path(value.decode("utf-8", errors="strict"))
-            return directory_identity(cwd / path)
-        except (OSError, RuntimeError, ValueError, UnicodeError) as error:
-            raise GitOutputParseError(
-                "Cannot verify repository directory identity", command=result.command
-            ) from error
-
-    return RepositoryLocation(
-        worktree=one("--show-toplevel"),
-        git_dir=one("--git-dir"),
-        common_dir=one("--git-common-dir"),
-    )
+            identities.append(directory_identity(cwd / path))
+        return RepositoryLocation(worktree=identities[0], git_dir=identities[1],
+                                  common_dir=identities[2])
+    except (OSError, RuntimeError, ValueError, UnicodeError) as error:
+        raise GitOutputParseError(
+            "Cannot verify repository directory identity", command=result.command
+        ) from error

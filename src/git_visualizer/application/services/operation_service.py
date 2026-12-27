@@ -102,20 +102,20 @@ class GitOperationService:
     ) -> GitOperationSnapshot:
         """Читает status и состояние операции, рассчитывает возможности.
 
-        Сначала определяются markers (``get_operation_state``), затем читается
+        Сначала определяются markers, затем читается
         полный status: список unmerged-записей и наличие staged changes влияют
         на Continue/Skip. Возможности не хранятся в Git metadata — они каждый
         раз выводятся из фактического состояния. Свежий status частичной
         индексации можно переиспользовать, если Git-операция не обнаружена.
         """
         git = self._git_repository_factory(repository.path)
-        state = git.get_operation_state(timeout=self._timeout)
-        changes = known_changes
-        if changes is None or state is not None:
-            changes = git.get_status()
+        state, changes = git.get_operation_state_and_changes(
+            timeout=self._timeout, known_changes=known_changes
+        )
         evidence = None
         owned_evidence = None
         head = None
+        tracked = None
         if state is not None and state.kind is GitOperationKind.REBASE:
             tracked = tuple(change for change in changes if not change.is_untracked)
             if any("\ufffd" in p for change in tracked for p in (change.path, change.old_path or "")):
@@ -139,10 +139,16 @@ class GitOperationService:
                     state = GitOperationState(kind=GitOperationKind.UNKNOWN, reason=REASON_NOT_ALLOWED)
         manual = None
         if include_manual_evidence:
-            try:
-                manual = git.manual_write_evidence(changes, active=state is not None)
-            except (AttributeError, GitError, OSError, ValueError):
-                pass
+            if owned_evidence is not None and tracked == changes:
+                # The two evidence fields serve different consumers but
+                # their inputs in this same fresh snapshot are identical.
+                # Separate late/pre-write snapshots still recompute both.
+                manual = owned_evidence
+            else:
+                try:
+                    manual = git.manual_write_evidence(changes, active=state is not None)
+                except (AttributeError, GitError, OSError, ValueError):
+                    pass
         return GitOperationSnapshot(changes=changes, state=self._with_capabilities(state, changes),
                                     evidence=evidence, head=head, manual_evidence=manual, owned_evidence=owned_evidence)
 

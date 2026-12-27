@@ -147,8 +147,11 @@ class ReplaySafety:
             cwd=self.path, timeout=remaining, max_bytes=limit, check=check,
             stdin_data=stdin_data, environment=local_environment())
 
-    def _config(self):
-        names = records(self.raw(["config", "--null", "--name-only", "--list"], limit=1024**2).stdout)
+    def _config_names(self):
+        return records(self.raw(["config", "--null", "--name-only", "--list"], limit=1024**2).stdout)
+
+    def _config(self, *, names=None):
+        names = self._config_names() if names is None else names
         for raw in names:
             try:
                 key = raw.decode("utf-8", "strict").lower()
@@ -360,19 +363,19 @@ class ReplaySafety:
 
     def tracked(self):
         owned_paths = set()
-        rows = records(self.raw(["ls-files", "--stage", "-z"]).stdout)
+        # On both supported Git versions -v and --stage compose: the H/M
+        # flag prefixes each exact stage row. Assess flags and index OIDs
+        # from the same fresh listing, without a second process.
+        rows = records(self.raw(["ls-files", "-v", "--stage", "-z"]).stdout)
         for row in rows:
-            h, sep, raw = row.partition(b"\t")
+            if row[:2] not in (b"H ", b"M "):
+                fail("An index entry hides worktree changes")
+            h, sep, raw = row[2:].partition(b"\t")
             fields = h.split()
             if not sep or len(fields) != 3 or fields[0] not in (b"100644", b"100755") or not OID.fullmatch(fields[1]):
                 fail("Unsupported index entry")
             path = validate_path(raw)
             owned_paths.add(path)
-        # Sparse/skip-worktree and assume-unchanged paths cannot prove a
-        # physically clean tree. Allow H/M (regular/unmerged) only.
-        for row in records(self.raw(["ls-files", "-v", "-z"]).stdout):
-            if row[:2] not in (b"H ", b"M "):
-                fail("An index entry hides worktree changes")
         if len(owned_paths) > MAX_PATHS:
             fail("Too many index paths for a bounded replay proof")
         return owned_paths

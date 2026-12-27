@@ -83,13 +83,20 @@ class GitRepositoryPort(Protocol):
         """Обнаруживает незавершённую Merge/Revert/Cherry-pick/Rebase операцию.
 
         Маркеры читаются только через ``git rev-parse --git-path``;
-        поддерживается только обычный остановленный Rebase; внешний am, Bisect
-        и sequencer дают ``UNSUPPORTED``, противоречивые
+        обычный Rebase и доказанные собственные Interactive Rebase/Bisect
+        поддерживаются; внешний am, sequencer и недоказанная операция только
+        читаются; противоречивые
         маркеры — ``UNKNOWN``. ``None`` — операции нет. ``conflicted_paths``
         заполняются текущими unmerged-записями; для rename/delete старый путь
         восстанавливается read-only запросом к Git. Возможности
         Continue/Skip/Abort рассчитывает Application по свежему status.
         """
+        ...
+
+    def get_operation_state_and_changes(
+        self, *, timeout: float, known_changes: tuple[ChangedFile, ...] | None = None,
+    ) -> tuple[GitOperationState | None, tuple[ChangedFile, ...]]:
+        """Fresh state and the exact status used to derive its conflicts."""
         ...
 
     def preview_interactive_rebase(self, base_oid: str, *, timeout: float) -> InteractivePreview: ...

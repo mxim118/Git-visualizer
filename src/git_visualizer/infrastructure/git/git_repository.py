@@ -1539,7 +1539,7 @@ class GitRepository:
             raise ValueError("Incomplete foreground evidence")
         operation = hashlib.sha256()
         if active:
-            # Marker paths are resolved independently as in operation state.
+            # One fresh marker-location proof, with exact fallback as needed.
             paths = self._read_operation_markers(timeout=5)
             for name in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD"):
                 path = paths.get(name)
@@ -2681,14 +2681,19 @@ class GitRepository:
         self, *, timeout: float
     ) -> GitOperationState | None:
         """Read fresh operation markers and only expose actions on a verified session."""
+        return self._operation_state_and_status(timeout=timeout)[0]
+
+    def _operation_state_and_status(
+        self, *, timeout: float
+    ) -> tuple[GitOperationState | None, tuple[ChangedFile, ...] | None]:
         timeout = min(timeout, 30.0)
         try:
             markers = self._read_operation_markers(timeout=timeout)
         except (GitOutputParseError, GitCommandError, OSError):
-            return rebase_state.unknown()
+            return rebase_state.unknown(), None
         state = self._classify_worktree_markers(markers)
         if state is None:
-            return None
+            return None, None
         changes = self._read_status(timeout=timeout)
         changes = self._restore_conflicted_old_paths(
             changes, kind=state.kind, markers=markers, timeout=timeout
@@ -2698,7 +2703,22 @@ class GitRepository:
             conflicted_paths=tuple(
                 change.path for change in changes if change.is_conflicted
             ),
-        )
+        ), changes
+
+    def get_operation_state_and_changes(
+        self, *, timeout: float, known_changes: tuple[ChangedFile, ...] | None = None,
+    ) -> tuple[GitOperationState | None, tuple[ChangedFile, ...]]:
+        """One fresh logical snapshot, not a cache across operation boundaries.
+
+        Active operations already read status to derive conflicted_paths and
+        rename/delete names. Return that same exact listing to Application.
+        A second get_status would reclassify the markers for unmerged paths
+        yet still leave the first state paired with a different listing.
+        """
+        state, changes = self._operation_state_and_status(timeout=timeout)
+        if changes is None:
+            changes = known_changes if state is None and known_changes is not None else self.get_status()
+        return state, changes
 
     def preview_interactive_rebase(self, base_oid, *, timeout=30.0):
         from git_visualizer.infrastructure.git.interactive_rebase import InteractiveRebase
@@ -2887,16 +2907,32 @@ class GitRepository:
     def _read_operation_markers(
         self, *, timeout: float | None
     ) -> Mapping[str, Path]:
-        """Resolve each marker independently: a directory itself can contain LF."""
-        paths: dict[str, Path] = {}
-        for name in _OPERATION_MARKERS:
-            result = self._run(["rev-parse", "--git-path", name],
-                               timeout=min(timeout, 30.0) if timeout is not None else 30.0)
-            raw = result.stdout
-            value = raw.removesuffix("\r\n") if raw.endswith("\r\n") else raw.removesuffix("\n")
-            if not raw.endswith("\n") or not value or "\x00" in value or "\ufffd" in value:
-                raise GitOutputParseError("Unreadable Git metadata path", command=result.command)
-            paths[name] = self._path / Path(value)
+        """Read all marker locations together; fall back for ambiguous LF paths."""
+        read_timeout = min(timeout, 30.0) if timeout is not None else 30.0
+
+        def parse(value, command):
+            if not value or "\x00" in value or "\ufffd" in value:
+                raise GitOutputParseError("Unreadable Git metadata path", command=command)
+            return self._path / Path(value)
+
+        result = self._run(build_operation_markers_arguments(), timeout=read_timeout)
+        raw = result.stdout
+        rows = raw[:-1].split("\n") if raw.endswith("\n") else ()
+        if len(rows) == len(_OPERATION_MARKERS):
+            paths = {name: parse(value.removesuffix("\r"), result.command)
+                     for name, value in zip(_OPERATION_MARKERS, rows, strict=True)}
+        else:
+            # Git path output is newline-delimited. A POSIX metadata directory
+            # may itself contain LF. Never guess or split its path; preserve the
+            # previous independent, exact lookup in this exceptional case.
+            paths = {}
+            for name in _OPERATION_MARKERS:
+                individual = self._run(["rev-parse", "--git-path", name], timeout=read_timeout)
+                if not individual.stdout.endswith("\n"):
+                    raise GitOutputParseError("Unreadable Git metadata path",
+                                              command=individual.command)
+                value = individual.stdout.removesuffix("\n").removesuffix("\r")
+                paths[name] = parse(value, individual.command)
         if paths["BISECT_START"].parent != paths["BISECT_LOG"].parent:
             raise GitOutputParseError("Inconsistent Bisect metadata directory", command=())
         for name, path in bisect_marker_paths(paths["BISECT_START"].parent).items():

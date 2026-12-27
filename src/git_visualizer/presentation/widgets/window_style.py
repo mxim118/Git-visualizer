@@ -144,7 +144,7 @@ class _DialogScreenFit(QObject):
             min(dialog.height(), max(1, area.height() - (frame.height() - dialog.height()))),
         )
         frame = dialog.frameGeometry()
-        dialog.move(
+        QWidget.move(dialog,
             max(area.left(), min(frame.left(), area.right() - frame.width() + 1)),
             max(area.top(), min(frame.top(), area.bottom() - frame.height() + 1)),
         )
