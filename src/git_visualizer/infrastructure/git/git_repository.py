@@ -1621,6 +1621,10 @@ class GitRepository:
             raise RuntimeError("Not a guarded local view")
         self._local_refresh_reader.finish()
 
+    def root_ignore(self, location):
+        from git_visualizer.infrastructure.git.root_ignore import RootIgnoreStorage
+        return RootIgnoreStorage(self._runner, self.has_operation_markers, location)
+
     def list_worktrees(self, *, timeout=30):
         from git_visualizer.infrastructure.git.worktrees import WorktreeStorage
         return WorktreeStorage(self._runner, self._path).list(timeout=timeout)

@@ -11,16 +11,7 @@ from git_visualizer.domain.models.operation import GitOperationKind
 from git_visualizer.presentation.widgets.window_style import action_row, large_dialog_layout
 
 
-def _display(text):
-    # QTextDocument itself uses U+2028/U+2029; distinguish these source
-    # characters from actual LF without altering NBSP or literal brackets.
-    return text.replace("⟦", "⟦⟦").replace("\u2028", "⟦LS⟧").replace("\u2029", "⟦PS⟧")
-
-
-def _source(widget):
-    import re
-    return re.sub(r"⟦⟦|⟦LS⟧|⟦PS⟧", lambda m: {"⟦⟦":"⟦", "⟦LS⟧":"\u2028", "⟦PS⟧":"\u2029"}[m[0]],
-                  widget.document().toRawText().replace("\u2029", "\n"))
+from git_visualizer.presentation.widgets.lossless_text import display_text as _display, source_text as _source
 
 
 class _Gutter(QWidget):
