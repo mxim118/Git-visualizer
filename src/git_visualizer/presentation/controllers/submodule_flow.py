@@ -5,6 +5,7 @@ from os.path import normcase
 
 from git_visualizer.domain.models.submodule import SubmoduleCheckoutPlan, SubmoduleDetail, SubmoduleState
 from git_visualizer.presentation.controllers.worktree_flow import _WorktreePermit
+from git_visualizer.presentation.controllers.list_read import submit_dialog_read
 from git_visualizer.presentation.workers.task_runner import ResourceKey
 
 
@@ -12,6 +13,11 @@ class SubmoduleFlow:
     def _init_submodules(self):
         self._submodule_view = self._submodule_request = 0
         self._submodule_snapshot = self._submodule_detail = self._submodule_permit = None
+        self._submodule_list_wait = None
+
+    @property
+    def submodule_list_waiting(self):
+        return self._submodule_list_wait is not None
 
     @property
     def submodule_busy(self):
@@ -26,13 +32,15 @@ class SubmoduleFlow:
     def cancel_submodule_view(self, view=None):
         if view is not None and view != self._submodule_view:
             return
+        if self._submodule_list_wait is not None:
+            self._submodule_list_wait.cancel()
         if self._submodule_permit is not None:
             self._submodule_permit.clear()
         self._submodule_view += 1
         self._submodule_request += 1
         self._submodule_snapshot = self._submodule_detail = None
 
-    def _submodule_read(self, view, works, callback, *, name):
+    def _submodule_read(self, view, works, callback, *, name, wait_slot=None):
         if (self.repository is None or self.location is None or view != self._submodule_view
                 or self.submodule_busy):
             return False
@@ -44,17 +52,14 @@ class SubmoduleFlow:
         if isinstance(key, ResourceKey):
             key = ResourceKey(resources=key.resources, writing=False,
                               validate=partial(self._repository_service.verify_directories, location))
-        task = self._runner.submit(works, key=key, name=name)
-        if task is None:
-            return False
+        def current():
+            return (self._session == session and self.location == location and view == self._submodule_view
+                    and request == self._submodule_request)
 
         def deliver(value, error=None):
-            if (self._session == session and self.location == location and view == self._submodule_view
-                    and request == self._submodule_request):
+            if current():
                 callback(value, error)
-        task.succeeded.connect(deliver)
-        task.failed.connect(lambda failure: deliver(None, failure.exception))
-        return True
+        return submit_dialog_read(self, works, key, name, current, deliver, wait_slot=wait_slot)
 
     def load_submodules(self, view, callback):
         self._submodule_snapshot = None
@@ -63,7 +68,7 @@ class SubmoduleFlow:
             self._submodule_snapshot = value
             callback(value, error)
         return self._submodule_read(view,
-            partial(self._repository_service.list_gitlinks, self.location), ready, name="submodule-list")
+            partial(self._repository_service.list_gitlinks, self.location), ready, name="submodule-list", wait_slot="_submodule_list_wait")
 
     def inspect_submodule(self, view, snapshot, entry, callback):
         if snapshot is not self._submodule_snapshot:

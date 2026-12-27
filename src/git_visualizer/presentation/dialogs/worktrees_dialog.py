@@ -194,6 +194,8 @@ class WorktreesDialog(QDialog):
             self._busy = False
             self.status.setText("Репозиторий занят. Повторите обновление списка.")
             self._controls()
+        elif self.controller.worktree_list_waiting:
+            self.status.setText("Ожидание текущего локального чтения. Список загрузится автоматически…")
 
     def _publish(self, snapshot, error=None):
         self.snapshot = snapshot

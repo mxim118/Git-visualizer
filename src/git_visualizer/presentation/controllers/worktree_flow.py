@@ -6,6 +6,7 @@ from threading import Lock
 from git_visualizer.application.errors import ManualActionCancelled
 from git_visualizer.domain.models.worktree import WorktreeAddPlan, WorktreeRemovePlan
 from git_visualizer.presentation.workers.task_runner import ResourceKey
+from git_visualizer.presentation.controllers.list_read import submit_dialog_read
 
 
 class _WorktreePermit:
@@ -32,6 +33,11 @@ class WorktreeFlow:
         self._worktree_snapshot = None
         self._worktree_plan = None
         self._worktree_permit = None
+        self._worktree_list_wait = None
+
+    @property
+    def worktree_list_waiting(self):
+        return self._worktree_list_wait is not None
 
     @property
     def worktree_busy(self):
@@ -46,6 +52,8 @@ class WorktreeFlow:
     def cancel_worktree_view(self, view=None):
         if view is not None and view != self._worktree_view:
             return
+        if self._worktree_list_wait is not None:
+            self._worktree_list_wait.cancel()
         if self._worktree_permit is not None:
             self._worktree_permit.clear()
         self._worktree_view += 1
@@ -59,7 +67,7 @@ class WorktreeFlow:
                                validate=partial(self._repository_service.verify_directories, self.location))
         return key
 
-    def _request_worktree(self, view, work, result_handler, *, name):
+    def _request_worktree(self, view, work, result_handler, *, name, wait_slot=None):
         if (self.repository is None or self.location is None or view != self._worktree_view
                 or self.worktree_busy):
             return False
@@ -67,17 +75,16 @@ class WorktreeFlow:
         self._worktree_request += 1
         request = self._worktree_request
         self._worktree_plan = None
-        task = self._runner.submit(work, key=self._worktree_read_key(), name=name)
-        if task is None:
-            return False
+        key = self._worktree_read_key()
+
+        def current():
+            return (self._session == session and self.location == location and view == self._worktree_view
+                    and request == self._worktree_request)
 
         def deliver(value, error=None):
-            if (self._session == session and self.location == location and view == self._worktree_view
-                    and request == self._worktree_request):
+            if current():
                 result_handler(value, error)
-        task.succeeded.connect(deliver)
-        task.failed.connect(lambda failure: deliver(None, failure.exception))
-        return True
+        return submit_dialog_read(self, work, key, name, current, deliver, wait_slot=wait_slot)
 
     def load_worktrees(self, view, callback):
         self._worktree_snapshot = None
@@ -87,7 +94,7 @@ class WorktreeFlow:
             callback(value, error)
         return self._request_worktree(view,
             partial(self._repository_service.list_worktrees, self.location),
-            ready, name="worktree-list")
+            ready, name="worktree-list", wait_slot="_worktree_list_wait")
 
     def prepare_worktree(self, view, snapshot, callback, *, target=None, branch=None,
                          oid=None, entry=None):

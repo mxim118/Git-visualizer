@@ -107,11 +107,15 @@ If an action cannot proceed (for example, all 12 slots are used, or a write is s
 
 ### Working trees
 
+When opening the window or refreshing the list, an existing safe local read may delay loading for up to 12 seconds. Wait for the fresh list; no second click is needed. Closing the window or switching tabs cancels the wait; an actual conflicting write/network operation or timeout requires an explicit new read.
+
 In an open repository choose **Действия → Рабочие деревья** (Actions → Working trees). The table shows current, main and linked trees, path, branch/OID and state. Open selects the exact working copy (or its existing tab); refresh reloads the registry. To add a tree, select a free existing local branch or detached with a full local commit OID, enter an absolute absent destination outside working trees and Git metadata, click **Добавить рабочее дерево** and confirm. No branch is created from the folder name.
 
 To remove a linked tree, close its tab, select its row and click **Удалить выбранное дерево**. Confirmation warns that the directory is deleted, but the branch and commits are retained. Only a proven clean, accessible, unlocked linked tree without untracked/ignored data, nested repositories or submodules may be removed; a detached OID needs a stable named ref. The main tree and locked/prunable/unavailable or uncertain trees cannot be removed. No force/prune/move/repair or cleanup of someone else's files.
 
 ### Submodules
+
+After any already-running safe local read, the list loads automatically (up to 12 seconds of waiting), including on a freshly opened tab. Inspecting the selected module and confirming checkout remain separate actions; conflicting writes and network operations are not queued.
 
 **Действия → Подмодули** (Actions → Submodules) lists direct gitlinks from HEAD and the index, including mismatches and conflict stages. Select a row and click **Проверить выбранный** (Inspect selected); only the selected module is checked, showing its own HEAD and the pinned stage-0 OID. **Открыть** opens the exact already initialized module in a separate tab. **Перейти к закреплённому коммиту** (Check out pinned commit) explicitly checks out a clean module to the exact local commit from the superproject's index, provided the object exists and the previous detached commit is retained by a named ref. The superproject index/HEAD and neighboring modules are preserved. No initialization, fetching, recursion or staging of the parent gitlink. Uninitialized, dirty, nested, conflicted or uncertain modules require inspection.
 

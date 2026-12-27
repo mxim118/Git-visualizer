@@ -154,6 +154,8 @@ class SubmodulesDialog(QDialog):
             self._busy = False
             self.status.setText("Репозиторий занят. Повторите после завершения операции.")
             self._controls()
+        elif self.controller.submodule_list_waiting:
+            self.status.setText("Ожидание текущего локального чтения. Список загрузится автоматически…")
 
     def _loaded(self, snapshot, error):
         if self._retired:
