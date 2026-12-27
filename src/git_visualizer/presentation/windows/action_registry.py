@@ -16,6 +16,7 @@ _ACTIONS = (
     ("search", "Поиск коммитов", "Ctrl+F"),
     ("favorite", "Добавить в избранное", ""),
     ("worktrees", "Рабочие деревья", ""),
+    ("submodules", "Подмодули", ""),
     ("settings", "Настройки…", ""),
     ("journal", "Журнал Git-команд", ""),
 )
@@ -144,6 +145,7 @@ class ActionRegistry(QObject):
         self.actions["settings"].setEnabled(bool(ready))
         self.actions["journal"].setEnabled(bool(ready))
         self.actions["worktrees"].setEnabled(bool(opened and pane.controller.location is not None))
+        self.actions["submodules"].setEnabled(bool(opened and pane.controller.location is not None))
         self.actions['favorite'].setText(self.host.favorite_action_text(pane))
         self.actions['favorite'].setEnabled(bool(opened and self.host.can_toggle_favorite(pane)))
         self.actions["close"].setEnabled(bool(
@@ -184,6 +186,8 @@ class ActionRegistry(QObject):
                 self.host.open_git_journal()
             elif name == "worktrees":
                 pane._open_worktrees()
+            elif name == "submodules":
+                pane._open_submodules()
             elif name == 'favorite':
                 self.host.toggle_favorite(pane)
         finally:

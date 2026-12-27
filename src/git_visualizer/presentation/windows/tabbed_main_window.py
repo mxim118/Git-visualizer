@@ -490,6 +490,39 @@ class TabbedMainWindow(QMainWindow):
                     and pane._worktrees_dialog is not None):
                 pane._worktrees_dialog.deactivate()
 
+    def submodule_checkout_finished(self, source_pane, child, *, projected, confirmed):
+        # The module dialog has its exact fresh parent index/tree and child HEAD.
+        # Do not broaden automatic status to any gitlink or inspect siblings.
+        # A separate open child tab can use the established guarded reader.
+        source = source_pane.controller.location
+        if source_pane in self._tabs and not self._closing_requested:
+            panel = source_pane.workspace_page.changes_panel
+            if confirmed:
+                panel.status_label.setText(
+                    "Выбранный gitlink обновлён; остальные строки — последний снимок."
+                    if projected else "Подмодуль обновлён. Полный список изменений требует ручного обновления.")
+            else:
+                panel.status_label.setText("Результат подмодуля не подтверждён. Перечитайте состояние вручную.")
+        for pane in self._tabs:
+            other = pane.controller.location
+            if other is None:
+                continue
+            if (source is not None and pane is not source_pane
+                    and other.common_dir.key == source.common_dir.key
+                    and pane._submodules_dialog is not None):
+                pane._submodules_dialog.deactivate()
+            if other == child:
+                controller = pane.controller
+                session = controller._session
+                def reread(p=pane, c=controller, s=session, location=other):
+                    if (not self._closing_requested and p in self._tabs and c._session == s and c.location == location):
+                        if not c.request_local_refresh(None,
+                            lambda: p in self._tabs and c._session == s and c.location == location,
+                            lambda: None):
+                            p.workspace_page.changes_panel.status_label.setText(
+                                "Подмодуль изменён. Безопасное перечитывание пока недоступно; обновите вручную.")
+                QTimer.singleShot(0, reread)
+
     def request_open(
         self, path: str, *, favorite: FavoriteRepository | None = None,
         drop: DropProgress | None = None, expected_location=None, origin_guard=None,

@@ -1640,6 +1640,23 @@ class GitRepository:
         return WorktreeStorage(self._runner, self._path).apply(
             plan, timeout=timeout, pre_write_check=pre_write_check)
 
+    def list_gitlinks(self, *, timeout=30):
+        from git_visualizer.infrastructure.git.submodules import SubmoduleStorage
+        return SubmoduleStorage(self._runner, self._path).list(timeout=timeout)
+
+    def inspect_submodule(self, expected, *, entry, timeout=30):
+        from git_visualizer.infrastructure.git.submodules import SubmoduleStorage
+        return SubmoduleStorage(self._runner, self._path).inspect(expected, entry, timeout=timeout)
+
+    def verify_submodule_open(self, expected, *, entry, timeout=30):
+        from git_visualizer.infrastructure.git.submodules import SubmoduleStorage
+        return SubmoduleStorage(self._runner, self._path).verify_open(expected, entry, timeout=timeout)
+
+    def checkout_pinned_submodule(self, plan, *, timeout=120, pre_write_check=None):
+        from git_visualizer.infrastructure.git.submodules import SubmoduleStorage
+        return SubmoduleStorage(self._runner, self._path).checkout(plan, timeout=timeout,
+                                                                  pre_write_check=pre_write_check)
+
     def get_repository_location(self):
         from git_visualizer.infrastructure.git.repository_location import read_location
 

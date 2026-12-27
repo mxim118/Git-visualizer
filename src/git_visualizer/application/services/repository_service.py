@@ -148,6 +148,36 @@ class RepositoryService:
         return self._git_repository_factory(location.worktree.path).apply_worktree(
             plan, timeout=120, pre_write_check=pre_write_check)
 
+    def list_gitlinks(self, location: RepositoryLocation):
+        self.verify_location(location)
+        result = self._git_repository_factory(location.worktree.path).list_gitlinks(timeout=30)
+        if result.source != location:
+            raise RepositoryLocationChangedError("Repository location changed", path=location.worktree.path)
+        return result
+
+    def inspect_submodule(self, location, snapshot, *, entry):
+        self.verify_location(location)
+        if snapshot.source != location:
+            raise RepositoryLocationChangedError("Repository location changed", path=location.worktree.path)
+        return self._git_repository_factory(location.worktree.path).inspect_submodule(snapshot, entry=entry, timeout=30)
+
+    def verify_submodule_open(self, location, snapshot, *, entry, expected_child):
+        self.verify_location(location)
+        if snapshot.source != location:
+            raise RepositoryLocationChangedError("Repository location changed", path=location.worktree.path)
+        child = self._git_repository_factory(location.worktree.path).verify_submodule_open(
+            snapshot, entry=entry, timeout=30)
+        if child != expected_child:
+            raise RepositoryLocationChangedError("Submodule location changed", path=location.worktree.path)
+        return child
+
+    def checkout_pinned_submodule(self, location, plan, *, pre_write_check):
+        self.verify_location(location)
+        if plan.snapshot.source != location:
+            raise RepositoryLocationChangedError("Repository location changed", path=location.worktree.path)
+        return self._git_repository_factory(location.worktree.path).checkout_pinned_submodule(
+            plan, timeout=120, pre_write_check=pre_write_check)
+
     def open_context(self, path: str | os.PathLike[str]) -> OpenedRepository:
         return self.context_for(self.open_repository(path))
 

@@ -535,6 +535,7 @@ class MainWindow(QMainWindow):
         self._edited_conflict_proof = None
 
         self._worktrees_dialog = None
+        self._submodules_dialog = None
         self._manual_gate = ManualActionGate(self, self._controller)
         self._controller.foreground_action_dispatch = self._manual_gate.run
         self._controller.remote_request_guard = self._remote_request_still_visible
@@ -573,6 +574,31 @@ class MainWindow(QMainWindow):
         dialog.show()
         dialog.load()
 
+    def _open_submodules(self):
+        from git_visualizer.presentation.dialogs.submodules_dialog import SubmodulesDialog
+        from shiboken6 import isValid
+        if not self._active_tab() or self._tab_host is None:
+            return
+        if self._submodules_dialog is not None and isValid(self._submodules_dialog):
+            if self._submodules_dialog.isVisible():
+                self._submodules_dialog.raise_()
+                return
+            if self._controller.submodule_busy:
+                self.action_problem("Дождитесь завершения checkout подмодуля.")
+                return
+        view = self._controller.new_submodule_view()
+        if view is None:
+            self.action_problem("Подмодули пока недоступны.")
+            return
+        dialog = self._submodules_dialog = SubmodulesDialog(self, view)
+        def closed(_result):
+            if self._submodules_dialog is dialog:
+                self._submodules_dialog = None
+            dialog.deleteLater()
+        dialog.finished.connect(closed)
+        dialog.show()
+        dialog.load()
+
     def _defer_tab_message(self, callback) -> None:
         self._tab_notifications.append(callback)
         self._tab_host.mark_attention(self)
@@ -586,6 +612,8 @@ class MainWindow(QMainWindow):
         self._tab_hidden_dialogs.clear()
         if self._worktrees_dialog is not None:
             self._worktrees_dialog.deactivate()
+        if self._submodules_dialog is not None:
+            self._submodules_dialog.deactivate()
         if self._conflict_editor:
             self._conflict_editor.permit.clear()
         visible = tuple(dialog for dialog in self.findChildren(QDialog) if dialog.isVisible())

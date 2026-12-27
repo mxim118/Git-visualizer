@@ -12,6 +12,7 @@ from git_visualizer.domain.enums import IdentityField, IdentityScope
 from git_visualizer.domain.models.discard import DiscardState
 from git_visualizer.domain.models.repository_location import RepositoryLocation
 from git_visualizer.domain.models.worktree import WorktreeEntry, WorktreeSnapshot, WorktreeAddPlan, WorktreeRemovePlan
+from git_visualizer.domain.models.submodule import GitlinkEntry, SubmoduleSnapshot, SubmoduleDetail, SubmoduleCheckoutPlan
 from git_visualizer.domain.models.local_refresh import LocalRefs
 from git_visualizer.domain.models.manual_write import ManualWriteEvidence
 from git_visualizer.domain.models.auto_fetch import AutoFetchEvidence
@@ -62,6 +63,17 @@ class GitRepositoryPort(Protocol):
     def apply_worktree(self, plan: WorktreeAddPlan | WorktreeRemovePlan, *,
                        timeout: float = 120, pre_write_check: Callable[[], object] | None = None
                        ) -> WorktreeSnapshot: ...
+
+    def list_gitlinks(self, *, timeout: float = 30) -> SubmoduleSnapshot: ...
+
+    def inspect_submodule(self, expected: SubmoduleSnapshot, *, entry: GitlinkEntry,
+                          timeout: float = 30) -> SubmoduleDetail: ...
+
+    def verify_submodule_open(self, expected: SubmoduleSnapshot, *, entry: GitlinkEntry,
+                              timeout: float = 30) -> RepositoryLocation: ...
+
+    def checkout_pinned_submodule(self, plan: SubmoduleCheckoutPlan, *, timeout: float = 120,
+                                   pre_write_check: Callable[[], object] | None = None) -> SubmoduleSnapshot: ...
 
     def local_refresh_view(self) -> 'GitRepositoryPort': ...
 
