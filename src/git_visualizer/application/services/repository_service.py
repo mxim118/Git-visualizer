@@ -39,6 +39,7 @@ from git_visualizer.application.errors import (
 from git_visualizer.application.ports import GitRepositoryFactory
 from git_visualizer.domain.models import Remote, Repository
 from git_visualizer.domain.models.favorite_repository import FavoriteRepository
+from git_visualizer.domain.models.git_config import validate_plan
 from git_visualizer.domain.models.repository_location import OpenedRepository, RepositoryLocation
 from git_visualizer.infrastructure.git.git_errors import (
     GitCommandError,
@@ -210,6 +211,22 @@ class RepositoryService:
             raise RepositoryLocationChangedError("Repository location changed", path=location.worktree.path)
         return self._git_repository_factory(location.worktree.path).checkout_pinned_submodule(
             plan, timeout=120, pre_write_check=pre_write_check)
+
+    def read_allowed_config(self, location: RepositoryLocation):
+        self.verify_location(location)
+        result = self._git_repository_factory(location.worktree.path).read_allowed_config(
+            expected_location=location, timeout=30)
+        if result.source != location:
+            raise RepositoryLocationChangedError("Repository location changed", path=location.worktree.path)
+        return result
+
+    def apply_local_config(self, location, plan, *, pre_write_check):
+        validate_plan(plan)
+        if plan.snapshot.source != location:
+            raise RepositoryLocationChangedError("Repository location changed", path=location.worktree.path)
+        self.verify_location(location)
+        return self._git_repository_factory(location.worktree.path).apply_local_config(
+            plan, timeout=30, pre_write_check=pre_write_check)
 
     def open_context(self, path: str | os.PathLike[str]) -> OpenedRepository:
         return self.context_for(self.open_repository(path))

@@ -537,6 +537,7 @@ class MainWindow(QMainWindow):
         self._worktrees_dialog = None
         self._submodules_dialog = None
         self._ignore_dialog = None
+        self._git_config_dialog = None
         self._manual_gate = ManualActionGate(self, self._controller)
         self._controller.foreground_action_dispatch = self._manual_gate.run
         self._controller.remote_request_guard = self._remote_request_still_visible
@@ -600,6 +601,31 @@ class MainWindow(QMainWindow):
         dialog.show()
         dialog.load()
 
+    def _open_git_config(self):
+        from git_visualizer.presentation.dialogs.git_config_dialog import GitConfigDialog
+        from shiboken6 import isValid
+        if not self._active_tab() or self._tab_host is None:
+            return
+        if self._git_config_dialog is not None and isValid(self._git_config_dialog):
+            if self._git_config_dialog.isVisible():
+                self._git_config_dialog.raise_()
+                return
+            if self._controller.git_config_busy:
+                self.action_problem("Дождитесь завершения записи Git Config.")
+                return
+        view = self._controller.new_git_config_view()
+        if view is None:
+            self.action_problem("Git Config пока недоступен.")
+            return
+        dialog = self._git_config_dialog = GitConfigDialog(self, view)
+        def closed(_result):
+            if self._git_config_dialog is dialog:
+                self._git_config_dialog = None
+            dialog.deleteLater()
+        dialog.finished.connect(closed)
+        dialog.show()
+        dialog.load()
+
     def _open_root_ignore(self):
         from git_visualizer.presentation.dialogs.root_ignore_dialog import RootIgnoreDialog
         if not self._active_tab() or self.controller.location is None:
@@ -632,6 +658,8 @@ class MainWindow(QMainWindow):
             self._worktrees_dialog.deactivate()
         if self._submodules_dialog is not None:
             self._submodules_dialog.deactivate()
+        if self._git_config_dialog is not None:
+            self._git_config_dialog.deactivate()
         if self._ignore_dialog is not None:
             self._ignore_dialog.deactivate()
         if self._conflict_editor:

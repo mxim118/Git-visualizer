@@ -17,6 +17,7 @@ _ACTIONS = (
     ("favorite", "Добавить в избранное", ""),
     ("worktrees", "Рабочие деревья", ""),
     ("submodules", "Подмодули", ""),
+    ("git_config", "Git Config", ""),
     ("root_ignore", "Редактор .gitignore", ""),
     ("settings", "Настройки…", ""),
     ("journal", "Журнал Git-команд", ""),
@@ -145,6 +146,7 @@ class ActionRegistry(QObject):
         self.actions["open"].setEnabled(bool(ready and self.host.can_choose_repository()))
         self.actions["settings"].setEnabled(bool(ready))
         self.actions["journal"].setEnabled(bool(ready))
+        self.actions["git_config"].setEnabled(bool(opened and pane.controller.location is not None))
         self.actions["root_ignore"].setEnabled(bool(opened and pane.controller.location is not None))
         self.actions["worktrees"].setEnabled(bool(opened and pane.controller.location is not None))
         self.actions["submodules"].setEnabled(bool(opened and pane.controller.location is not None))
@@ -184,6 +186,8 @@ class ActionRegistry(QObject):
                 pane.workspace_page.details_panel.search_button.click()
             elif name == "settings":
                 pane._open_settings_dialog()
+            elif name == "git_config":
+                pane._open_git_config()
             elif name == "root_ignore":
                 pane._open_root_ignore()
             elif name == "journal":

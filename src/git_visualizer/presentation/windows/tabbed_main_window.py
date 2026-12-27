@@ -523,6 +523,22 @@ class TabbedMainWindow(QMainWindow):
                                 "Подмодуль изменён. Безопасное перечитывание пока недоступно; обновите вручную.")
                 QTimer.singleShot(0, reread)
 
+    def invalidate_common_config_views(self, source_pane, location):
+        # The common config belongs to every linked tree. Retire only affected
+        # review evidence, not independent file drafts or Identity values.
+        for pane in self._tabs:
+            other = pane.controller.location
+            if other is None or other.common_dir.key != location.common_dir.key:
+                continue
+            if pane is not source_pane and pane._git_config_dialog is not None:
+                pane._git_config_dialog.deactivate()
+            if pane._worktrees_dialog is not None:
+                pane._worktrees_dialog.deactivate()
+            if pane._submodules_dialog is not None:
+                pane._submodules_dialog.deactivate()
+            if pane is not source_pane:
+                pane.statusBar().showMessage("Общий Git Config перечитается при следующем открытии окна.")
+
     def request_open(
         self, path: str, *, favorite: FavoriteRepository | None = None,
         drop: DropProgress | None = None, expected_location=None, origin_guard=None,

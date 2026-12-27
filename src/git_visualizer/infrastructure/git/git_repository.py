@@ -1661,6 +1661,14 @@ class GitRepository:
         return SubmoduleStorage(self._runner, self._path).checkout(plan, timeout=timeout,
                                                                   pre_write_check=pre_write_check)
 
+    def read_allowed_config(self, *, expected_location, timeout=30):
+        from git_visualizer.infrastructure.git.git_config import GitConfigStorage
+        return GitConfigStorage(self._runner, self._path).read(timeout=timeout, expected_location=expected_location)
+
+    def apply_local_config(self, plan, *, timeout=30, pre_write_check=None):
+        from git_visualizer.infrastructure.git.git_config import GitConfigStorage
+        return GitConfigStorage(self._runner, self._path).apply(plan, timeout=timeout, pre_write_check=pre_write_check)
+
     def get_repository_location(self):
         from git_visualizer.infrastructure.git.repository_location import read_location
 

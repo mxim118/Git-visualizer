@@ -10,6 +10,7 @@ from typing import Protocol
 
 from git_visualizer.domain.enums import IdentityField, IdentityScope
 from git_visualizer.domain.models.root_ignore import IgnoreMatch, IgnoreSnapshot
+from git_visualizer.domain.models.git_config import ConfigApplyResult, ConfigPlan, ConfigSnapshot
 from git_visualizer.domain.models.discard import DiscardState
 from git_visualizer.domain.models.repository_location import RepositoryLocation
 from git_visualizer.domain.models.worktree import WorktreeEntry, WorktreeSnapshot, WorktreeAddPlan, WorktreeRemovePlan
@@ -83,6 +84,12 @@ class GitRepositoryPort(Protocol):
 
     def checkout_pinned_submodule(self, plan: SubmoduleCheckoutPlan, *, timeout: float = 120,
                                    pre_write_check: Callable[[], object] | None = None) -> SubmoduleSnapshot: ...
+
+    def read_allowed_config(self, *, expected_location: RepositoryLocation,
+                            timeout: float = 30) -> ConfigSnapshot: ...
+
+    def apply_local_config(self, plan: ConfigPlan, *, timeout: float = 30,
+                           pre_write_check: Callable[[], object] | None = None) -> ConfigApplyResult: ...
 
     def local_refresh_view(self) -> 'GitRepositoryPort': ...
 
