@@ -52,6 +52,9 @@ class LocalRefreshCoordinator(QObject):
         self.active_visible = False
         self.closed = False
         self._explicit_pending = None
+        self.visibility_timer = QTimer(self)
+        self.visibility_timer.setSingleShot(True)
+        self.visibility_timer.timeout.connect(self._visibility_changed)
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self._attempt)
@@ -66,13 +69,17 @@ class LocalRefreshCoordinator(QObject):
         app.applicationStateChanged.connect(self._visibility_changed)
 
     def eventFilter(self, watched, event):
+        if self.closed:
+            return False
         if event.type() in (QEvent.Type.Show, QEvent.Type.Hide,
                             QEvent.Type.WindowActivate, QEvent.Type.WindowDeactivate,
                             QEvent.Type.WindowStateChange):
-            QTimer.singleShot(0, self._visibility_changed)
+            self.visibility_timer.start(0)
         return False
 
     def _visibility_changed(self, *_):
+        if self.closed:
+            return
         visible = (self.host.isVisible() and not self.host.isMinimized() and
                    QApplication.applicationState() == Qt.ApplicationState.ApplicationActive
                    and self.host.isActiveWindow())
@@ -85,22 +92,31 @@ class LocalRefreshCoordinator(QObject):
         self._reset()
 
     def activate(self, pane):
-        if pane is self.pane:
+        if self.closed or pane is self.pane:
             return
         self.pane = pane
         self._explicit_pending = None
         self._reset()
 
     def set_enabled(self, enabled):
-        if self.enabled == enabled:
+        if self.closed or self.enabled == enabled:
             return
         self.enabled = enabled
         self._reset()
 
     def close(self):
+        if self.closed:
+            return
         self.closed = True
+        self.active_visible = False
         self._explicit_pending = None
+        self.pane = None
+        self.visibility_timer.stop()
         self._reset()
+        self.host.removeEventFilter(self)
+        app = QApplication.instance()
+        if app is not None:
+            app.applicationStateChanged.disconnect(self._visibility_changed)
 
     def _can_run(self):
         return bool(self.enabled and self.active_visible and self.pane is not None
@@ -162,7 +178,7 @@ class LocalRefreshCoordinator(QObject):
         # Known fail-closed readers never bypass their guard. Explicit old
         # manual actions remain available through their existing route, but
         # must not race the automatic sample already in progress.
-        if pane is not self.pane:
+        if self.closed or pane is not self.pane:
             return False
         if not self._can_run() or pane._auto_refresh_unavailable:
             if self.queue.inflight is not None and fallback is not None:
@@ -201,7 +217,9 @@ class LocalRefreshCoordinator(QObject):
         def finished():
             self.queue.finished()
             pending, self._explicit_pending = self._explicit_pending, None
-            if pending is not None and pending[0] is self.pane and not self.closed:
+            if self.closed:
+                return
+            if pending is not None and pending[0] is self.pane:
                 pending[1]()
             self._subscribe()
             self._arm()

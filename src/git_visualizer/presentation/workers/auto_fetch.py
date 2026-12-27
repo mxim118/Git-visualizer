@@ -47,6 +47,10 @@ class AutoFetchCoordinator(QObject):
         self._permit = None
         self._configuring = {}
         self._refresh_pending = set()
+        self._deferred = set()
+        self.visibility_timer = QTimer(self)
+        self.visibility_timer.setSingleShot(True)
+        self.visibility_timer.timeout.connect(self._visibility_changed)
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self._attempt)
@@ -61,6 +65,8 @@ class AutoFetchCoordinator(QObject):
             self._permit.clear()
 
     def eventFilter(self, watched, event):
+        if self.closed:
+            return False
         if event.type() == QEvent.Type.Show and isinstance(watched, QDialog):
             pane = self.pane
             if watched.isModal() or (pane is not None and watched in (pane._branch_review_dialog, pane._reset_dialog)):
@@ -69,10 +75,12 @@ class AutoFetchCoordinator(QObject):
             QEvent.Type.Show, QEvent.Type.Hide, QEvent.Type.WindowActivate,
             QEvent.Type.WindowDeactivate, QEvent.Type.WindowStateChange,
         ):
-            QTimer.singleShot(0, self._visibility_changed)
+            self.visibility_timer.start(0)
         return False
 
     def _visibility_changed(self, *_):
+        if self.closed:
+            return
         self.set_visible(self.host.isVisible() and not self.host.isMinimized() and
                          QApplication.applicationState() == Qt.ApplicationState.ApplicationActive)
 
@@ -85,6 +93,8 @@ class AutoFetchCoordinator(QObject):
         self._reset()
 
     def activate(self, pane):
+        if self.closed:
+            return
         self._refresh_pending.intersection_update(self.host.panes)
         if pane is self.pane:
             return
@@ -93,13 +103,42 @@ class AutoFetchCoordinator(QObject):
         self._reset()
 
     def close(self):
+        if self.closed:
+            return
         self.closed = True
+        self.visible = False
         self._revoke()
         self.timer.stop()
         self.refresh_timer.stop()
+        self.visibility_timer.stop()
+        for timer in self._deferred:
+            timer.stop()
+            timer.deleteLater()
+        self._deferred.clear()
         self.schedule.reset()
         self._configuring.clear()
         self._refresh_pending.clear()
+        self.pane = None
+        app = QApplication.instance()
+        if app is not None:
+            app.removeEventFilter(self)
+            app.applicationStateChanged.disconnect(self._visibility_changed)
+
+    def _defer(self, delay, callback):
+        if self.closed:
+            return
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        self._deferred.add(timer)
+
+        def deliver():
+            self._deferred.discard(timer)
+            timer.deleteLater()
+            if not self.closed:
+                callback()
+
+        timer.timeout.connect(deliver)
+        timer.start(delay)
 
     def _record(self, pane):
         location = pane.controller.location if pane is not None else None
@@ -113,7 +152,7 @@ class AutoFetchCoordinator(QObject):
         return tuple(r.name for r in workspace.remotes) if workspace is not None else None
 
     def _status(self, pane, text, *, error=False):
-        if pane not in self.host.panes or self.closed:
+        if self.closed or pane not in self.host.panes:
             return
         pane.statusBar().showMessage(text)
         pane.workspace_page.top_bar.show_remote_result(
@@ -144,8 +183,10 @@ class AutoFetchCoordinator(QObject):
 
     def configuration_changed(self, pane):
         """An observed remote configuration edit invalidates consent for shared refs."""
+        if self.closed:
+            return
         location = pane.controller.location
-        if location is None or self.closed:
+        if location is None:
             return
         affected = False
         for owner in self.host.panes:
@@ -164,9 +205,12 @@ class AutoFetchCoordinator(QObject):
         # The displayed remote list can lag a freshly confirmed destination.
         # Missing remote/identity is immediately actionable; URL/config proof
         # comes only from the actual fresh preflight, not a stale UI diff.
-        self._consent(pane)
+        if not self.closed:
+            self._consent(pane)
 
     def settings_context(self, pane):
+        if self.closed:
+            return {}
         location = pane.controller.location
         if location is None or pane not in self.host.panes:
             return {}
@@ -245,7 +289,7 @@ class AutoFetchCoordinator(QObject):
                 finish()
                 return
             if QApplication.activeModalWidget() is not None:
-                QTimer.singleShot(100, lambda: checked(evidence))
+                self._defer(100, lambda: checked(evidence))
                 return
             old = self._record(pane)
             same_evidence = (old is not None and old.matches(location) and old.remote == remote
@@ -283,7 +327,7 @@ class AutoFetchCoordinator(QObject):
                     and pane.controller.inspect_auto_fetch(remote, on_checked=checked, on_failed=failed)):
                 return
             pane.statusBar().showMessage("Проверка назначения авто-Fetch ожидает завершения текущей задачи…")
-            QTimer.singleShot(250, begin_inspection)
+            self._defer(250, begin_inspection)
 
         begin_inspection()
 

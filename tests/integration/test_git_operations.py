@@ -599,13 +599,33 @@ def test_ordinary_stopped_rebase_blocks_other_writes(
 
 
 def test_bisect_is_unsupported(make_repo: MakeRepo, git: Git) -> None:
+    """An incomplete external start remains read-only, now explicitly UNKNOWN."""
     path = make_repo("op-bisect", commits=2)
     configure(git, path)
     git(path, "bisect", "start")
+    head = git(path, "rev-parse", "HEAD")
+    refs = git(path, "show-ref")
+    index = git(path, "ls-files", "--stage")
+    markers = {name: (path / ".git" / name).read_bytes()
+               for name in ("BISECT_START", "BISECT_LOG")}
     repository, service = open_repository(path)
     state = service.get_snapshot(repository).state
     assert state is not None
-    assert state.kind is GitOperationKind.UNSUPPORTED
+    assert state.kind is GitOperationKind.UNKNOWN
+    assert state.reason == "ambiguous-markers" and not state.is_supported
+    assert state.bisect is None
+    assert not (state.can_continue or state.can_skip or state.can_abort)
+
+    with pytest.raises(OperationWriteBlockedError):
+        service.ensure_writes_allowed(repository)
+    for action in (service.continue_operation, service.skip_operation, service.abort_operation):
+        with pytest.raises(OperationNotAvailableError):
+            action(repository)
+    assert git(path, "rev-parse", "HEAD") == head
+    assert git(path, "show-ref") == refs
+    assert git(path, "ls-files", "--stage") == index
+    assert all((path / ".git" / name).read_bytes() == value
+               for name, value in markers.items())
     git(path, "bisect", "reset")
 
 

@@ -32,6 +32,38 @@ def app_settings(tmp_path: Path):
 
 
 @pytest.fixture(autouse=True)
+def release_closed_test_windows(request):
+    """Release only this test's already closed and drained application owners.
+
+    The session QApplication deliberately outlives each fixture. A successful
+    close hides a QWidget but does not delete the native object; retaining
+    prior owners until the full suite ends is not a user-session lifecycle.
+    Never force-close a visible/refused/busy window or discard a Git action.
+    """
+    if "qt_app" not in request.fixturenames:
+        yield
+        return
+    app = request.getfixturevalue("qt_app")
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from shiboken6 import getCppPointer, isValid
+    from git_visualizer.presentation.windows.main_window import MainWindow
+    from git_visualizer.presentation.windows.tabbed_main_window import TabbedMainWindow
+    before = {getCppPointer(w)[0] for w in app.topLevelWidgets() if isValid(w)}
+    yield
+    for widget in app.topLevelWidgets():
+        if not isValid(widget) or getCppPointer(widget)[0] in before or widget.isVisible():
+            continue
+        if isinstance(widget, TabbedMainWindow):
+            if widget._accepted_close and not widget.runner.active_tasks():
+                widget.deleteLater()
+        elif isinstance(widget, MainWindow) and widget._tab_host is None:
+            if widget._closing and not widget.controller.active_task_names():
+                widget.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    app.processEvents()
+
+
+@pytest.fixture(autouse=True)
 def close_waits_without_dialog(monkeypatch: pytest.MonkeyPatch) -> None:
     """Тесты не упираются в модальный вопрос при закрытии главного окна.
 

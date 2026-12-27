@@ -81,6 +81,7 @@ class ActionRegistry(QObject):
         self.host = host
         self.actions = {}
         self._dispatching = False
+        self._closed = False
         self.menu = host.menuBar().addMenu("&Действия")
         self.menu.setObjectName("actions_menu")
         for key, title, shortcut in _ACTIONS:
@@ -104,11 +105,25 @@ class ActionRegistry(QObject):
         QApplication.instance().installEventFilter(self)
         self.sync()
 
+    def close(self):
+        """Unsubscribe a closed shell even while Python/Qt still retains it."""
+        if self._closed:
+            return
+        self._closed = True
+        self._sync_timer.stop()
+        app = QApplication.instance()
+        if app is not None:
+            app.removeEventFilter(self)
+        self.host.runner.tasks_changed.disconnect(self.schedule_sync)
+        self.menu.aboutToShow.disconnect(self.sync)
+
     def schedule_sync(self):
-        if not self._sync_timer.isActive():
+        if not self._closed and not self._sync_timer.isActive():
             self._sync_timer.start(0)
 
     def configure_pane(self, pane):
+        if self._closed:
+            return
         _tip(pane.start_screen.open_button, "Ctrl+O")
         self._pane_tips(pane)
 
@@ -119,6 +134,8 @@ class ActionRegistry(QObject):
         _tip(pane.workspace_page.details_panel.search_button, "Ctrl+F")
 
     def sync(self):
+        if self._closed:
+            return
         pane = self.host.active_pane
         ready = pane is not None and not self.host._closing_requested
         opened = ready and pane in self.host.panes
@@ -140,6 +157,8 @@ class ActionRegistry(QObject):
             self._pane_tips(pane)
 
     def execute(self, name):
+        if self._closed:
+            return
         self.sync()
         if (self._dispatching or QApplication.activeModalWidget() is not None
                 or not self.actions[name].isEnabled()):
@@ -168,6 +187,8 @@ class ActionRegistry(QObject):
             self.sync()
 
     def eventFilter(self, watched, event):
+        if self._closed:
+            return False
         kind = event.type()
         if (kind == QEvent.Type.EnabledChange and isinstance(watched, QWidget)
                 and self.host.isAncestorOf(watched)):

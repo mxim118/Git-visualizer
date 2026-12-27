@@ -2,7 +2,7 @@
 
 > Russian version: [USER_GUIDE.md](USER_GUIDE.md)
 
-This guide covers Git Visualizer **v0.7.2**. The [README](README.en.md#installation) explains how to use the portable build or run from source.
+This guide covers Git Visualizer **v0.8.0**. The [README](README.en.md#installation) explains how to use the portable build or run from source.
 
 > Note: the application interface is currently in Russian. Interface element names in this
 > guide are English translations of the Russian labels.
@@ -11,7 +11,7 @@ This guide covers Git Visualizer **v0.7.2**. The [README](README.en.md#installat
 
 - The application runs on Windows 10/11 x64. Git 2.23 or newer is required in `PATH`; Python
   is not needed for the ready-made build.
-- Download the portable Windows ZIP from **Assets** on the [v0.7.2 release page](https://github.com/mxim118/Git-visualizer/releases/tag/v0.7.2).
+- Download the portable Windows ZIP from **Assets** on the [v0.8.0 release page](https://github.com/mxim118/Git-visualizer/releases/tag/v0.8.0).
   Extract the archive and run `GitVisualizer.exe` from the `GitVisualizer` folder.
 - On startup the application checks Git. If Git is not found or its version is lower than
   2.23, the start screen shows a message offering to install or update Git
@@ -472,17 +472,119 @@ branch. If Git reports a conflict, follow the steps below.
 1. In **Changes**, click **"Conflicts (N)…"** or **"Git operation…"**. The window lists
    unmerged paths and their conflict types. An operation started outside the app is
    detected when you open the workspace or refresh Changes.
-2. Edit the conflicting files in your editor. Select each finished path and use
-   **"Mark as resolved"**. In a rename/rename conflict, mark each listed entry separately.
-   Use **"Refresh status"** after changes made in Git outside the app.
+2. For supported text conflicts use the built-in editor (below), or edit the file
+   in an external editor. After checking the working result, separately select each
+   finished path and use **"Mark as resolved"**. For rename/rename, mark each listed
+   entry separately. Use **"Refresh status"** after changes made outside the app.
 3. Click **"Continue"** after resolving the conflicts. Cherry-pick, Revert and ordinary
    Rebase require staged changes. For Rebase, also stage any remaining changes to
-   tracked files. All three operations offer **"Skip"**, including when the result is
-   empty. Use **"Abort operation"** to ask Git to cancel
+   tracked files. These operations offer **"Skip"**, including when the result is
+   empty, except inside a combined Squash/Fixup group. Use **"Abort operation"** to ask Git to cancel
    the operation. Skip and Abort require confirmation and can discard manual resolutions.
 
 Other write actions stay blocked until the operation ends. Handle unsupported operations
 in Git and refresh Changes when finished.
+
+### Built-in conflict editor
+
+In the Git operation window select an unmerged path and click **"Edit conflict…"**
+(«Редактировать конфликт…»). On the left inspect the three read-only index stages
+(Base, stage 2, stage 3); on the right, the actual working file, including your
+existing edits. For Merge, stage 2 is the current branch and stage 3 is the incoming
+branch. During Rebase, stage 2 is the already reconstructed new base and stage 3 is
+the commit being replayed.
+
+1. Edit the result on the right or use **Insert current stage** («Вставить открытую стадию»);
+   undo is available. The working file's format is retained (UTF-8, BOM, LF/CRLF,
+   terminal newline), not the copied stage's format.
+2. **Save file** («Сохранить файл») writes only the working file, not the index or HEAD.
+   If conflict marker lines remain, confirmation is required.
+3. Close the editor, check the result, then separately click **Mark as resolved**.
+   Only this action removes the unmerged index stages. Choose Continue or Abort
+   after the applicable checks.
+4. If an external process changes the file, index, physical path, permissions or
+   operation, Save is refused. Your draft remains; copy it if needed. **Reload**
+   («Перечитать») replaces a draft only after confirmation and successful re-read.
+   When a Windows replacement outcome is uncertain, do not repeat it or delete
+   the named backup; compare the source and .bak/.tmp manually.
+
+This editor supports unambiguous regular UTF-8 files with three index stages, up to
+1 MiB and 20,000 lines for each version, with or without a BOM and homogeneous LF/CRLF.
+For add/add, rename/delete, binary, special paths, filters and uncertain formats or
+permissions, use an external editor and separate Stage where available. Historical
+file viewers, Blame and Diff remain read-only.
+
+### Interactive Rebase and Squash/Fixup groups
+
+Use a checked-out local branch with a clean index and working tree. Right-click
+an older base commit in the graph: the base itself is not rewritten. Select
+**"Interactively rewrite commits after this…"** (Russian UI: «Интерактивно переписать
+коммиты после этого…»). The preview shows 1–100 subsequent linear commits from
+oldest to newest, their original order and full OIDs.
+
+1. Select a row; use **Up / Down** («Выше» / «Ниже») to change the order and
+   **Keep / Drop** («Оставить / исключить») for Pick/Drop. The first kept commit
+   must be Pick.
+2. **Squash** combines a row's changes into the previous retained group and
+   requires approval of the resulting message. **Fixup** combines changes without
+   adding that row's message. A Pick/Fixup-only group keeps the first commit's
+   original message when native Git can guarantee its exactness; a Drop is not
+   part of a group.
+3. Open **Group message…** («Сообщение группы…»), inspect the members and message.
+   For Squash, you can use the proposed text or the anchor's exact original text.
+   Confirm each Squash group's message (UTF-8/LF, up to 64 KiB; whitespace, blank
+   lines and literal `#` are preserved). Changing members or their order invalidates
+   the approval. **Rewrite** («Переписать») is disabled until all required messages
+   are confirmed.
+4. Review the final order, click **Rewrite** and confirm the new OIDs. A separate
+   warning is shown when source commits are reachable from remote-tracking refs.
+   Nothing is pushed to a remote. **Cancel** before launch does not change the repo.
+
+If native Fixup cannot guarantee the original nonstandard message, explicitly
+choose Squash with the desired message or change the plan before starting. If
+after a conflict a mixed group has only Fixup rows left and native Git cannot
+guarantee the confirmed custom text, Continue is blocked **before writing**;
+Abort, explicitly choose Squash for the last member and confirm the same text.
+
+Use the existing Git operation window for conflicts: resolve, Continue or Abort.
+**Skip is unavailable inside a combined group.** Owned sessions can be recovered
+after reopening only from verified native markers and the app receipt; external,
+unknown or modified todo sequences remain read-only. Avoid parallel Git and
+editing service markers. Edit/reword/exec, merge topology and `--onto` are out of scope.
+
+### Manual Git Bisect
+
+1. Right-click the proposed bad commit in the graph and choose **"Find problematic
+   commit (Bisect)…"** («Поиск проблемного коммита (Bisect)…»). Separately select full
+   known-good and known-bad OIDs from the loaded graph; good must be a common
+   ancestor of affected candidates. Point A is unchanged. Check the range.
+2. Review the saved local branch and original full OID, clean index and working
+   tree. Click **Start Bisect** («Начать Bisect») and confirm. Git may actually
+   check out commits in detached HEAD. The app does not run programs or tests.
+3. In Changes open **"Bisect…"** («Поиск (Bisect)…»). Evaluate the displayed checkout
+   yourself; choose **Works (good)**, **Does not work (bad)** or **Cannot test
+   (skip)** and confirm that exact OID. Git may switch to the next candidate.
+   Save any manual evaluation edits yourself, restore a clean tree and refresh.
+   The app neither stashes nor resets your edits. Incompatible writes and automatic
+   Fetch stay blocked while an active or uncertain session exists.
+4. A proven first bad is displayed as a full OID separately from the current
+   checkout; these may differ. If no unskipped candidate remains, the possible
+   first-bad OIDs are shown (up to 100 on screen; beyond 1000 the proof limit is
+   reported rather than silently truncating a result). A large initial range is
+   not an ambiguous result by itself.
+5. Click **Finish Bisect** («Завершить Bisect») and confirm the return, including
+   when abandoning a search before finding the result. Git returns to the saved
+   branch only if the original ref and OID are unchanged and the tree and checkout
+   are safe. Git 2.23 can natively finish an immediately unique search; the result
+   still requires explicit acknowledgment, with no second reset.
+
+A verified owned session is detected when reopening a tab or the app. External
+terms/no-checkout and uncertain markers or receipts remain read-only. If the
+original branch has moved, compare the saved and current OIDs, preserve your data,
+check `git status` and `git bisect log`. The app will not reset to a moved ref.
+An external `git bisect reset` may return to the new tip rather than the saved OID;
+only do that outside the app if you knowingly accept the result after preserving
+your work. Historical viewers stay read-only.
 
 ## 11. Branches
 
@@ -746,8 +848,9 @@ invoke Git repeatedly.
 
 ## 18. Limitations
 
-See [Known 0.7.2 limitations](README.en.md#known-072-limitations) for the full list.
-Pull uses fast-forward only. Partial Stage and Unstage operate on whole hunks. Resolve
-conflicts in an external editor. Manage an ordinary stopped rebase in the Git operation window; use Git for interactive rebases with editing, Bisect and other multi-step sequences.
-Windows display and DPI checks and external Git authentication are outside the automated
-checks.
+See [Known 0.8.0 limitations](README.en.md#known-080-limitations) for the full list.
+Pull uses fast-forward only. Partial Stage and Unstage operate on whole hunks.
+The built-in conflict editor and owned interactive Rebase/Bisect manage only the
+proven workflows described above; unsupported files and other Git operations use
+external means. Physical display/DPI, packaged EXE without system Python, and external
+Git authentication are outside the automated checks.

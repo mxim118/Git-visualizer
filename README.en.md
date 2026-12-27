@@ -9,7 +9,9 @@ The application opens up to 12 local working copies in tabs and shows local and
 remote-tracking branch history, commit details, diffs and working directory state.
 Common everyday operations are available without a terminal.
 
-> [Download the v0.7.2 portable build for Windows x64 (ZIP)](https://github.com/mxim118/Git-visualizer/releases/tag/v0.7.2)
+> [Download the v0.8.0 portable build for Windows x64 (ZIP)](https://github.com/mxim118/Git-visualizer/releases/tag/v0.8.0)
+
+**New in v0.8.0:** [interactive Rebase and Squash/Fixup](USER_GUIDE.en.md#interactive-rebase-and-squashfixup-groups) with explicit ordering and confirmed group messages, a [built-in conflict editor](USER_GUIDE.en.md#built-in-conflict-editor) with separate Save and Stage, and [manual Git Bisect](USER_GUIDE.en.md#manual-git-bisect) with real checkout, good/bad/skip marks and guarded return. Owned stopped operations can be recovered after reopening only when their actual context is proven; unknown workflows do not gain write permission.
 
 **Fixed in v0.7.2:** manual branch, tag, index, commit, Stash, Git operation and configuration actions no longer mistake an in-progress local refresh for a competing write. The original interaction can wait up to 12 seconds before its normal confirmations and safety checks; an unknown or changed context cancels it. [Details](USER_GUIDE.en.md#automatic-local-refresh).
 
@@ -40,7 +42,9 @@ Common everyday operations are available without a terminal.
 - commit creation from the index, with Amend for the current HEAD and Revert and Cherry-pick for single-parent commits;
 - HEAD reflog and commit recovery by creating a new local branch; Soft/Mixed/Hard Reset with separate Hard confirmation; rebase the current local branch onto another local branch; Force Push with explicit lease;
 - local branch Merge with fast-forward support, merge commits and already-up-to-date reporting;
-- the Git operation window lists conflict types and paths and offers Mark as resolved, Continue, Skip or Abort when Git allows the action;
+- interactive Rebase of 1–100 linear commits on the current local branch: reorder, drop, Squash/Fixup existing commits, exact confirmed group messages and recovery of an owned stopped session;
+- the Git operation window lists conflict types and paths, includes a built-in editor for the three index stages and working result, keeps Save separate from Mark as resolved, and offers allowed Continue/Skip/Abort;
+- manual Git Bisect: select full good/bad OIDs from the graph, real checkout, explicit good/bad/skip answers, a proven first bad or ambiguous candidate list, and explicit finish with original ref/OID verification;
 - local branches: create, switch, rename, safe delete (`git branch --delete`, no `-D`), create a tracking branch from a remote-tracking branch;
 - Upstream: set/unset and Ahead/Behind display based on available remote-tracking refs;
 - tags: lightweight/annotated, list, create, delete a local tag and one remote tag with confirmation, push one tag, explicit Fetch Tags option;
@@ -57,10 +61,10 @@ Detailed usage is described in the [user guide](USER_GUIDE.en.md).
 
 ### Ready-made build (portable folder)
 
-The **v0.7.2** portable build for Windows 10/11 x64 comes as a `.zip` archive.
-It requires Git 2.23+ in `PATH`.
+The **v0.8.0** portable build for Windows 10/11 x64 comes as a `.zip` archive.
+It requires Git 2.23+ in `PATH`; a system Python installation is not needed for the portable build.
 
-- open [release v0.7.2](https://github.com/mxim118/Git-visualizer/releases/tag/v0.7.2);
+- open [release v0.8.0](https://github.com/mxim118/Git-visualizer/releases/tag/v0.8.0);
 - download the portable ZIP from **Assets** and unpack it into any folder — it
   contains the `GitVisualizer` folder with `GitVisualizer.exe`;
 - run `GitVisualizer.exe`; to move it to another machine, copy the whole folder.
@@ -114,6 +118,9 @@ The tests use the Qt `offscreen` platform, so no windows open during the run.
   Amend, Revert, Cherry-pick, Merge, Rebase, Reset, Reflog and push with lease;
   historical snapshots, Blame, side-by-side diff, branch comparison and advanced
   search are checked against the current and minimum Git versions.
+- v0.8.0 adds real native and GUI checks for grouped interactive Rebase, exact
+  Squash/Fixup messages, separate conflict Save and Stage, manual Bisect checkout
+  and restoration, and stale-context/foreground guards.
 
 ## Building the Windows application
 
@@ -137,7 +144,7 @@ temporary directory". The onedir build does not unpack anything at startup. Star
 a normal Explorer window or terminal. To rebuild after changes, just repeat the same
 command; the `build\` and `dist\` directories are in `.gitignore`.
 
-## Known 0.7.2 limitations
+## Known 0.8.0 limitations
 
 - **Tabs exist only for the current session.** At most 12; closing a tab with a draft requires confirmation, and a tab with a running write cannot be closed. Closing a view never aborts an in-progress Git operation.
 - **Drag and drop opens local working-copy directories only**, not files, URLs, UNC or network folders. More than 12 items rejects the whole batch; no staging, cloning, initialization or copying occurs.
@@ -145,8 +152,9 @@ command; the `build\` and `dist\` directories are in `.gitignore`.
 - **Automatic Fetch is separate from manual Fetch.** It requires consent for the verified working copy and remote, a standard tracking refspec and proven local file transport or HTTPS without unverified helpers, credentials, proxy or redirects. SSH, GCM, private HTTPS requiring login, unusual config or a changed destination require manual Fetch or fresh consent. It never prunes or automatically obtains tags; FETCH_HEAD, the object store and tracking reflogs may change. Errors/timeouts do not trigger automatic retries.
 - **The journal is not a terminal or a system-wide Git audit.** It contains safe metadata only for commands launched by this application in the session; clearing it does not remove older diagnostic log files.
 
-- **Resolve conflicts in an external editor.** The app stages explicitly selected
-  conflict paths and manages Merge, Revert, Cherry-pick and ordinary Rebase. Interactive rebases with editing, `--onto`, Bisect, `git am` and other multi-step sequences are outside the UI.
+- **Interactive Rebase is limited to an owned plan of 1–100 linear commits** on the current local branch, after a selected base: pick/drop/Squash/Fixup, no edit/reword/exec, `--onto` or merge topology. Unsafe native Fixup messages require an explicit Squash or a changed plan; Skip inside a combined group is unavailable. External or unknown interactive sessions, git am and other unsupported operations must be handled in Git.
+- **The built-in conflict editor supports unambiguous regular UTF-8 files** with three index stages, up to 1 MiB and 20,000 lines of each version, with or without a BOM and homogeneous LF/CRLF. Save neither stages nor continues the Git operation. Use an external editor and separate Stage where available for rename/delete, add/add, binary, special modes, or uncertain permissions, formats or attributes.
+- **Bisect is manual standard checkout for proven owned sessions only.** Choose good/bad and evaluate the checkout yourself; the application runs no test program. Graph and affected paths must be within a bounded safety proof. Skip can leave several candidates and the first bad need not be HEAD. A dirty tree or changed original ref prevents return; external terms/no-checkout and uncertain markers remain read-only.
 - **Clone requires a new destination folder.** The timeout is 10 minutes. Any partial
   destination left by Git is kept for inspection.
 - **Pull runs with `--ff-only` only.** If the branches have diverged, nothing changes;
@@ -158,7 +166,7 @@ command; the `build\` and `dist\` directories are in `.gitignore`.
   binary/untracked/conflicting/rename/delete/type-change/submodule files and partial
   Unstage without HEAD are unavailable; the UI shows the reason.
 - **Stash Apply/Pop require a clean working tree and index.** A conflict is displayed, the
-  saved entry remains; there is no visual conflict resolution.
+  saved entry remains; use an external editor for Stash conflicts outside supported Git operations.
 - **Message and author search use case-insensitive literal substrings**, with no user
   regular expressions and no search in diffs or files. Dates use the computer’s local
   committer-date range; because of Git traversal order and unusual commit chronology,
@@ -186,9 +194,10 @@ command; the `build\` and `dist\` directories are in `.gitignore`.
 - **Creating/removing worktrees and managing submodules** are out of scope. Existing linked worktrees can be opened in separate tabs.
 - **Bare repositories are not supported** — the application reports this and does not open
   them as workspaces. A bare repository can be a Clone source or a remote.
-- **Git 2.23.0 limitations.** Some history and search entries omit the expected
-  `HEAD` label. Invalid Partial Stage patches and duplicate remote names may
-  produce a generic Git error.
+- **Git 2.23.0 remains supported.** The earlier HEAD-decoration, invalid Partial Stage
+  patch and duplicate-remote diagnostics issues have been corrected. On 2.23 an
+  immediately unique Bisect can natively finish without moving the checkout;
+  the app presents the proven result and explicit finish without another reset.
 - **History is limited by the load limit** (3000 commits by default, settings range
   100–20 000). If the history does not fit the limit, the application says so and shows a
   "Load more" button that loads the next page of older commits (FR-HIST-07).
@@ -215,7 +224,8 @@ command; the `build\` and `dist\` directories are in `.gitignore`.
   `docs/specs/v0.2.0/TECH_SPEC.md`, `docs/specs/v0.3.0/TECH_SPEC.md`,
   `docs/specs/v0.4.0/TECH_SPEC.md`, `docs/specs/v0.5.0/TECH_SPEC.md`,
   `docs/specs/v0.6.0/TECH_SPEC.md`, `docs/specs/v0.7.0/TECH_SPEC.md`,
-  `docs/specs/v0.7.0/MANUAL-CHECK.md`, `docs/PROJECT_STATUS.md`, `docs/DECISIONS.md`, `docs/VERIFICATION.md`,
+  `docs/specs/v0.7.0/MANUAL-CHECK.md`, `docs/specs/v0.8.0/TECH_SPEC.md`,
+  `docs/specs/v0.8.0/MANUAL-CHECK.md`, `docs/PROJECT_STATUS.md`, `docs/DECISIONS.md`, `docs/VERIFICATION.md`,
   `docs/REFERENCE.md`) live in a separate `docs/` repository (decision 64): the `docs/`
   directory is excluded from the main repository and is not shipped.
 

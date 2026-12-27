@@ -798,6 +798,7 @@ def test_gui_amend_reloads_after_timeout_and_serializes_with_stage(
     configure_author(git, path)
     head = git(path, "rev-parse", "HEAD").strip()
     (path / "untracked.txt").write_text("untracked\n", encoding="utf-8")
+    untracked_bytes = (path / "untracked.txt").read_bytes()
     original_amend = GitRepository.amend_commit
     timeout_error = GitTimeoutError(
         120.0, command=("git", "commit", "--amend", "-F", "-")
@@ -837,7 +838,13 @@ def test_gui_amend_reloads_after_timeout_and_serializes_with_stage(
             qt_app,
             lambda: controller.operation_state is not None and len(panel.unstaged_files) == 1
         )
-        assert controller.operation_state.kind is GitOperationKind.UNSUPPORTED
+        # A lone BISECT_LOG is incomplete external metadata, not a proven
+        # operation. Since v0.8 the safe state is UNKNOWN, never controllable.
+        state = controller.operation_state
+        assert state.kind is GitOperationKind.UNKNOWN
+        assert state.reason == "ambiguous-markers" and not state.is_supported
+        assert state.bisect is None
+        assert not (state.can_continue or state.can_skip or state.can_abort)
         assert window.selected_commit_hash == new_head
         assert panel.unstaged_files[0].path == "untracked.txt" and not panel.staged_files
         assert overlay.isHidden()
@@ -850,6 +857,8 @@ def test_gui_amend_reloads_after_timeout_and_serializes_with_stage(
         wait_until(qt_app, lambda: len(shown) == 2)
         assert isinstance(shown[1], OperationWriteBlockedError)
         assert git(path, "rev-parse", "HEAD").strip() == new_head
+        assert (path / ".git" / "BISECT_LOG").read_bytes() == b""
+        assert (path / "untracked.txt").read_bytes() == untracked_bytes
     finally:
         window.close()
 
@@ -1210,7 +1219,13 @@ def test_gui_revert_reloads_head_and_operation_state_after_timeout(
         assert not controller.stage_files(("file0.txt",))
         wait_until(qt_app, lambda: errors and not controller.active_task_names())
         assert errors == [timeout_error]
-        assert controller.operation_state.kind is GitOperationKind.UNSUPPORTED
+        # A lone BISECT_LOG is incomplete external metadata, not a proven
+        # operation. Since v0.8 the safe state is UNKNOWN, never controllable.
+        state = controller.operation_state
+        assert state.kind is GitOperationKind.UNKNOWN
+        assert state.reason == "ambiguous-markers" and not state.is_supported
+        assert state.bisect is None
+        assert not (state.can_continue or state.can_skip or state.can_abort)
         new_head = current_head(git, path)
         assert new_head != target
         data = window.workspace_page.workspace_data
@@ -1218,6 +1233,13 @@ def test_gui_revert_reloads_head_and_operation_state_after_timeout(
         assert data.commits[0].hash == new_head and data.ref_labels[new_head]
         assert window.workspace_page.changes_panel.is_clean
         assert not revert_action(window, target)[1].isEnabled()
+        # Bypass the disabled menu and prove the worker fails closed as well.
+        assert controller.revert(target)
+        wait_until(qt_app, lambda: len(errors) == 2 and not controller.active_task_names())
+        assert isinstance(errors[1], OperationWriteBlockedError)
+        assert current_head(git, path) == new_head
+        assert (path / ".git" / "BISECT_LOG").read_bytes() == b""
+        assert window.workspace_page.changes_panel.is_clean
     finally:
         window.close()
 

@@ -822,6 +822,7 @@ class TabbedMainWindow(QMainWindow):
         self._closing_requested = True
         self._drop_progress = None
         self.action_registry.sync()
+        self.action_registry.close()
         self.refresh_coordinator.close()
         self.auto_fetch_coordinator.close()
         if self._journal_dialog is not None:
@@ -834,6 +835,7 @@ class TabbedMainWindow(QMainWindow):
         self._settings.sync()
         if not self.runner.active_tasks():
             self._accepted_close = True
+            self._cleanup_timer.stop()
             event.accept()
         else:
             event.ignore()
