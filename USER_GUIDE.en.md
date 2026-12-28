@@ -2,7 +2,7 @@
 
 > Russian version: [USER_GUIDE.md](USER_GUIDE.md)
 
-This guide covers Git Visualizer **v0.9.0**. The [README](README.en.md#installation) explains how to install the application or run it from source.
+This guide covers accepted **v0.9.0** and the same interface of the v1.0.0 candidate. Candidate source still reports 0.9.0; a local 0.9.0 tag/prepared installer does not establish public publication, and no accepted v1.0.0 release is claimed. The [README](README.en.md#installation) explains installation and running from source.
 
 > Note: the application interface is currently in Russian. Interface element names in this
 > guide are English translations of the Russian labels.
@@ -12,8 +12,8 @@ This guide covers Git Visualizer **v0.9.0**. The [README](README.en.md#installat
 - The application runs on Windows 10/11 x64. Git 2.23 or newer must be installed
   separately and available in `PATH`; it is not included in the installer.
   Python is not needed for the ready-made application.
-- Once [release v0.9.0](https://github.com/mxim118/Git-visualizer/releases/tag/v0.9.0) is published, download
-  [`GitVisualizer-Setup-0.9.0-x64.exe`](https://github.com/mxim118/Git-visualizer/releases/download/v0.9.0/GitVisualizer-Setup-0.9.0-x64.exe) from **Assets**.
+- Download the installer only from **Assets** of the selected published version on [Releases](https://github.com/mxim118/Git-visualizer/releases).
+  The intended v0.9.0 asset is [`GitVisualizer-Setup-0.9.0-x64.exe`](https://github.com/mxim118/Git-visualizer/releases/download/v0.9.0/GitVisualizer-Setup-0.9.0-x64.exe); for the future v1.0.0, [`GitVisualizer-Setup-1.0.0-x64.exe`](https://github.com/mxim118/Git-visualizer/releases/download/v1.0.0/GitVisualizer-Setup-1.0.0-x64.exe) after publication. Source, local tag, prepared installer and a published GitHub Release are distinct.
   Run the installer and choose a language and installation folder. By default,
   it installs for the current user without requiring administrator rights in
   `%LOCALAPPDATA%\Programs\GitVisualizer`.
@@ -27,6 +27,14 @@ This guide covers Git Visualizer **v0.9.0**. The [README](README.en.md#installat
   use Git's standard authentication (SSH, Git Credential Manager, credential helpers).
   [Automatic Fetch](#automatic-fetch) is separate, off by default, and restricted to
   verified non-interactive transport.
+
+### Trust boundaries
+
+Only open and clone trusted repositories. Explicit ordinary opening, the existing explicit manual refresh, ordinary Clone and explicitly selected network transport use the Git CLI and its configuration: configured hooks, filters, fsmonitor, SSH and credential helpers may run. The application is not a universal sandbox.
+
+Automatic local refresh, protected historical reads, restricted Worktrees/Submodules/Config/.gitignore/LFS operations, owned Interactive Rebase/Bisect and their guarded post-write reconciliation do not fall back to ordinary Git when safety cannot be established. Automatic Fetch is restricted to separately authorized, non-interactive transport; advanced Clone is restricted to the selected source and protected local checkout. Neither is permission for hidden object/LFS downloads or unknown hooks/filters. Inspect the reason for refusal instead of bypassing a guard. See [errors and recovery](#16-errors-and-technical-details).
+
+Git 2.23.0 is the minimum supported version; a separate Git LFS client is required only for restoring a payload from the local cache. Overview and other workflows do not require LFS; LFS 3.8.1 was tested. Candidate compatibility checks are targeted; the final matrix remains open.
 
 ### Uninstalling the application
 
@@ -828,9 +836,7 @@ Use the top-panel **"Refresh"**, `F5`, or the Changes panel refresh for an expli
 manual update. If a safe local read cannot be guaranteed (for example, an external
 fsmonitor/filter applies, or an older Git cannot guarantee no lazy fetching), an
 **"Automatic refresh unavailable"** status leaves the last known data visible.
-No hidden network access occurs. After inspecting your config, the old explicit
-manual refresh is still available; it does not bypass the guard on the new automatic
-reader.
+The automatic reader makes no hidden network access. In the v1.0.0 candidate, switching tabs stops further steps of an obsolete read after an already-running command actually finishes; it cannot publish into the new context or release the reservation early. A genuine read error still cancels a waiting writer. The existing explicit manual refresh is a separate, ordinary native operation only for a trusted repository after you inspect its configuration, not an automatic fallback from a protected reader.
 
 ### Other settings
 
@@ -861,6 +867,15 @@ reader.
 - Manual error "Details" may show Git arguments and output with known secret forms
   redacted. Review technical details before sharing them; this is not the Git command
   journal.
+
+### Refusal, stale context and recovery
+
+1. **Not started / refused before writing.** Read the reason (busy, changed HEAD/refs/index/file, lock, unsupported attributes or path). Preserve changes, wait for the in-progress operation, read the state again and obtain a new preview. An old confirmation cannot be reused.
+2. **Unknown outcome / timeout / connection interrupted.** Do not press the same write button again. Git may already have changed refs, index, files or a remote ref; an interrupted child does not imply rollback. Open the operation window and read the actual state. If necessary, after preserving data and checking the repository is trusted, use native `git status`, `git rev-parse HEAD`, `git reflog`, `git bisect log` for an active Bisect. Do not blindly invoke native Git on damaged/unknown storage. Checking a remote is a separate explicit network action, not a hidden retry of a push.
+3. **Already performed, but reconciliation not proven.** Protected post-read after Bisect/owned Rebase in the v1.0.0 candidate does not switch to native refresh or retry the write; displayed data may remain old and incompatible writes are blocked until fresh state is proven. Do not edit Git markers/receipts or remove another person's data. If a ref moved or an operation is unrecognized, preserve data, consult Git, then choose deliberate external recovery.
+4. When Clone fails, retain the partial directory, inspect it and resolve the cause; retry only to a new absent destination. Stale refusal for .gitignore or a conflict file retains the draft; reread actual bytes, reconcile edits manually, and confirm again. Save never stages.
+
+The application does not lock out independent Git processes. Do not run competing operations on the same worktree/common-dir or disable safeguards just to proceed. Report the application and Git version, the specific action, whether it was not started/unknown/already performed, and safe journal details; review the "Details" text before sharing it.
 
 ### Git command journal
 
@@ -898,7 +913,7 @@ invoke Git repeatedly.
 
 ## 18. Limitations
 
-See [Known 0.9.0 limitations](README.en.md#known-090-limitations) for the full list.
+See [Known 0.9.0 limitations](README.en.md#known-090-limitations) for the full list. The 0.9.0 limitations remain in the v1.0.0 candidate. Latest production Qt offscreen diagnostics (3 measured attempts per route) exceeded budgets: Bisect Start/Good/Finish medians 5.84/5.50/5.20 s against 4 s; submodule checkout 7.14 s against 7 s. The incomplete MinGit series had a large-repository open timeout; the strict no-monotonic lifecycle gate remains open, although independent checks found no former retention of retired Qt objects. These are not physical measurements or release acceptance; full final current, applicable MinGit matrix, the owner's physical series and the new installed application smoke remain unconfirmed.
 Pull uses fast-forward only. Partial Stage and Unstage operate on whole hunks.
 The built-in conflict editor and owned interactive Rebase/Bisect manage only the
 proven workflows described above; unsupported files and other Git operations use

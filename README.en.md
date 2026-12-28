@@ -9,7 +9,11 @@ The application opens up to 12 local working copies in tabs and shows local and
 remote-tracking branch history, commit details, diffs and working directory state.
 Common everyday operations are available without a terminal.
 
-> v0.9.0 installer for Windows x64: [GitVisualizer-Setup-0.9.0-x64.exe](https://github.com/mxim118/Git-visualizer/releases/download/v0.9.0/GitVisualizer-Setup-0.9.0-x64.exe) (the link becomes available when the release is published).
+> **Version status.** The accepted local v0.9.0 baseline has a tag and a prepared installer; these objects do not establish publication on GitHub. This source is being prepared for v1.0.0 (it still reports 0.9.0); mandatory performance, resource and final regression gates remain open. No new ready-made v1.0.0 build or release is claimed.
+>
+> See [Releases](https://github.com/mxim118/Git-visualizer/releases) for actually published versions. Windows x64 distribution links: [GitVisualizer-Setup-0.9.0-x64.exe](https://github.com/mxim118/Git-visualizer/releases/download/v0.9.0/GitVisualizer-Setup-0.9.0-x64.exe) and the **future** [GitVisualizer-Setup-1.0.0-x64.exe](https://github.com/mxim118/Git-visualizer/releases/download/v1.0.0/GitVisualizer-Setup-1.0.0-x64.exe); each file is available only after it has been published.
+
+**Stabilization for v1.0.0 (source, not a released version):** faster large histories and tracking, stronger process-launch containment, guarded post-write reconciliation of Bisect and owned Rebase, and obsolete background reads that stop without prematurely releasing the reservation. The interface and distribution approach have not been redesigned; see [limitations](#known-090-limitations).
 
 **New in v0.9.0:** [worktree management](USER_GUIDE.en.md#working-trees), [direct initialized submodules](USER_GUIDE.en.md#submodules), [restricted Git Config](USER_GUIDE.en.md#git-config), [root .gitignore editor](USER_GUIDE.en.md#root-gitignore-editor), [local Git LFS](USER_GUIDE.en.md#git-lfs), and [advanced Clone](USER_GUIDE.en.md#advanced-clone) with branch, depth and branch scope. When opening or refreshing Worktrees/Submodules, an existing safe local read can finish (up to 12 seconds), then the fresh list loads automatically; conflicting writes and network operations are not queued. LFS is optional; the advanced workflow never downloads LFS payloads or runs unverified filters/hooks. File saves do not stage files.
 
@@ -61,6 +65,14 @@ Versions v0.7.1 and v0.7.2 have their own Git tags but were not published as sep
 
 Detailed usage is described in the [user guide](USER_GUIDE.en.md).
 
+## Trust boundaries and safety
+
+- **Explicit ordinary Git use** (opening a trusted repository, the existing explicit manual refresh, ordinary Clone and explicitly selected network transport) uses the system Git CLI and its configuration. Git can invoke configured hooks, filters, fsmonitor, SSH or credential helpers. Only open and clone trusted sources; the application is not a universal sandbox for Git or repository contents.
+- **Protected routes** (automatic local refresh, protected historical reads, restricted Worktrees/Submodules/Config/.gitignore/LFS operations, owned Interactive Rebase/Bisect and their guarded post-write reconciliation, automatic Fetch and advanced Clone) have their own strict boundaries. Unknown attributes, stores, physical paths, changed context or an inability to prove the absence of hidden execution/transport cause refusal, not an implicit fallback to ordinary Git. User-authorized transport for the specific advanced Clone source is not permission for hidden LFS downloads, lazy fetching or unknown hooks/filters.
+- If refused, inspect the cause and the actual working copy, preserve your changes, read the state again and confirm anew only when the original operation is proven not to have taken effect. After interruption, unknown outcome or timeout, do not automatically repeat a write: Git may already have changed data. See [errors and recovery](USER_GUIDE.en.md#16-errors-and-technical-details).
+
+Git 2.23.0 remains the minimum supported version. The separate Git LFS client is required only for restoring a local LFS payload; ordinary work and LFS overview remain available without it. Git LFS 3.8.1 was tested; this does not promise compatibility with every version or arbitrary LFS/storage configurations.
+
 ## Installation
 
 ### Installing the ready-made application
@@ -69,8 +81,8 @@ Starting with **v0.8.0**, the application is distributed only as a Windows 10/11
 installed separately and available in `PATH` (<https://git-scm.com/downloads>);
 the installer does not include Git. System Python is not required.
 
-1. Once [release v0.9.0](https://github.com/mxim118/Git-visualizer/releases/tag/v0.9.0) is published, download
-   [`GitVisualizer-Setup-0.9.0-x64.exe`](https://github.com/mxim118/Git-visualizer/releases/download/v0.9.0/GitVisualizer-Setup-0.9.0-x64.exe) from **Assets**.
+1. On [Releases](https://github.com/mxim118/Git-visualizer/releases), select a published release and its **Assets**.
+   The intended asset for v0.9.0 is [`GitVisualizer-Setup-0.9.0-x64.exe`](https://github.com/mxim118/Git-visualizer/releases/download/v0.9.0/GitVisualizer-Setup-0.9.0-x64.exe); for the future v1.0.0, [`GitVisualizer-Setup-1.0.0-x64.exe`](https://github.com/mxim118/Git-visualizer/releases/download/v1.0.0/GitVisualizer-Setup-1.0.0-x64.exe) after publication. A Git tag and source code are not an installer.
 2. Run the installer, choose English or Russian and the installation folder.
    By default, it installs for the current user in
    `%LOCALAPPDATA%\Programs\GitVisualizer` without requiring administrator rights.
@@ -143,11 +155,11 @@ The tests use the Qt `offscreen` platform, so no windows open during the run.
   Squash/Fixup messages, separate conflict Save and Stage, manual Bisect checkout
   and restoration, and stale-context/foreground guards.
 
-- v0.9.0 covers physical worktree/submodule boundaries, restricted configuration and protected .gitignore/LFS I/O, advanced Clone and default Clone regressions on current and minimum Git. Tests use disposable repositories; external authentication, physical DPI and installer smoke are separate checks.
+- v0.9.0 covers physical worktree/submodule boundaries, restricted configuration and protected .gitignore/LFS I/O, advanced Clone and default Clone regressions on current and minimum Git. The v1.0.0 candidate adds targeted Win32 Job/handle, hidden filter/transport, owned-operation recovery, obsolete refresh and Qt resource checks on Git 2.56.1.windows.1 and 2.23.0.windows.1, with optional LFS 3.8.1. These do not replace the final full pytest run, applicable Git 2.23 matrix, physical Windows/DPI or installed application smoke, which remain unfinished for v1.0.0.
 
 ## Building the Windows application
 
-Building requires x64 Python (3.12+), PyInstaller from the dev dependencies, and a
+These are the existing distribution instructions for the owner, after selecting accepted source; they do not establish that a v1.0.0 build exists. Building requires x64 Python (3.12+), PyInstaller from the dev dependencies, and a
 separate Inno Setup installation with support for x64-compatible mode. From the
 repository root with the prepared virtual environment, build the application first:
 
@@ -162,13 +174,12 @@ without removing it from the surrounding files. Then compile the installer using
 `installer\GitVisualizer.iss` (use the full path to `ISCC.exe` if it is not in `PATH`):
 
 ```powershell
-ISCC.exe --define=AppVersion=0.9.0 installer\GitVisualizer.iss
+$version = & .venv\Scripts\python.exe -c "from git_visualizer import __version__; print(__version__)"
+ISCC.exe "--define=AppVersion=$version" installer\GitVisualizer.iss
 ```
 
 The `--define` option passes the version to the compiler ([Inno Setup documentation](https://jrsoftware.org/inno-setup/documentation/topic_isppcc.htm)).
-The compiler output is `dist\GitVisualizer-Setup-0.9.0-x64.exe`. The script
-checks that the complete onedir build exists and packages it in full. The
-intended v0.9.0 release asset is the installer, not a ZIP. The `build\` and
+The compiler output is `dist\GitVisualizer-Setup-<version>-x64.exe` (the accepted 0.9.0 uses `GitVisualizer-Setup-0.9.0-x64.exe`; after 1.0.0 source acceptance the expected name is `GitVisualizer-Setup-1.0.0-x64.exe`). The selected version must agree with `pyproject.toml` and `__version__`. The script requires and packages the entire onedir build. The release asset is the installer only, not a ZIP. The `build\` and
 `dist\` directories are ignored by Git; Git 2.23+ in `PATH` is still required.
 
 The installer is separate from PyInstaller's `--onefile` application mode,
@@ -178,9 +189,11 @@ startup. The application uses the standard PyInstaller icon.
 
 ## Known 0.9.0 limitations
 
+These limitations remain in the v1.0.0 candidate. Additional open stabilization status: the latest production Qt offscreen diagnostic (3 measured attempts per route, not a physical window) had Bisect Start/Good/Finish medians of 5.84/5.50/5.20 s against a 4 s budget; Submodule checkout 7.14 s against 7 s. An incomplete paired MinGit series had a real large-repository open timeout; the strict no-monotonic-handle-growth gate also remains unmet. Independent checks found no former retention of retired Qt objects. These facts do not establish a first stable release; the final full regression, the owner's separate physical series and the new installed application smoke remain unconfirmed.
+
 - **Tabs exist only for the current session.** At most 12; closing a tab with a draft requires confirmation, and a tab with a running write cannot be closed. Closing a view never aborts an in-progress Git operation.
 - **Drag and drop opens local working-copy directories only**, not files, URLs, UNC or network folders. More than 12 items rejects the whole batch; no staging, cloning, initialization or copying occurs.
-- **Automatic refresh is local and guarded.** If external filters/fsmonitor, lazy fetching or uncertain storage cannot be ruled out, background reading stops with a reason; the explicit manual refresh remains available.
+- **Automatic local refresh is strictly local.** If external filters/fsmonitor, lazy fetching or an uncertain object store cannot be ruled out, background reads stop with an explanation and retain the last snapshot. Explicit ordinary manual refresh is available at your decision for a trusted repository; it follows the existing native trust contract, not an automatic fallback from a protected route.
 - **Automatic Fetch is separate from manual Fetch.** It requires consent for the verified working copy and remote, a standard tracking refspec and proven local file transport or HTTPS without unverified helpers, credentials, proxy or redirects. SSH, GCM, private HTTPS requiring login, unusual config or a changed destination require manual Fetch or fresh consent. It never prunes or automatically obtains tags; FETCH_HEAD, the object store and tracking reflogs may change. Errors/timeouts do not trigger automatic retries.
 - **The journal is not a terminal or a system-wide Git audit.** It contains safe metadata only for commands launched by this application in the session; clearing it does not remove older diagnostic log files.
 
@@ -231,7 +244,7 @@ startup. The application uses the standard PyInstaller icon.
 - **Advanced Clone:** branch/depth/scope and protected local checkout in a new physical Windows destination, SHA-1, bounded proof (10,000 tree paths). No recursive/partial/mirror options, hidden LFS downloads, or unverified filters/templates/hooks; ambiguous paths/config/storage/objects refuse. Partial destinations are kept and not opened or added to Recents. Default Clone is unchanged.
 - **Bare repositories are not supported** — the application reports this and does not open
   them as workspaces. A bare repository can be a Clone source or a remote.
-- **Git 2.23.0 remains supported.** The earlier HEAD-decoration, invalid Partial Stage
+- **Git 2.23.0 remains the minimum supported version.** Targeted compatibility was checked on the candidate, but the complete final MinGit gate remains open. The earlier HEAD-decoration, invalid Partial Stage
   patch and duplicate-remote diagnostics issues have been corrected. On 2.23 an
   immediately unique Bisect can natively finish without moving the checkout;
   the app presents the proven result and explicit finish without another reset.
@@ -263,7 +276,7 @@ startup. The application uses the standard PyInstaller icon.
   `docs/specs/v0.6.0/TECH_SPEC.md`, `docs/specs/v0.7.0/TECH_SPEC.md`,
   `docs/specs/v0.7.0/MANUAL-CHECK.md`, `docs/specs/v0.8.0/TECH_SPEC.md`,
   `docs/specs/v0.8.0/MANUAL-CHECK.md`, `docs/specs/v0.9.0/TECH_SPEC.md`,
-  `docs/specs/v0.9.0/MANUAL-CHECK.md`, `docs/PROJECT_STATUS.md`, `docs/DECISIONS.md`, `docs/VERIFICATION.md`,
+  `docs/specs/v0.9.0/MANUAL-CHECK.md`, `docs/specs/v1.0.0/TECH_SPEC.md`, `docs/specs/v1.0.0/MANUAL-CHECK.md`, `docs/specs/v1.0.0/FR-EVIDENCE.md`, `docs/PROJECT_STATUS.md`, `docs/DECISIONS.md`, `docs/VERIFICATION.md`,
   `docs/REFERENCE.md`) live in a separate `docs/` repository (decision 64): the `docs/`
   directory is excluded from the main repository and is not shipped.
 
