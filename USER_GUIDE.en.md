@@ -2,7 +2,7 @@
 
 > Russian version: [USER_GUIDE.md](USER_GUIDE.md)
 
-This guide covers accepted **v0.9.0** and the same interface of the v1.0.0 candidate. Candidate source still reports 0.9.0; a local 0.9.0 tag/prepared installer does not establish public publication, and no accepted v1.0.0 release is claimed. The [README](README.en.md#installation) explains installation and running from source.
+This guide covers accepted **v0.9.0** and the same interface of the v1.0.0 candidate. The main branch still reports 0.9.0; an isolated candidate with 1.0.0 metadata passed functional regression but not all mandatory performance and resource thresholds. A local 0.9.0 tag/prepared installer does not establish public publication, and no accepted v1.0.0 release is claimed. The [README](README.en.md#installation) explains installation and running from source.
 
 > Note: the application interface is currently in Russian. Interface element names in this
 > guide are English translations of the Russian labels.
@@ -34,7 +34,7 @@ Only open and clone trusted repositories. Explicit ordinary opening, the existin
 
 Automatic local refresh, protected historical reads, restricted Worktrees/Submodules/Config/.gitignore/LFS operations, owned Interactive Rebase/Bisect and their guarded post-write reconciliation do not fall back to ordinary Git when safety cannot be established. Automatic Fetch is restricted to separately authorized, non-interactive transport; advanced Clone is restricted to the selected source and protected local checkout. Neither is permission for hidden object/LFS downloads or unknown hooks/filters. Inspect the reason for refusal instead of bypassing a guard. See [errors and recovery](#16-errors-and-technical-details).
 
-Git 2.23.0 is the minimum supported version; a separate Git LFS client is required only for restoring a payload from the local cache. Overview and other workflows do not require LFS; LFS 3.8.1 was tested. Candidate compatibility checks are targeted; the final matrix remains open.
+Git 2.23.0 is the minimum supported version; a separate Git LFS client is required only for restoring a payload from the local cache. Overview and other workflows do not require LFS; LFS 3.8.1 was tested. The isolated candidate passed all applicable Git 2.23.0 functional checks and the full current Git 2.56.1 suite; this does not establish physical acceptance of a new installer or compliance with all latency thresholds.
 
 ### Uninstalling the application
 
