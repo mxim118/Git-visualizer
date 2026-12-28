@@ -3245,7 +3245,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, Wo
         branches = self._branch_service.get_branches(repository)
         tags = self._tag_service.get_tags(repository)
         remotes = self._repository_service.get_remotes(repository)
-        layout = self._graph_service.build_layout(page.commits)
+        layout = self._graph_service.build_layout(page.commits, has_more=page.has_more)
         ref_labels = build_ref_labels(repository, branches, tags)
         return WorkspaceData(
             repository=repository,
@@ -3291,7 +3291,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, Wo
             tags=workspace.tags,
             remotes=workspace.remotes,
             ref_labels=workspace.ref_labels,
-            layout=self._graph_service.build_layout(commits),
+            layout=self._graph_service.build_layout(commits, has_more=page.has_more),
             has_more_history=page.has_more,
             tracking_statuses=workspace.tracking_statuses,
             remote_request_fingerprint=workspace.remote_request_fingerprint,

@@ -645,6 +645,91 @@ def test_gui_loads_more_old_history(
         window.close()
 
 
+def test_gui_nested_merge_graph_stays_compact_through_pages(
+    qt_app, make_repo, git, monkeypatch, app_settings,
+) -> None:
+    """Real Git objects, not a hand-constructed layout, through the open UI."""
+    from PySide6.QtCore import QPointF
+    from git_visualizer.presentation.widgets.graph_view import GraphViewState
+
+    path = make_repo("gui-nested-merges")
+    base = git(path, "rev-parse", "HEAD").strip()
+    stream = []
+
+    def add(ref, mark, parent, *merges):
+        subject = f"test commit {mark}"
+        stream.extend((f"commit refs/heads/{ref}", f"mark :{mark}",
+                       f"committer Test <test@example.com> {1700000000 + mark} +0000",
+                       f"data {len(subject)}", subject, f"from {parent}",
+                       *(f"merge {merge}" for merge in merges), ""))
+
+    add("topic", 1, base)
+    add("side", 2, base)
+    previous = ":1"
+    for mark in range(3, 99):
+        add("main", mark, base, previous)
+        previous = f":{mark}"
+    add("main", 99, base, previous, ":2")
+    git(path, "fast-import", "--quiet", stdin="\n".join(stream) + "\ndone\n")
+    native = [row.split() for row in git(path, "rev-list", "--topo-order", "--parents", "--all").splitlines()]
+    native_parents = {row[0]: tuple(row[1:]) for row in native}
+    assert len(native_parents) == 100
+
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(path))
+    controller = build_controller()
+    window = MainWindow(controller, app_settings)
+    window.resize(1100, 800)
+    window.show()
+    try:
+        controller.set_history_limit(31)
+        window.start_screen.open_button.click()
+        workspace = window.workspace_page
+        view = workspace.graph_view
+        wait_until(qt_app, lambda: view.commit_count == 31, timeout=30)
+        first = workspace.workspace_data
+        assert first.has_more_history
+        selected = first.layout.nodes[9]
+        view.restore_view_state(GraphViewState(zoom=1.0, center_x=selected.x, center_y=selected.y))
+        view.select_commit(selected.commit_hash, emit_signal=True)
+        # Scroll vertically without introducing a horizontal camera shift.
+        x_before = view.view_state().center_x
+        view._scroll_by(0, -60)
+        before = view.view_state()
+        assert abs(before.center_x - x_before) <= 1.0
+        assert before.center_y > selected.y
+        expected = first.layout.nodes
+        while workspace.workspace_data.has_more_history:
+            count = view.commit_count
+            workspace.history_notice.button.click()
+            wait_until(qt_app, lambda: view.commit_count > count and view.view_state() is not None,
+                       timeout=30)
+            assert workspace.workspace_data.layout.nodes[:count] == expected
+            assert view.selected_commit_hash == selected.commit_hash
+            assert abs(view.view_state().center_x - before.center_x) <= 1.0
+            assert abs(view.view_state().center_y - before.center_y) <= 1.0
+            assert view.zoom_factor == before.zoom
+            expected = workspace.workspace_data.layout.nodes
+
+        data = workspace.workspace_data
+        assert {commit.hash: commit.parent_hashes for commit in data.commits} == native_parents
+        assert [(edge.child_hash, edge.parent_hash) for edge in data.layout.edges] == [
+            (commit.hash, parent) for commit in data.commits for parent in commit.parent_hashes
+        ]
+        lanes = [node.lane for node in data.layout.nodes]
+        assert min(lanes) == -1 and max(lanes) == 1
+        assert view.commit_count == 100 and view.edge_count == len(data.layout.edges)
+        left = next(node for node in data.layout.nodes if node.lane < 0)
+        view.center_on_commit(left.commit_hash, ensure_visible=True)
+        point = view.mapFromScene(QPointF(left.x, left.y))
+        assert view.viewport().rect().contains(point)
+        QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=point)
+        assert view.selected_commit_hash == left.commit_hash
+        assert not view.grab().isNull()
+    finally:
+        controller.wait_for_done()
+        window.close()
+
+
 def test_gui_merge_commit_graph_details_and_diff(
     qt_app,
     make_repo,

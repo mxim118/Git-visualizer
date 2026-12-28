@@ -20,6 +20,7 @@
 """
 
 from collections.abc import Iterator, Mapping, Sequence
+from heapq import heappop, heappush
 
 from git_visualizer.domain.models import Commit, GraphEdge, GraphLayout, GraphNode, Point
 
@@ -31,12 +32,18 @@ LANE_WIDTH = 40.0
 class GraphService:
     """Строит раскладку графа по топологически упорядоченной истории коммитов."""
 
-    def build_layout(self, commits: Sequence[Commit]) -> GraphLayout:
+    def build_layout(
+        self, commits: Sequence[Commit], *, has_more: bool = False
+    ) -> GraphLayout:
         """Раскладывает историю по дорожкам и вычисляет координаты.
 
         :param commits: коммиты в топологическом порядке (потомок раньше родителей),
             каждый hash встречается один раз. Порядок сохраняется: он задаёт
             вертикальные позиции узлов.
+        :param has_more: история обрезана страницей. Зарезервировать дорожки
+            ещё не загруженных родителей, но не рисовать отсутствующие узлы/рёбра.
+            При добавлении следующей страницы того же порядка это сохраняет
+            координаты уже отображённых коммитов.
 
         Узел создаётся ровно один на коммит; ``refs`` переносятся без изменений.
         Ребро создаётся для каждого родителя, который присутствует в ``commits``.
@@ -49,7 +56,7 @@ class GraphService:
             return GraphLayout()
 
         index = _validate_history(commits)
-        lanes_by_hash = _assign_lanes(commits, index)
+        lanes_by_hash = _assign_lanes(commits, index, has_more=has_more)
 
         nodes = tuple(
             GraphNode(
@@ -89,78 +96,68 @@ def _validate_history(commits: Sequence[Commit]) -> dict[str, int]:
     return index
 
 
-def _assign_lanes(commits: Sequence[Commit], index: Mapping[str, int]) -> dict[str, int]:
-    """Первый проход: назначает дорожку каждому коммиту.
+class _LanePool:
+    """Compact, stable signed lanes: 0, +1, -1, +2, -2, ... .
 
-    ``lanes[lane]`` — hash коммита, которого эта линия ждёт на следующей строке;
-    ``None`` — дорожка свободна. Коммит, которого ждут несколько дорожек, ставится
-    на самую левую, остальные линии считаются сошедшимися и освобождаются.
+    The rank heap reuses holes nearest the fixed origin before widening the
+    graph. A lane is never moved while its parent is pending. Consequently the
+    allocated span is bounded by the maximum simultaneous demand, not the
+    total number of forks. The positive side wins a tie deterministically.
     """
-    lanes: list[str | None] = []
+
+    def __init__(self) -> None:
+        self._free: list[int] = []
+        self._next_rank = 0
+
+    def take(self) -> int:
+        if self._free:
+            rank = heappop(self._free)
+        else:
+            rank = self._next_rank
+            self._next_rank += 1
+        return (rank + 1) // 2 if rank % 2 else -(rank // 2)
+
+    def release(self, lane: int) -> None:
+        rank = 2 * lane - 1 if lane > 0 else -2 * lane
+        heappush(self._free, rank)
+
+
+def _assign_lanes(
+    commits: Sequence[Commit], index: Mapping[str, int], *, has_more: bool
+) -> dict[str, int]:
+    """First pass: keep each pending parent on exactly one stable lane.
+
+    Even when the first parent is already active elsewhere, the first *new*
+    parent can continue the source lane. Never allocate a fresh lane to the
+    right just because the first edge joins another existing line.
+    """
+    pool = _LanePool()
+    active: dict[str, int] = {}
     lanes_by_hash: dict[str, int] = {}
 
-    for row, commit in enumerate(commits):
-        incoming = [
-            lane for lane, expected in enumerate(lanes) if expected == commit.hash
-        ]
-        if incoming:
-            lane = min(incoming)
-            for waiting_lane in incoming:
-                lanes[waiting_lane] = None
-        else:
-            lane = _free_lane(lanes)
+    for commit in commits:
+        lane = active.pop(commit.hash, None)
+        if lane is None:
+            lane = pool.take()
         lanes_by_hash[commit.hash] = lane
 
-        first_available_parent = True
-        seen_parents: set[str] = set()
+        continued = False
         for parent in commit.parent_hashes:
-            if parent in seen_parents:
+            if parent in active:
+                # The existing reservation also deduplicates repeated parents.
                 continue
-            seen_parents.add(parent)
-            if parent not in index:
-                # Родитель за пределами загруженной истории: линия здесь заканчивается.
+            if parent not in index and not has_more:
+                # A genuine boundary in a complete (e.g. shallow) history.
                 continue
-
-            if _active_lane(lanes, parent) is not None:
-                # Линия родителя уже существует: ребро сойдётся в неё, текущая
-                # дорожка после этого свободна.
-                first_available_parent = False
-                continue
-
-            if first_available_parent and lanes[lane] is None:
-                lanes[lane] = parent
+            if not continued:
+                active[parent] = lane
+                continued = True
             else:
-                parent_lane = _free_lane_to_the_right(lanes, lane)
-                lanes[parent_lane] = parent
-            first_available_parent = False
+                active[parent] = pool.take()
+        if not continued:
+            pool.release(lane)
 
     return lanes_by_hash
-
-
-def _active_lane(lanes: Sequence[str | None], commit_hash: str) -> int | None:
-    """Дорожка, которая уже ждёт ``commit_hash``, либо ``None``."""
-    for lane, expected in enumerate(lanes):
-        if expected == commit_hash:
-            return lane
-    return None
-
-
-def _free_lane(lanes: list[str | None]) -> int:
-    """Самая левая свободная дорожка; если свободных нет — новая справа."""
-    for lane, expected in enumerate(lanes):
-        if expected is None:
-            return lane
-    lanes.append(None)
-    return len(lanes) - 1
-
-
-def _free_lane_to_the_right(lanes: list[str | None], start: int) -> int:
-    """Ближайшая свободная дорожка справа от ``start``; иначе новая справа."""
-    for lane in range(start + 1, len(lanes)):
-        if lanes[lane] is None:
-            return lane
-    lanes.append(None)
-    return len(lanes) - 1
 
 
 def _edges_for_commit(

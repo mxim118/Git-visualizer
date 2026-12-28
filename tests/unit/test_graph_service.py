@@ -1,6 +1,8 @@
 """GraphService: lane-based раскладка истории без Git и без Qt."""
 
 from datetime import datetime, timezone
+from bisect import bisect_right
+from random import Random
 
 import pytest
 
@@ -203,7 +205,7 @@ def test_octopus_merge_with_three_parents() -> None:
         commit_id("merge"): 0,
         commit_id("a"): 0,
         commit_id("b"): 1,
-        commit_id("c"): 2,
+        commit_id("c"): -1,
         commit_id("root"): 0,
     }
     assert_edge_endpoints_match_nodes(layout)
@@ -239,7 +241,7 @@ def test_missing_first_parent_keeps_next_available_parent_on_the_lane() -> None:
 
 def test_merge_whose_first_parent_is_already_active() -> None:
     # Первый родитель уже ожидается другой линией: merge сходится в неё,
-    # а второй родитель получает дорожку справа.
+    # а второй родитель продолжает освободившуюся текущую дорожку.
     head = make_commit("head", ("a",))
     merge = make_commit("merge", ("a", "b"))
     a = make_commit("a", ("root",))
@@ -253,15 +255,93 @@ def test_merge_whose_first_parent_is_already_active() -> None:
         commit_id("head"): 0,
         commit_id("merge"): 1,
         commit_id("a"): 0,
-        commit_id("b"): 2,
+        commit_id("b"): 1,
         commit_id("root"): 0,
     }
     edges = edge_by_pair(layout)
     assert edges[(commit_id("merge"), commit_id("a"))].points[0] == (LANE_WIDTH, ROW_HEIGHT)
     assert edges[(commit_id("merge"), commit_id("a"))].points[-1] == (0.0, 2 * ROW_HEIGHT)
     assert edges[(commit_id("merge"), commit_id("b"))].points[0] == (LANE_WIDTH, ROW_HEIGHT)
-    assert edges[(commit_id("merge"), commit_id("b"))].points[-1] == (2 * LANE_WIDTH, 3 * ROW_HEIGHT)
+    assert edges[(commit_id("merge"), commit_id("b"))].points == (
+        (LANE_WIDTH, ROW_HEIGHT), (LANE_WIDTH, 3 * ROW_HEIGHT)
+    )
     assert_edge_endpoints_match_nodes(layout)
+
+
+def assert_real_topology_and_clear_vertical_lines(commits, layout):
+    assert [node.commit_hash for node in layout.nodes] == [commit.hash for commit in commits]
+    nodes = node_by_hash(layout)
+    expected = [(commit.hash, parent) for commit in commits
+                for parent in dict.fromkeys(commit.parent_hashes) if parent in nodes]
+    assert [(edge.child_hash, edge.parent_hash) for edge in layout.edges] == expected
+    assert_edge_endpoints_match_nodes(layout)
+    rows_by_lane = {}
+    for node in layout.nodes:
+        rows_by_lane.setdefault(node.lane, []).append(node.y)
+    for edge in layout.edges:
+        child, parent = nodes[edge.child_hash], nodes[edge.parent_hash]
+        rows = rows_by_lane[parent.lane]
+        assert rows[bisect_right(rows, child.y)] == parent.y
+
+
+def nested_merges(count):
+    # Each first-parent line is already reserved after the top merge. The
+    # other parent continues the same topic, not a new independent branch.
+    return tuple(make_commit(f"m{i:05d}", ("base", f"m{i-1:05d}" if i else "topic"))
+                 for i in reversed(range(count))) + (
+        make_commit("topic", ("base",)), make_commit("base"),
+    )
+
+
+@pytest.mark.parametrize("count", [1000, 49998])
+def test_nested_merges_never_drift_with_two_active_lines(count):
+    commits = nested_merges(count)
+    layout = GraphService().build_layout(commits)
+    assert [node.lane for node in layout.nodes] == [0] + [1] * count + [0]
+    assert_real_topology_and_clear_vertical_lines(commits, layout)
+
+
+def test_wide_fork_and_reuse_stays_balanced_around_fixed_origin():
+    labels = tuple(f"p{i:04d}" for i in range(101))
+    commits = (make_commit("merge", labels),
+               *(make_commit(label, ("root",)) for label in labels),
+               make_commit("root"), make_commit("other", ("last",)), make_commit("last"))
+    layout = GraphService().build_layout(commits)
+    assert [node.lane for node in layout.nodes[1:102]] == [
+        0, *(lane for i in range(1, 51) for lane in (i, -i))
+    ]
+    assert [node.lane for node in layout.nodes[-3:]] == [0, 0, 0]
+    assert_real_topology_and_clear_vertical_lines(commits, layout)
+
+
+def test_partial_history_reserves_unloaded_parents_without_fake_edges():
+    # First parent is outside the page, second is inside. Assigning the visible
+    # one to lane 0 would move it, its edge and color on the next page.
+    commits = (make_commit("merge", ("base", "topic")),
+               make_commit("topic", ("base",)), make_commit("base"))
+    partial = GraphService().build_layout(commits[:2], has_more=True)
+    complete = GraphService().build_layout(commits)
+    assert partial.nodes == complete.nodes[:2]
+    assert partial.edges == (complete.edges[1],)
+    assert [node.lane for node in partial.nodes] == [0, 1]
+    assert_real_topology_and_clear_vertical_lines(commits[:2], partial)
+
+
+def test_seeded_mixed_history_preserves_prefix_and_all_edges():
+    rng = Random(621)
+    labels = tuple(f"c{i:04d}" for i in range(250))
+    commits = tuple(make_commit(label, tuple(rng.sample(labels[i+1:], min(
+        rng.choice((0, 1, 1, 2, 4)), len(labels)-i-1))))
+        for i, label in enumerate(labels))
+    complete = GraphService().build_layout(commits)
+    assert_real_topology_and_clear_vertical_lines(commits, complete)
+    assert min(node.lane for node in complete.nodes) < 0 < max(node.lane for node in complete.nodes)
+    for cut in (1, 11, 51, 100, 143, 249):
+        partial = GraphService().build_layout(commits[:cut], has_more=True)
+        assert partial.nodes == complete.nodes[:cut]
+        visible = {node.commit_hash for node in partial.nodes}
+        assert partial.edges == tuple(edge for edge in complete.edges if edge.parent_hash in visible)
+        assert_real_topology_and_clear_vertical_lines(commits[:cut], partial)
 
 
 def test_multiple_refs_keep_one_node_and_all_refs() -> None:

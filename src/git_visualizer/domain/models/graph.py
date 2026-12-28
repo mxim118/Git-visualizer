@@ -16,7 +16,7 @@ class GraphNode:
     commit_hash: str
     x: float
     y: float
-    lane: int  # номер горизонтальной дорожки
+    lane: int  # Горизонтальная дорожка относительно нулевой оси (может быть отрицательной)
     refs: tuple[str, ...] = ()
 
 

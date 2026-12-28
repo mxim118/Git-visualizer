@@ -93,7 +93,7 @@ class LocalRefreshService:
                 repo, limit=max(history_limit, len(baseline.commits)))
             checkpoint()
             updates.update(commits=page.commits, has_more_history=page.has_more,
-                           layout=GraphService().build_layout(page.commits))
+                           layout=GraphService().build_layout(page.commits, has_more=page.has_more))
         checkpoint()
         snapshot = GitOperationService(factory).get_snapshot(repo, include_manual_evidence=True)
         # A reviewed writer must also reconcile history/reflog and revert

@@ -1,6 +1,7 @@
 """GUI-тесты GraphView: отображение, выбор, масштаб, панорамирование и пустое состояние."""
 
 import time
+from dataclasses import replace
 from datetime import datetime, timezone
 
 from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer
@@ -1043,6 +1044,50 @@ def test_large_graph_builds_incrementally_and_keeps_gui_responsive(qt_app) -> No
         default=0.0,
     ) < 0.5
     view.close()
+
+
+def test_large_balanced_layout_renders_signed_lanes_in_both_modes(qt_app) -> None:
+    from git_visualizer.application.services.graph_service import GraphService
+
+    def commit(label, *parents):
+        return replace(make_commit(label), parent_hashes=tuple(h(p) for p in parents))
+
+    count = 1500
+    commits = (commit("head", "base", f"m{count-1:05d}", "side"),
+               commit("side", "base"),
+               *(commit(f"m{i:05d}", "base", f"m{i-1:05d}" if i else "topic")
+                 for i in reversed(range(count))),
+               commit("topic", "base"), commit("base"))
+    layout = GraphService().build_layout(commits)
+    assert {node.lane for node in layout.nodes} == {-1, 0, 1}
+    view = GraphView()
+    view.resize(640, 480)
+    view.show()
+    try:
+        view.set_graph(layout, commits=commits)
+        assert view.is_building
+        deadline = time.monotonic() + 10
+        while view.is_building and time.monotonic() < deadline:
+            qt_app.processEvents()
+            time.sleep(0.001)
+        assert not view.is_building
+        assert view.commit_count == len(commits)
+        assert view.edge_count == len(layout.edges)
+        view.fit_graph()
+        qt_app.processEvents()
+        assert view._overview_active and view._overview_item.isVisible()
+        assert not view.viewport().grab().isNull()
+        left = next(node for node in layout.nodes if node.lane < 0)
+        assert view.center_on_commit(left.commit_hash, ensure_visible=True)
+        qt_app.processEvents()
+        assert view._detail_visible
+        point = view.mapFromScene(QPointF(left.x, left.y))
+        assert view.viewport().rect().contains(point)
+        QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=point)
+        assert view.selected_commit_hash == left.commit_hash
+        assert not view.grab().isNull()
+    finally:
+        view.close()
 
 
 def zoom_out_to_overview(view: GraphView) -> None:
