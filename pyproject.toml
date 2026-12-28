@@ -26,6 +26,9 @@ git-visualizer = "git_visualizer.main:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+git_visualizer = ["assets/GitVisualizer.ico"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # Позволяет запускать pytest и без установки пакета (pip install -e).

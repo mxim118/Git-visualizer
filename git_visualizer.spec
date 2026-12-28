@@ -13,15 +13,38 @@
 """
 
 from pathlib import Path
+import tomllib
+from PyInstaller.utils.win32.versioninfo import (
+    FixedFileInfo, StringFileInfo, StringStruct, StringTable, VarFileInfo,
+    VarStruct, VSVersionInfo,
+)
 
 ROOT = Path(SPECPATH)
 SRC = ROOT / "src"
+ICON = SRC / "git_visualizer" / "assets" / "GitVisualizer.ico"
+with (ROOT / "pyproject.toml").open("rb") as file:
+    VERSION = tomllib.load(file)["project"]["version"]
+VERSION_TUPLE = (*map(int, VERSION.split(".")), 0)
+VERSION_INFO = VSVersionInfo(
+    ffi=FixedFileInfo(filevers=VERSION_TUPLE, prodvers=VERSION_TUPLE),
+    kids=[
+        StringFileInfo([StringTable("040904B0", [
+            StringStruct("FileDescription", "Git Visualizer"),
+            StringStruct("FileVersion", VERSION),
+            StringStruct("InternalName", "GitVisualizer"),
+            StringStruct("OriginalFilename", "GitVisualizer.exe"),
+            StringStruct("ProductName", "Git Visualizer"),
+            StringStruct("ProductVersion", VERSION),
+        ])]),
+        VarFileInfo([VarStruct("Translation", [1033, 1200])]),
+    ],
+)
 
 a = Analysis(
     [str(SRC / "git_visualizer" / "main.py")],
     pathex=[str(SRC)],
     binaries=[],
-    datas=[],
+    datas=[(str(ICON), "git_visualizer/assets")],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
@@ -38,6 +61,8 @@ exe = EXE(
     [],
     exclude_binaries=True,
     name="GitVisualizer",
+    icon=str(ICON),
+    version=VERSION_INFO,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

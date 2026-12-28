@@ -15,9 +15,10 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--internal-g
 from pathlib import Path
 
 from PySide6.QtCore import QSettings
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
-from git_visualizer import __version__
+from git_visualizer import __file__ as package_file, __version__
 from git_visualizer.application.ports import GitRepositoryFactory
 from git_visualizer.application.services.branch_service import BranchService
 from git_visualizer.application.services.changes_service import ChangesService
@@ -97,6 +98,7 @@ def main() -> int:
     app.setOrganizationName("GitVisualizer")
     app.setApplicationName("GitVisualizer")
     app.setApplicationVersion(__version__)
+    app.setWindowIcon(QIcon(str(Path(package_file).parent / "assets" / "GitVisualizer.ico")))
 
     window = build_main_window()
     window.show()

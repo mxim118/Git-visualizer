@@ -1,5 +1,5 @@
 ﻿; Build git_visualizer.spec with x64 Python before compiling this script.
-; ISCC.exe --define=AppVersion=0.9.0 installer\GitVisualizer.iss
+; ISCC.exe --define=AppVersion=1.0.0 installer\GitVisualizer.iss
 
 #ifndef AppVersion
   #error Pass the release version to ISCC with --define=AppVersion=<version>.
@@ -24,6 +24,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 DisableProgramGroupPage=yes
 UninstallDisplayIcon={app}\{#AppExe}
+SetupIconFile=..\src\git_visualizer\assets\GitVisualizer.ico
 OutputDir=..\dist
 OutputBaseFilename=GitVisualizer-Setup-{#AppVersion}-x64
 Compression=lzma2
