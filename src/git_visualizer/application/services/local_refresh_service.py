@@ -1,13 +1,15 @@
 """Immutable local refresh sample. No UI state or write services are involved."""
 from dataclasses import dataclass, replace
+from git_visualizer.application.errors import RevertUnavailableError
+from git_visualizer.application.services.commit_service import CommitService
 from git_visualizer.application.services.branch_service import BranchService, build_ref_labels
 from git_visualizer.application.services.changes_service import ChangesService
 from git_visualizer.application.services.graph_service import GraphService
-from git_visualizer.application.services.history_service import HistoryService
+from git_visualizer.application.services.history_service import HistoryService, ReflogPage
 from git_visualizer.application.services.operation_service import GitOperationService, GitOperationSnapshot
 from git_visualizer.application.services.tag_service import TagService
 from git_visualizer.domain.models import Diff, StashEntry
-from git_visualizer.domain.models.local_refresh import LocalRefs
+from git_visualizer.domain.models.local_refresh import LocalRefs, check_local_refresh
 from git_visualizer.infrastructure.git.git_errors import GitError
 
 
@@ -20,6 +22,8 @@ class LocalRefreshResult:
     stashes: tuple[StashEntry, ...]
     diff_target: tuple[str, bool] | None
     diff: Diff | None
+    reflog: ReflogPage | None = None
+    revert_error: BaseException | None = None
 
 
 class LocalRefreshService:
@@ -50,8 +54,12 @@ class LocalRefreshService:
         except (GitError, OSError, ValueError):
             return False
 
-    def collect(self, baseline, previous_refs, diff_target, history_limit):
-        view = self._factory(baseline.repository.path).local_refresh_view()
+    def collect(self, baseline, previous_refs, diff_target, history_limit, cancelled=None, reconcile=False):
+        checkpoint = lambda: check_local_refresh(cancelled)
+        checkpoint()
+        git = self._factory(baseline.repository.path)
+        view = (git.local_refresh_view() if cancelled is None
+                else git.local_refresh_view(cancelled=cancelled))
         factory = lambda path: view
         branches_service = BranchService(factory)
         def evidence():
@@ -71,7 +79,7 @@ class LocalRefreshService:
         # subsequent sample additionally compares exact raw ref evidence.
         def tips(items):
             return tuple((b.ref_name, b.commit_hash, b.is_current) for b in items)
-        graph_changed = (repo != baseline.repository
+        graph_changed = (reconcile or repo != baseline.repository
                          or tips(branches) != tips(baseline.branches)
                          or tags != baseline.tags
                          or previous_refs is not None and refs.graph != previous_refs.graph)
@@ -83,10 +91,22 @@ class LocalRefreshService:
         if graph_changed:
             page = HistoryService(factory).get_history(
                 repo, limit=max(history_limit, len(baseline.commits)))
+            checkpoint()
             updates.update(commits=page.commits, has_more_history=page.has_more,
                            layout=GraphService().build_layout(page.commits))
+        checkpoint()
         snapshot = GitOperationService(factory).get_snapshot(repo, include_manual_evidence=True)
-        stashes = view.get_stashes()
+        # A reviewed writer must also reconcile history/reflog and revert
+        # availability inside the protected local-only view; never fall back
+        # to native history after a successful mutation of a promisor repo.
+        reflog = HistoryService(factory).get_reflog_page(repo) if reconcile else None
+        revert_error = None
+        if reconcile and snapshot.state is None and not snapshot.changes:
+            try:
+                CommitService(factory).check_revert_destination(repo)
+            except (RevertUnavailableError, GitError) as error:
+                revert_error = error
+        stashes = () if reconcile else view.get_stashes()
         diff = None
         if diff_target:
             path, staged = diff_target
@@ -103,5 +123,6 @@ class LocalRefreshService:
             raise RuntimeError("Repository refs changed during local refresh")
         updates["remote_request_fingerprint"] = (
             remote_evidence if remote_evidence is not None and evidence() == remote_evidence else None)
+        checkpoint()
         return LocalRefreshResult(replace(baseline, **updates), refs, graph_changed,
-                                  snapshot, stashes, diff_target, diff)
+                                  snapshot, stashes, diff_target, diff, reflog, revert_error)

@@ -184,8 +184,7 @@ class InteractiveRebase:
         if sum(len(proof.commit(oid)[1])+128 for oid, _ in source) + 65536 > MAX_TODO_BYTES:
             fail("The generated todo could exceed the verified byte bound")
         paths = proof.paths((base, *(oid for oid, _ in source)))
-        path_digest = proof.protect_paths(paths)
-        proof.clean()
+        path_digest = proof.clean(paths)
         published = bool(proof.raw(["for-each-ref", "--contains", source[0][0],
                                     "--format=%(refname)", "refs/remotes"], limit=LIMIT_REFS).stdout)
         fingerprint = hashlib.sha256((proof.config + proof.refs() + path_digest).encode()).hexdigest()
@@ -223,8 +222,7 @@ class InteractiveRebase:
         # before creating the durable approval and launching the child.
         proof = ReplaySafety(self.runner, self.path)
         paths = proof.paths((preview.base, *(r.oid for r in preview.rows)))
-        d = proof.protect_paths(paths)
-        proof.clean()
+        d = proof.clean(paths)
         refs = proof.refs()
         fingerprint = hashlib.sha256((proof.config+refs+d).encode()).hexdigest()
         foreign = proof.refs(except_branch=preview.branch)
@@ -385,8 +383,7 @@ class InteractiveRebase:
             if proof.branch() != data["branch"] or proof.refs(except_branch=data["branch"]) != data["refs"]:
                 return False
             head = proof.head()
-            proof.protect_paths(proof.paths((data["base"], *data["original"], head)))
-            proof.clean(include_untracked=False)
+            proof.clean(proof.paths((data["base"], *data["original"], head)), include_untracked=False)
             pending = data.get("pending")
             if head == data["head"] and (accept_restored or data["phase"] == "prepared" or pending and pending[0] == "abort"):
                 if clear:

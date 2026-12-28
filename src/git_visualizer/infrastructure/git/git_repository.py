@@ -1476,11 +1476,11 @@ class GitRepository:
         result = self._run(["rev-parse", "--show-toplevel"])
         return Path(result.stdout.removesuffix("\n"))
 
-    def local_refresh_view(self):
+    def local_refresh_view(self, *, cancelled=None):
         from git_visualizer.infrastructure.git.local_refresh_reader import LocalRefreshReader
 
         view = GitRepository(self._runner, self._path)
-        view._local_refresh_reader = LocalRefreshReader(self._runner, self._path)
+        view._local_refresh_reader = LocalRefreshReader(self._runner, self._path, cancelled=cancelled)
         return view
 
     def local_refresh_refs(self):
@@ -1582,6 +1582,8 @@ class GitRepository:
             budget = 8 * 1024 * 1024
             digest = hashlib.sha256()
             for name in sorted(paths):
+                if self._local_refresh_reader is not None:
+                    self._local_refresh_reader.reader.check_current()
                 path = self._untracked_target(name, root=root)
                 # No automatic content hashing of credential/private-key files.
                 lower = path.name.casefold()
@@ -2800,13 +2802,27 @@ class GitRepository:
             markers = self._read_operation_markers(timeout=timeout)
         except (GitOutputParseError, GitCommandError, OSError):
             return rebase_state.unknown(), None
-        state = self._classify_worktree_markers(markers)
-        if state is None:
+        protected = False
+        def mark_protected():
+            nonlocal protected
+            protected = True
+        state = self._classify_worktree_markers(markers, on_protected=mark_protected)
+        if state is None and not protected:
             return None, None
-        changes = self._read_status(timeout=timeout)
-        changes = self._restore_conflicted_old_paths(
-            changes, kind=state.kind, markers=markers, timeout=timeout
-        )
+        # The status of a new/owned operation is a protected read, not an
+        # explicit legacy native status after the attributes/config change.
+        # If a reader is already guarded (local refresh/advanced clone),
+        # use its same independent safeguards.
+        view = (self.local_refresh_view() if protected and self._local_refresh_reader is None else self)
+        changes = view._read_status(timeout=timeout)
+        if state is not None:
+            changes = view._restore_conflicted_old_paths(
+                changes, kind=state.kind, markers=markers, timeout=timeout
+            )
+        if view is not self:
+            view.finish_local_refresh()
+        if state is None:
+            return None, changes
         return replace(
             state,
             conflicted_paths=tuple(
@@ -2961,7 +2977,12 @@ class GitRepository:
             raise GitLocalReadUnavailable("Owned replay approval is missing")
         self._run(build_operation_skip_arguments(kind), timeout=timeout)
 
-    def _classify_worktree_markers(self, markers: Mapping[str, Path]) -> GitOperationState | None:
+    def _classify_worktree_markers(self, markers: Mapping[str, Path], *,
+                                   on_protected=None) -> GitOperationState | None:
+        def protected():
+            if on_protected is not None:
+                on_protected()
+
         def inactive_reference(path: Path, companions: set[str]) -> bool:
             # Even a successful final --skip can retain REBASE_HEAD on both Gits.
             # It is an informational revision, not an operation directory. Never
@@ -2978,6 +2999,7 @@ class GitRepository:
             if found <= {"rebase-merge", "REBASE_HEAD", "CHERRY_PICK_HEAD"} and "rebase-merge" in found:
                 owned = InteractiveRebase(self._runner, self._path).owned_state(paths)
                 if owned is not None:
+                    protected()
                     return owned
             state = rebase_state.classify_rebase(paths, found)
             if state.rebase and not external_order_proof(self._runner, self._path, paths, state.rebase):
@@ -2987,14 +3009,16 @@ class GitRepository:
         def classify_owned_bisect():
             from git_visualizer.infrastructure.git.bisect import Bisect
             try:
-                own = Bisect(self._runner, self._path).owned_state()
+                own = Bisect(self._runner, self._path).owned_state(on_protected=protected)
                 if own is not None:
                     return GitOperationState(kind=GitOperationKind.BISECT, bisect=own)
             except (GitError, ValueError, OSError, TypeError, KeyError):
+                protected()
                 return rebase_state.unknown()
             return None
 
         def classify_bisect(paths, found):
+            protected()
             state = classify_owned_bisect()
             if state is not None:
                 return state
@@ -3005,6 +3029,12 @@ class GitRepository:
         state = _classify_operation_markers(markers, inactive_reference=inactive_reference,
                                            rebase_classifier=classify_owned_or_ordinary,
                                            bisect_classifier=classify_bisect)
+        if state is not None and state.kind is GitOperationKind.UNKNOWN:
+            try:
+                if any(bisect_marker_present(name, markers[name]) for name in BISECT_MARKERS if name in markers):
+                    protected()
+            except (OSError, ValueError):
+                protected()
         if state is None:
             try:
                 if bisect_receipts_exist():

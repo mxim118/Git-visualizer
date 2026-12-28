@@ -745,3 +745,65 @@ def test_native_transport_success_allows_only_authorized_synthetic_helper(
         assert (tmp_path / "done").read_text() == "finished"
     finally:
         (tmp_path / "release").touch()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="real nested Windows Job")
+@pytest.mark.parametrize("legacy", [False, True])
+def test_nested_job_launches_only_proven_child_and_cleans_timeout(
+        python_runner, tmp_path, monkeypatch, legacy):
+    from git_visualizer.infrastructure.git import _windows_primary_process
+    if legacy:
+        monkeypatch.setattr(_windows_primary_process, "primary_available", lambda: False)
+    # The outer GitRunner owns this Python root in its Job. The child
+    # creates another real GitRunner/Job from inside that containment.
+    source = str(Path(__file__).resolve().parents[2] / "src")
+    marker = tmp_path / "nested-helper-finished"
+    child = ("from pathlib import Path; import time,sys; "
+             "Path(sys.argv[1]+'.started').write_text('started'); "
+             "time.sleep(3); Path(sys.argv[1]).write_text('orphan')")
+    root = ("import subprocess,sys,time; "
+            "subprocess.Popen([sys.executable,'-c',sys.argv[1],sys.argv[2]]); time.sleep(10)")
+    code = (
+        "import sys,subprocess,time\n"
+        "sys.path.insert(0,sys.argv[1])\n"
+        "from git_visualizer.infrastructure.git.git_runner import GitRunner\n"
+        "from git_visualizer.infrastructure.git.git_errors import GitTimeoutError\n"
+        "from git_visualizer.infrastructure.git import _windows_primary_process as adapter\n"
+        "if sys.argv[3]=='legacy': adapter.primary_available=lambda:False\n"
+        "r=GitRunner(git_executable=sys.executable)\n"
+        "assert r.run(['-c','print(123)'],timeout=3).stdout.strip()=='123'\n"
+        f"child={child!r}\n"
+        f"root={root!r}\n"
+        "try: r.run(['-c',root,child,sys.argv[2]],timeout=1.5)\n"
+        "except GitTimeoutError: pass\n"
+        "else: raise RuntimeError('timeout did not fire')\n"
+        "from pathlib import Path\n"
+        "assert Path(sys.argv[2]+'.started').is_file()\n"
+        "time.sleep(3.2)\n"
+        "print('nested-clean')\n"
+    )
+    result = python_runner.run(["-c", code, source, str(marker),
+                                "legacy" if legacy else "primary"], timeout=12)
+    assert result.stdout.strip() == "nested-clean"
+    assert marker.with_name(marker.name + ".started").is_file()
+    assert not marker.exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="real Job descendant cleanup")
+def test_nonzero_root_leaves_no_descendant(python_runner, tmp_path):
+    marker = tmp_path / "unexpected-helper"
+    child = ("import sys,time;from pathlib import Path;"
+             "Path(sys.argv[1]+'.started').write_text('started');"
+             "time.sleep(2);Path(sys.argv[1]).write_text('orphan')")
+    root = ("import subprocess,sys,time\nfrom pathlib import Path\n"
+            "subprocess.Popen([sys.executable,'-c',sys.argv[1],sys.argv[2]])\n"
+            "for _ in range(150):\n"
+            "    if Path(sys.argv[2]+'.started').is_file(): break\n"
+            "    time.sleep(.01)\n"
+            "assert Path(sys.argv[2]+'.started').is_file()\n"
+            "sys.exit(7)\n")
+    result = python_runner.run(["-c", root, child, str(marker)], timeout=5, check=False)
+    assert result.returncode == 7
+    assert marker.with_name(marker.name + ".started").is_file()
+    time.sleep(2.2)
+    assert not marker.exists()

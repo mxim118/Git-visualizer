@@ -64,7 +64,7 @@ def parse_local_refs(raw: bytes) -> LocalRefs:
 
 
 class LocalRefreshReader:
-    def __init__(self, runner, path: Path):
+    def __init__(self, runner, path: Path, *, cancelled=None):
         # Trace destinations may themselves write files or use external I/O.
         if any(key.startswith("GIT_TRACE") and value not in ("", "0", "false")
                for key, value in os.environ.items()):
@@ -72,7 +72,7 @@ class LocalRefreshReader:
         if os.environ.get("GIT_EXTERNAL_DIFF"):
             raise GitLocalReadUnavailable("External diff command is configured")
         try:
-            self.reader = LocalObjectReader(runner, path, 30)
+            self.reader = LocalObjectReader(runner, path, 30, cancelled=cancelled)
         except GitLocalReadUnavailable:
             raise
         except GitError as error:

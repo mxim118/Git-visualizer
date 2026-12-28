@@ -331,10 +331,9 @@ class Bisect:
             fail("An earlier owned session requires reconciliation")
         branch, original = proof.branch(), proof.head()
         proof.branch_available(branch)
-        proof.clean()
         graph = proof.graph(bad, (good,), initial=True)
         paths = proof.checkout_paths(proof.trees(graph, bad, good, original), verify_blobs=True)
-        path_hash = proof.protect_paths(paths)
+        path_hash = proof.clean(paths)
         refs = proof.foreign_refs(proof.refs_snapshot())
         fingerprint = _digest([proof.config, refs, path_hash, tuple(sorted(graph)), branch, original, good, bad])
         preview = BisectPreview(location=proof.location, branch=branch, original_head=original,
@@ -501,14 +500,14 @@ class Bisect:
             rc = pending.get("rc")
             if action == "reset" and self._no_native(proof, refs) and self._original_context(proof, data, refs):
                 # Native reset completed after an explicitly confirmed finish.
-                proof.clean()
+                proof.clean(set(data["paths"]))
                 return BisectState(phase=BisectPhase.FINISHED, branch=data["branch"],
                                   original_head=data["original"], current_origin=origin,
                                   native_active=False), None, marks
             if action == "start" and self._no_native(proof, refs):
                 if rc != 0:
                     fail("Missing native Bisect start evidence")
-                proof.clean()
+                proof.clean(set(data["paths"]))
                 state, stamp = self._auto_result(proof, data, refs)
                 return state, stamp, marks
             tried = marks+[ [action, oid] ] if action in ("good","bad","skip") else marks
@@ -538,7 +537,7 @@ class Bisect:
             if self._no_native(proof, refs) and self._original_context(proof, data, refs):
                 # An external reset already restored the exact saved checkout.
                 # This is receipt reconciliation, not a new native reset.
-                proof.clean()
+                proof.clean(set(data["paths"]))
                 return BisectState(phase=BisectPhase.FINISHED, branch=data["branch"],
                                   original_head=data["original"], current_origin=origin,
                                   native_active=False), None, marks
@@ -570,12 +569,16 @@ class Bisect:
                            original_head=data.get("original",""), current_origin=origin,
                            reason="state-changed")
 
-    def owned_state(self, *, location=None):
+    def owned_state(self, *, location=None, on_protected=None):
         """Read a proven owned phase or no write permission for unknown data."""
         receipt = Receipt(location or read_location(self.runner, self.path), purpose="bisect")
         data = receipt.read()
         if data is None:
             return None
+        if on_protected is not None:
+            # Even after successful receipt-only reconciliation returns
+            # None, this operation's subsequent automatic status is protected.
+            on_protected()
         proof = None
         try:
             proof = BisectSafety(self.runner, self.path, capture_refs=True)
@@ -618,8 +621,7 @@ class Bisect:
             # Only read paths/config here; no intermediate mutation needs an
             # additional full graph/marker proof. Resolve it freshly at the
             # independent, late launch boundary after the path checks.
-            proof.protect_paths(set(data["paths"]))
-            proof.clean()
+            proof.clean(set(data["paths"]))
             refs = proof.verify_again_with_refs()
             if (proof.foreign_refs(refs) != data["pending"]["foreign"]
                     or proof.origin(data["branch"], refs) != (data["original"], True)):
@@ -632,7 +634,7 @@ class Bisect:
                     fail("The selected starting checkout changed at launch")
             elif self._marker_proof(proof, data, data["marks"], refs)[1] != data["stamp"]:
                 fail("The Bisect candidate changed at launch")
-            proof.clean()
+            proof.clean(set(data["paths"]))
             # Fresh ref listing after the full graph/status proof: compare
             # every native and foreign ref, not only the foreign hash.
             if receipt.read() != data or proof.refs_snapshot() != refs:
@@ -696,8 +698,7 @@ class Bisect:
                 fail("Bisect mark safety limit exceeded")
             if mark is BisectMark.GOOD and live.good_count >= MAX_GOODS:
                 fail("Bisect good-boundary safety limit exceeded")
-        proof.protect_paths(set(data["paths"]))
-        proof.clean()
+        proof.clean(set(data["paths"]))
         if receipt.read() != data:
             fail("The Bisect receipt changed before the checkout")
         # Native transitions always repeat the entire late proof in _run,
@@ -707,7 +708,7 @@ class Bisect:
         if data.get("pending") or not live.native_active:
             initial_refs = proof.verify_again_with_refs()
             again, new_stamp, _, fresh_foreign = self._read_owned(proof, data, initial_refs=initial_refs)
-            proof.clean()
+            proof.clean(set(data["paths"]))
             if again != live or new_stamp != stamp or fresh_foreign != foreign or receipt.read() != data:
                 fail("The Bisect phase changed before the checkout")
         if data.get("pending"):

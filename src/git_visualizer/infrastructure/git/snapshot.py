@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 
 from git_visualizer.domain.models.snapshot import TREE_LEVEL_LIMIT, TreeEntry, require_oid
+from git_visualizer.domain.models.local_refresh import check_local_refresh
 from git_visualizer.infrastructure.git.git_errors import (
     GitLocalReadUnavailable, GitOutputParseError, GitReadLimitError,
 )
@@ -73,14 +74,24 @@ class LocalObjectReader:
     Git additionally receives --no-lazy-fetch. Old Git with any uncertain
     promisor/alternate storage is rejected before object access.
     """
-    def __init__(self, runner, path: Path, timeout: float):
+    def __init__(self, runner, path: Path, timeout: float, *, cancelled=None):
         self.runner, self.path, self.timeout = runner, path, timeout
+        self._cancelled = cancelled
+        self.check_current()
         self.prefix = self._guard()
 
+    def check_current(self):
+        check_local_refresh(self._cancelled)
+
     def _raw(self, args, *, limit, check=True, stdin_data=None):
+        self.check_current()
         options = {"stdin_data": stdin_data} if stdin_data is not None else {}
-        return self.runner.run_bytes(args, cwd=self.path, timeout=self.timeout,
-                                     max_bytes=limit, check=check, **options)
+        result = self.runner.run_bytes(args, cwd=self.path, timeout=self.timeout,
+                                       max_bytes=limit, check=check, **options)
+        # No process is abandoned: cancellation is checked only after the
+        # exact owned Git child/Job has actually completed.
+        self.check_current()
+        return result
 
     @staticmethod
     def no_lazy_prefix(runner, path, timeout):
@@ -134,6 +145,7 @@ class LocalObjectReader:
             uncertain = True
         if not prefix and uncertain:
             raise GitLocalReadUnavailable("Partial clone or uncertain alternative object storage")
+        self.check_current()
         return prefix
 
     def run(self, args, *, limit, check=True, stdin_data=None):

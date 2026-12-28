@@ -782,7 +782,9 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, Wo
             self.clone_failed.emit(failure)
 
     def request_local_refresh(self, diff_target, accept, on_finished,
-                              *, journal_source=GitCommandSource.BACKGROUND) -> bool:
+                              *, journal_source=GitCommandSource.BACKGROUND, cancelled=None) -> bool:
+        from git_visualizer.domain.models.local_refresh import LocalRefreshObsolete, check_local_refresh
+
         baseline, location, scope = self._workspace, self._location, self.task_scope
         if (baseline is None or location is None or scope is None or self._local_refresh_service is None
                 or self.write_in_progress or scope.active_tasks()):
@@ -792,6 +794,11 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, Wo
             return False
         session = self._session
         def applied(result):
+            if result is None:
+                # A deliberately obsolete sample has no data or permission
+                # to publish. Its worker still finished normally; waiting
+                # foreground actions independently reprove their own view.
+                return
             if session != self._session or self._workspace is not baseline or not accept():
                 return
             self._repository = result.workspace.repository
@@ -811,9 +818,21 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, Wo
                     self.manual_local_refresh_failed.emit(unavailable)
         refs, limit = self._local_refs, self._history_limit
         def work():
-            result = self._local_refresh_service.collect(baseline, refs, diff_target, limit)
-            self._repository_service.verify_directories(location)
-            return result
+            try:
+                check_local_refresh(cancelled)
+                result = (self._local_refresh_service.collect(baseline, refs, diff_target, limit)
+                          if cancelled is None else
+                          self._local_refresh_service.collect(baseline, refs, diff_target, limit, cancelled))
+                self._repository_service.verify_directories(location)
+                check_local_refresh(cancelled)
+                return result
+            except LocalRefreshObsolete:
+                # Intentional abandonment of a read-only sample is not a
+                # failed Git operation. Keep its reservation until this
+                # return; no result is applied, and a pending foreground
+                # action still validates all fresh evidence after finished.
+                # All genuine Git/IO/proof errors continue through failed.
+                return None
         task = scope.submit(work, name='local-refresh', journal_source=journal_source,
                             key=ResourceKey(resources=key.resources,
                                 writing=False, validate=partial(self._repository_service.verify_directories, location)))
@@ -1747,6 +1766,27 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, Wo
         session = self._session
         if self._rebase_busy or self._rebase_read_failed or self.recovery_read_failed:
             return False
+        state = self.operation_state
+        if state and state.rebase and state.rebase.owned_plan and action in ("continue", "skip", "abort"):
+            def finished(result, error, read_error):
+                if read_error is not None:
+                    self._awaiting_rebase_read = True
+                    self._rebase_workspace_unreadable = True
+                    self._fail_closed_rebase_read()
+                else:
+                    self._rebase_busy = self._awaiting_rebase_read = False
+                if error is not None or read_error is not None:
+                    self.operation_action_failed.emit(
+                        action, TaskFailure.from_exception(error or read_error))
+                elif isinstance(result, GitOperationSnapshot):
+                    outcome = (f"rebase-{action}-finished" if result.state is None
+                               else "rebase-next-conflict")
+                    self.operation_action_succeeded.emit(outcome)
+            if not self._submit_reviewed_write("owned-rebase-" + action, operation, finished):
+                return False
+            self._rebase_busy = True
+            self.operation_action_started.emit(action)
+            return True
         operation_id = self._operation_id
         task = self._runner.submit(
             partial(operation, repository),
@@ -3904,6 +3944,20 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, Wo
     def _load_changes_after_reload(self, session: int) -> None:
         if session == self._session and not self._rebase_workspace_unreadable:
             self.load_changes()
+
+    def _reconcile_protected_write(self, baseline, refs, location, history_limit):
+        # The worker owns the same confirmed-write reservation through this
+        # independent local-only graph/status/reflog proof, even after an
+        # unsuccessful Git child. No repository-configured transport or helper.
+        if baseline is None or location is None or self._local_refresh_service is None:
+            raise RuntimeError("Protected reconciliation context unavailable")
+        self._repository_service.verify_location(location)
+        sample = self._local_refresh_service.collect(
+            baseline, refs, None, history_limit, None, True)
+        self._repository_service.verify_location(location)
+        if sample.reflog is None:
+            raise RuntimeError("Protected reconciliation reflog unavailable")
+        return sample
 
     def _open_and_load(self, path: Path, *, history_limit: int) -> WorkspaceData:
         """Worker-функция: переоткрывает репозиторий и собирает данные для окна."""

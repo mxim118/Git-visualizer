@@ -487,7 +487,7 @@ class ReplaySafety:
                         fail("A non-directory obstructs the replay")
                 elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or prefix not in tracked:
                     fail("An ignored, untracked or non-regular file obstructs the replay")
-        if paths:
+        if paths or tracked:
             ordered = sorted(paths | tracked)
             raw = self.raw(["check-attr", "-z", "--stdin", "filter", "merge", "working-tree-encoding"],
                            stdin_data=b"\0".join(p.encode() for p in ordered)+b"\0").stdout
@@ -501,12 +501,19 @@ class ReplaySafety:
                     fail("An unverified attribute applies to a replay path")
         return hashlib.sha256("\0".join(sorted(paths)).encode()).hexdigest()
 
-    def clean(self, *, include_untracked=True):
+    def clean(self, paths, *, include_untracked=True):
+        # Even read-only status may execute a configured clean filter for a
+        # changed tracked file (e.g. same size, changed mtime), or descend
+        # into a gitlink. Every independent cleanliness check therefore
+        # proves current/target physical paths, actual index modes and live
+        # attributes FIRST. Do not retain this proof across a later guard.
+        path_digest = self.protect_paths(paths)
         status = self.raw(["status", "--porcelain=v1", "-z",
                            "--untracked-files=normal" if include_untracked else "--untracked-files=no",
                            "--ignore-submodules=none"]).stdout
         if status:
             fail("The working tree and index must be clean")
+        return path_digest
 
     def verify_again(self):
         if self._read_location() != self.location or self._config() != self.config:

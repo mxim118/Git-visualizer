@@ -132,3 +132,17 @@ def test_periodic_deadline_restarts_only_after_real_accepted_sample(qt_app):
     finally:
         coord.close()
         host.deleteLater()
+
+
+def test_reentrant_selection_does_not_consume_new_pending_refresh():
+    now = [0.]
+    queue = RefreshQueue(lambda: now[0])
+    queue.request()
+    previous = queue.generation
+    queue.invalidate()
+    queue.request()
+    queue.started(previous)
+    assert queue.inflight == previous and queue.pending
+    assert queue.delay() is None
+    queue.finished()
+    assert queue.pending and queue.delay() is not None

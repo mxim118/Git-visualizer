@@ -83,7 +83,8 @@ class ResetFlow:
     def _submit_reviewed_write(self, name, operation, finished):
         """Share the lock through HEAD, refs, reflog, status and operation reconciliation."""
         repository, session = self.repository, self._session
-        limit = max(self.history_limit, len(self.workspace.commits) if self.workspace else 0)
+        baseline, refs, location = self.workspace, self._local_refs, self._location
+        limit = max(self.history_limit, len(baseline.commits) if baseline else 0)
         def work():
             err = outcome = None
             try:
@@ -91,9 +92,16 @@ class ResetFlow:
             except Exception as exc:
                 err = exc
             try:
-                workspace = self._open_and_load(repository.path, history_limit=limit)
-                pair = self._load_changes_with_revert_availability(workspace.repository)
-                page = self._history_service.get_reflog_page(workspace.repository)
+                if name in {"bisect-start", "bisect-mark", "bisect-finish", "interactive_rebase",
+                            "owned-rebase-continue", "owned-rebase-skip", "owned-rebase-abort"}:
+                    sample = self._reconcile_protected_write(baseline, refs, location, limit)
+                    workspace = sample.workspace
+                    pair = sample.snapshot, sample.revert_error
+                    page = sample.reflog
+                else:
+                    workspace = self._open_and_load(repository.path, history_limit=limit)
+                    pair = self._load_changes_with_revert_availability(workspace.repository)
+                    page = self._history_service.get_reflog_page(workspace.repository)
                 return outcome, err, None, (workspace, pair, page)
             except Exception as exc:
                 return outcome, err, exc, None

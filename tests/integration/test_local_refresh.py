@@ -264,3 +264,82 @@ def test_gui_pending_manual_and_old_result_on_tab_switch(window, qt_app, monkeyp
         assert seen_b[-1].snapshot.changes and not errors
     finally:
         release.set()
+
+
+def test_obsolete_real_refresh_stops_at_checkpoint_without_early_gate_release(
+        window, qt_app, monkeypatch, make_repo, git, tmp_path):
+    from pathlib import Path
+    from threading import Event
+    win, errors = window
+    a = make_repo("old-reader")
+    git(a, "branch", "topic")
+    b = tmp_path / "linked reader"
+    git(a, "worktree", "add", "--", str(b), "topic")
+    ui_open(win, qt_app, monkeypatch, a, 1)
+    pane_a = win.active_pane
+    ui_open(win, qt_app, monkeypatch, b, 2)
+    pane_b = win.active_pane
+    assert pane_a.controller.location.common_dir == pane_b.controller.location.common_dir
+    win.tab_bar.setCurrentIndex(0)
+    entered, release = Event(), Event()
+    calls, old_results, old_failures, new_results, new_starts = [], [], [], [], []
+    original = GitRunner.run_bytes
+    def held(self, args, **kw):
+        cwd = kw.get("cwd")
+        old_read = cwd is not None and Path(cwd).resolve() == a.resolve() and kw.get("read_only", True)
+        if old_read:
+            calls.append(tuple(args))
+            if not entered.is_set() and "config" in args and "--get-regexp" in args and "--name-only" in args:
+                entered.set()
+                assert release.wait(45)
+        return original(self, args, **kw)
+    monkeypatch.setattr(GitRunner, "run_bytes", held)
+    pane_a.controller.local_refresh_applied.connect(old_results.append)
+    pane_a.controller.local_refresh_failed.connect(old_failures.append)
+    pane_b.controller.local_refresh_applied.connect(new_results.append)
+    pane_b.controller.local_refresh_started.connect(lambda: new_starts.append(True))
+    coord = win.refresh_coordinator
+    coord.host.removeEventFilter(coord)
+    coord.watcher.blockSignals(True)
+    coord.set_enabled(True)
+    coord.set_active_visible(True)
+    try:
+        wait_until(qt_app, entered.is_set, timeout=40)
+        before = len(calls)
+        key = pane_a.controller._write_key(pane_a.controller.repository)
+        assert win.runner.resources_busy(key.resources)
+        pane_b.workspace_page.changes_panel.stash_panel.message_edit.setText("linked draft")
+        win.tab_bar.setCurrentIndex(1)
+        assert win.active_pane is pane_b and coord.queue.inflight is not None
+        # The old command has not finished, so the common-dir reservation
+        # remains real. A new read/write cannot steal it.
+        assert win.runner.resources_busy(key.resources)
+        pane_b.workspace_page.top_bar.refresh_button.click()
+        assert coord.queue.pending and not new_starts
+        release.set()
+        wait_until(qt_app, lambda: bool(new_results) and not win.runner.active_tasks(), timeout=60)
+        assert len(calls) == before  # no later old Git command was launched
+        assert not old_results and not old_failures and not errors
+        assert len(new_starts) == 1
+        assert pane_b.workspace_page.changes_panel.stash_panel.message_edit.text() == "linked draft"
+        assert not win.runner.resources_busy(key.resources)
+    finally:
+        release.set()
+        coord.set_enabled(False)
+
+
+def test_explicit_trusted_native_fsmonitor_contract_is_distinct(qt_app, make_repo, git, tmp_path):
+    root = make_repo("explicit-trusted-native")
+    service, old = baseline(root)
+    marker = tmp_path / "synthetic-fsmonitor-invoked"
+    script = tmp_path / "synthetic-monitor.sh"
+    script.write_text("#!/bin/sh\ntouch '" + marker.as_posix() + "'\nexit 0\n",
+                      encoding="utf-8", newline="\n")
+    git(root, "config", "core.fsmonitor", script.as_posix())
+    with pytest.raises(GitLocalReadUnavailable):
+        service.collect(old, None, None, 100)
+    assert not marker.exists()
+    # User-selected ordinary trusted native status has always retained this
+    # non-sandbox contract; no actual credential or network is involved.
+    GitRepository(GitRunner(), root).get_status()
+    assert marker.exists()

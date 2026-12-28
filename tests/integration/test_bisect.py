@@ -465,3 +465,103 @@ def test_bisect_rejects_unverified_object_storage_before_object_reads(make_repo,
     assert not any(set(args) & {"merge-base", "rev-list", "log", "cat-file", "ls-tree", "bisect", "fetch"}
                    for args in calls)
     assert not (root / ".git" / "BISECT_START").exists()
+
+
+def _synthetic_clean_filter(git, root, tmp_path):
+    """External command only touches a disposable synthetic marker."""
+    marker = tmp_path / "filter-invoked"
+    script = tmp_path / "synthetic-clean.sh"
+    script.write_text("#!/bin/sh\nprintf invoked > '" + marker.as_posix() + "'\ncat\n",
+                      encoding="utf-8", newline="\n")
+    git(root, "config", "filter.synthetic.clean", "sh '" + script.as_posix() + "'")
+    return marker
+
+
+def test_protected_bisect_preview_never_runs_dirty_clean_filter(make_repo, git, tmp_path):
+    root, ids = linear(make_repo, git, 3)
+    bad = commit(git, root, ".gitattributes", b"file0.txt filter=synthetic\n", "Attribute")
+    marker = _synthetic_clean_filter(git, root, tmp_path)
+    (root / "file0.txt").write_bytes(b"X\n")
+    before = ((root / ".git/index").read_bytes(),
+              git(root, "rev-parse", "HEAD").strip(), bisect_refs(git, root))
+    with pytest.raises(GitLocalReadUnavailable):
+        port(root).preview_bisect(ids[0], bad)
+    assert not marker.exists(), "protected preview executed the clean filter"
+    assert (root / "file0.txt").read_bytes() == b"X\n"
+    assert ((root / ".git/index").read_bytes(),
+            git(root, "rev-parse", "HEAD").strip(), bisect_refs(git, root)) == before
+
+
+def test_protected_bisect_external_reset_recovery_refuses_new_attributes(make_repo, git, tmp_path):
+    from git_visualizer.infrastructure.git.bisect import Bisect
+    root, ids = linear(make_repo, git, 4)
+    marker = _synthetic_clean_filter(git, root, tmp_path)
+    r = port(root)
+    r.start_bisect(r.preview_bisect(ids[0], ids[-1]))
+    git(root, "bisect", "reset")
+    # Same approved config, but the live attributes now request external execution.
+    (root / ".gitattributes").write_bytes(b"file0.txt filter=synthetic\n")
+    (root / "file0.txt").write_bytes(b"X\n")
+    raw_index = (root / ".git/index").read_bytes()
+    receipt = Receipt(r.get_repository_location(), purpose="bisect")
+    before = receipt.read()
+    assert before and not marker.exists()
+    live = Bisect(GitRunner(), root).owned_state()
+    assert live is not None and live.phase is BisectPhase.CHANGED
+    assert not marker.exists(), "protected recovery executed the clean filter"
+    assert receipt.read() == before and (root / ".git/index").read_bytes() == raw_index
+    assert (root / "file0.txt").read_bytes() == b"X\n"
+
+
+def test_late_bisect_attributes_change_before_status_refuses_without_exec(make_repo, git, tmp_path, monkeypatch):
+    from git_visualizer.infrastructure.git.bisect import BisectSafety
+    root, ids = linear(make_repo, git, 4)
+    marker = _synthetic_clean_filter(git, root, tmp_path)
+    runner = GitRunner()
+    r = GitRepository(runner, root)
+    r.start_bisect(r.preview_bisect(ids[0], ids[-1]))
+    current = state(root)
+    original = BisectSafety.verify_again_with_refs
+    injected = []
+    calls = []
+    raw = runner.run_bytes
+    def changed(proof):
+        rows = original(proof)
+        if not injected:
+            injected.append(True)
+            (root / ".gitattributes").write_bytes(b"file0.txt filter=synthetic\n")
+            (root / "file0.txt").write_bytes(b"Y\n")
+        return rows
+    def record(args, **kw):
+        if "bisect" in args:
+            calls.append(tuple(args))
+        return raw(args, **kw)
+    monkeypatch.setattr(BisectSafety, "verify_again_with_refs", changed)
+    monkeypatch.setattr(runner, "run_bytes", record)
+    with pytest.raises(GitLocalReadUnavailable):
+        r.mark_bisect(BisectMark.GOOD, current)
+    assert injected and calls == []
+    assert not marker.exists(), "late protected status executed the clean filter"
+    assert (root / "file0.txt").read_bytes() == b"Y\n"
+    assert git(root, "rev-parse", "HEAD").strip() == current.candidate
+
+
+def test_owned_bisect_snapshot_blocks_new_filter_without_silent_native_status(make_repo, git, tmp_path):
+    root, ids = linear(make_repo, git, 3)
+    marker = _synthetic_clean_filter(git, root, tmp_path)
+    r = port(root)
+    r.start_bisect(r.preview_bisect(ids[0], ids[-1]))
+    (root / ".gitattributes").write_bytes(b"file0.txt filter=synthetic\n")
+    (root / "file0.txt").write_bytes(b"Z\n")
+    service = GitOperationService(lambda _path: r)
+    try:
+        snapshot = service.get_snapshot(SimpleNamespace(path=root))
+        assert snapshot.state is not None
+        assert snapshot.state.bisect is None or not snapshot.state.bisect.can_mark
+    except GitLocalReadUnavailable:
+        pass  # fail closed, keep earlier UI state and block the writer
+    assert not marker.exists(), "protected owned-operation snapshot ran native clean filter"
+    # Explicit trusted legacy status still has its unchanged native contract.
+    r.get_status()
+    assert marker.exists()
+    assert (root / "file0.txt").read_bytes() == b"Z\n"

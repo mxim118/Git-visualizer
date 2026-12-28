@@ -437,3 +437,40 @@ def test_deferred_initial_push_refuses_transient_preflight_branch_change(
     finally:
         release.set()
         coord.set_enabled(False)
+
+
+def test_genuine_local_refresh_failure_still_cancels_waiting_remote(
+        window, qt_app, monkeypatch, make_repo, git, tmp_path):
+    from git_visualizer.infrastructure.git.git_errors import GitLocalReadUnavailable
+    win, errors = window
+    repo, bare, old, head = prepare(make_repo, git, tmp_path)
+    ui_open(win, qt_app, monkeypatch, repo, 1)
+    pane = win.active_pane
+    service = pane.controller._local_refresh_service
+    original = service.collect
+    sampled, release = Event(), Event()
+    def fail_after_read(*args):
+        original(*args)
+        sampled.set()
+        assert release.wait(50)
+        raise GitLocalReadUnavailable("Synthetic actual local-read proof failure")
+    monkeypatch.setattr(service, "collect", fail_after_read)
+    coord = win.refresh_coordinator
+    coord.host.removeEventFilter(coord)
+    coord.watcher.blockSignals(True)
+    coord.set_enabled(True)
+    coord.set_active_visible(True)
+    entered, cancelled = [], []
+    pane.controller.remote_operation_started.connect(entered.append)
+    pane.controller.remote_operation_cancelled.connect(cancelled.append)
+    try:
+        wait_until(qt_app, sampled.is_set, timeout=40)
+        click_push(pane, "push-tag")
+        assert pane.controller.remote_request_waiting
+        release.set()
+        wait_until(qt_app, lambda: bool(cancelled) and not win.runner.active_tasks(), timeout=40)
+        assert not entered and not pane.controller.remote_request_waiting
+        assert_no_push(git, bare, old)
+    finally:
+        release.set()
+        coord.set_enabled(False)

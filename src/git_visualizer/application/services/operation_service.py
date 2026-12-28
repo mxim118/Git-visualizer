@@ -325,7 +325,7 @@ class GitOperationService:
         check = self._late_owned_check(repository, state, expected_kind, expected_snapshot)
         options = {"pre_write_check": check} if check is not None else {}
         git.abort_operation(kind=state.kind, timeout=self._timeout, **options)
-        return self._completed_snapshot(repository)
+        return self._completed_snapshot(repository, state)
 
     def _require_active_operation(
         self, repository: Repository, expected_kind: GitOperationKind | None,
@@ -350,6 +350,17 @@ class GitOperationService:
             return lambda: self._require_active_operation(repository, expected_kind, expected_snapshot)
         return None
 
+    def _snapshot_after_advance(self, repository, state):
+        if state is not None and state.rebase and state.rebase.owned_plan:
+            # Even when the last marker disappeared, reconciliation of an
+            # admitted protected replay is not a new native-trust boundary.
+            view = self._git_repository_factory(repository.path).local_refresh_view()
+            result = GitOperationService(lambda _path: view, timeout=self._timeout).get_snapshot(
+                repository, include_manual_evidence=True)
+            view.finish_local_refresh()
+            return result
+        return self.get_snapshot(repository, include_manual_evidence=True)
+
     def _advance(self, repository: Repository, state: GitOperationState, command, *, pre_write_check=None) -> GitOperationSnapshot:
         """A nonzero rebase can mean the next commit stopped, not that this step failed."""
         try:
@@ -358,11 +369,11 @@ class GitOperationService:
         except GitCommandError as error:
             if state.rebase is None or error.returncode != 1:
                 raise
-            after = self.get_snapshot(repository, include_manual_evidence=True)
+            after = self._snapshot_after_advance(repository, state)
             if not self._next_conflict(state, after):
                 raise
             return after
-        after = self.get_snapshot(repository, include_manual_evidence=True)
+        after = self._snapshot_after_advance(repository, state)
         if after.state is not None and not self._next_conflict(state, after):
             raise OperationIncompleteError(after.state)
         return after
@@ -381,9 +392,9 @@ class GitOperationService:
                     and first.total == nxt.total and nxt.number > first.number)
         return nxt.commit != first.commit
 
-    def _completed_snapshot(self, repository: Repository) -> GitOperationSnapshot:
+    def _completed_snapshot(self, repository: Repository, state=None) -> GitOperationSnapshot:
         """Перечитывает состояние после команды и проверяет завершение."""
-        snapshot = self.get_snapshot(repository, include_manual_evidence=True)
+        snapshot = self._snapshot_after_advance(repository, state)
         if snapshot.state is not None:
             raise OperationIncompleteError(snapshot.state)
         return snapshot

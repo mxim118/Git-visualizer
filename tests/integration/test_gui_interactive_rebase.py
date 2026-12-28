@@ -94,3 +94,48 @@ def test_owned_conflict_opens_existing_operation_and_abort(window, qt_app, monke
     assert git(root, "rev-parse", "HEAD").strip() == head
     assert git(root, "status", "--porcelain") == ""
     assert not errors
+
+
+def test_owned_abort_reconciliation_stays_protected_after_receipt_removal(
+        window, qt_app, monkeypatch, make_repo, git, tmp_path):
+    from .test_bisect import _synthetic_clean_filter
+    from git_visualizer.infrastructure.git.git_repository import GitRepository
+    win, errors = window
+    root = make_repo("replay-post-abort-guard")
+    configure(git, root)
+    base = git(root, "rev-parse", "HEAD").strip()
+    commit(git, root, "file0.txt", b"one\n", "One")
+    head = commit(git, root, "file0.txt", b"two\n", "Two")
+    marker = _synthetic_clean_filter(git, root, tmp_path)
+    ui_open(win, qt_app, monkeypatch, root, 1)
+    pane = win.active_pane
+    ctrl = pane.controller
+    menu = pane.workspace_page.graph_view.build_commit_menu(base)
+    next(a for a in menu.actions() if a.objectName() == "graph_interactive_rebase").trigger()
+    dialog = pane._branch_review_dialog
+    wait_until(qt_app, lambda: dialog.preview is not None and not ctrl.active_task_names(), timeout=60)
+    dialog.table.selectRow(1)
+    dialog.up.click()
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Yes)
+    dialog.apply.click()
+    wait_until(qt_app, lambda: pane.operation_dialog.isVisible() and not ctrl.confirmed_write_busy, timeout=100)
+    assert ctrl.operation_state.rebase.owned_plan
+    wait_until(qt_app, pane.operation_dialog.abort_operation_button.isEnabled, timeout=60)
+    original = GitRepository.abort_operation
+    writes = []
+    def after_abort(self, *args, **kwargs):
+        result = original(self, *args, **kwargs)
+        writes.append(True)
+        (root / ".gitattributes").write_bytes(b"file0.txt filter=synthetic\n")
+        (root / "file0.txt").write_bytes(b"NEW\n")
+        return result
+    monkeypatch.setattr(GitRepository, "abort_operation", after_abort)
+    monkeypatch.setattr(pane, "_confirm_operation", lambda *_: True)
+    pane.operation_dialog.abort_operation_button.click()
+    wait_until(qt_app, lambda: bool(writes) and not ctrl.rebase_write_busy
+               and not ctrl.confirmed_write_busy and not ctrl.active_task_names(), timeout=120)
+    assert writes == [True] and ctrl.recovery_read_failed
+    assert not marker.exists() and ctrl.reset_block_reason()
+    assert (root / "file0.txt").read_bytes() == b"NEW\n"
+    assert git(root, "rev-parse", "HEAD").strip() == head
+    assert not (root / ".git/rebase-merge").exists()

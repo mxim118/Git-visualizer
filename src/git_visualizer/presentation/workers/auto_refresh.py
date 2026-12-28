@@ -2,6 +2,7 @@
 import math
 import time
 from pathlib import Path
+from threading import Event
 from PySide6.QtCore import QObject, QEvent, QFileSystemWatcher, QTimer, Qt
 from PySide6.QtWidgets import QApplication
 from git_visualizer.domain.models.git_journal import GitCommandSource
@@ -33,10 +34,14 @@ class RefreshQueue:
             return None
         return max(0., self.due - self.clock(), self.last_start + 2. - self.clock())
 
-    def started(self):
-        self.pending = False
+    def started(self, generation=None):
+        generation = self.generation if generation is None else generation
+        # A reentrant selection during submission must not consume the
+        # new generation's pending refresh when the old read was accepted.
+        if generation == self.generation:
+            self.pending = False
         self.last_start = self.clock()
-        self.inflight = self.generation
+        self.inflight = generation
 
     def finished(self):
         self.inflight = None
@@ -52,6 +57,7 @@ class LocalRefreshCoordinator(QObject):
         self.active_visible = False
         self.closed = False
         self._explicit_pending = None
+        self._cancel_inflight = None
         self.visibility_timer = QTimer(self)
         self.visibility_timer.setSingleShot(True)
         self.visibility_timer.timeout.connect(self._visibility_changed)
@@ -124,6 +130,11 @@ class LocalRefreshCoordinator(QObject):
 
     def _reset(self):
         self.queue.invalidate()
+        if self._cancel_inflight is not None:
+            # The old read is obsolete; let its worker finish the current
+            # bounded command and stop at its next safe checkpoint. Keep the
+            # queue and runner resource reservation until real finished.
+            self._cancel_inflight.set()
         self.timer.stop()
         self.poll.stop()
         self._clear_watches()
@@ -205,6 +216,8 @@ class LocalRefreshCoordinator(QObject):
         self._subscribe()
         pane = self.pane
         generation = self.queue.generation
+        cancelled = Event()
+        self._cancel_inflight = cancelled
         target, shown = pane._open_worktree_diff, pane._last_worktree_diff
         def accept():
             active = self._can_run() and self.pane is pane and self.queue.generation == generation
@@ -215,6 +228,8 @@ class LocalRefreshCoordinator(QObject):
                 return False
             return active
         def finished():
+            if self._cancel_inflight is cancelled:
+                self._cancel_inflight = None
             self.queue.finished()
             pending, self._explicit_pending = self._explicit_pending, None
             if self.closed:
@@ -224,13 +239,18 @@ class LocalRefreshCoordinator(QObject):
             self._subscribe()
             self._arm()
         if pane.controller.request_local_refresh(target, accept, finished,
-                                                 journal_source=self.queue.source):
-            self.queue.started()
+                                                 journal_source=self.queue.source,
+                                                 cancelled=cancelled.is_set):
+            self.queue.started(generation)
             # Each accepted fresh sample also satisfies the periodic read.
             # Schedule the next poll from its actual start rather than an
             # arbitrary activation tick. A slow (>10s) sample still queues
             # another poll; watcher and manual requests are never discarded.
-            self.poll.start()
+            if generation == self.queue.generation and self._can_run():
+                self.poll.start()
         else:
+            if self._cancel_inflight is cancelled:
+                self._cancel_inflight = None
             # One pending bit, regardless of how many signals arrive while busy.
-            self.timer.start(250)
+            if self._can_run():
+                self.timer.start(250)
