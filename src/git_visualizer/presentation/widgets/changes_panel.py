@@ -37,6 +37,7 @@ from git_visualizer.presentation.theme import toned_style
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from git_visualizer.presentation.widgets.action_menu import ActionMenu
 from PySide6.QtCore import Qt, Signal, QSignalBlocker
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
@@ -44,7 +45,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
-    QLabel, QPlainTextEdit, QToolButton, QMenu,
+    QLabel, QPlainTextEdit, QToolButton,
     QPushButton,
     QSplitter,
     QTabWidget,
@@ -204,10 +205,11 @@ class ChangesPanel(QWidget):
         overflow.setText("⋯")
         overflow.setAccessibleName("Другие действия с изменениями")
         overflow.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        menu = QMenu(overflow)
+        menu = ActionMenu(overflow)
         listed = (self.diff_button, self.discard_button, self.refresh_button)
-        items = [menu.addAction(label, button.click) for button, label in
-                 zip(listed, ("Открыть diff", "Отменить изменения…", "Обновить список"))]
+        items = [menu.command(label, button.click, glyph=glyph, danger=(button is self.discard_button))
+                 for button, label, glyph in zip(listed, ("Открыть diff", "Отменить изменения…", "Обновить список"),
+                                                ("diff", "trash", "refresh"))]
         def sync_menu():
             for button, action in zip(listed, items):
                 action.setEnabled(button.isEnabled())

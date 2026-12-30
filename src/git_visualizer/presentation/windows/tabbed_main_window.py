@@ -6,7 +6,7 @@ from collections.abc import Callable
 
 from PySide6.QtCore import QEvent, QPoint, QSignalBlocker, Qt, QTimer
 from PySide6.QtWidgets import (
-    QApplication, QFileDialog, QHBoxLayout, QMainWindow, QMessageBox, QMenu,
+    QApplication, QFileDialog, QHBoxLayout, QMainWindow, QMessageBox,
     QPushButton, QSizePolicy, QStackedWidget, QTabBar, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -30,6 +30,7 @@ from git_visualizer.presentation.settings import AppSettings, normalize_path_key
 from git_visualizer.presentation.error_texts import user_message
 from git_visualizer.presentation.windows.main_window import MainWindow as RepositoryPane
 from git_visualizer.presentation.windows.action_registry import ActionRegistry
+from git_visualizer.presentation.widgets.action_menu import ActionMenu
 from git_visualizer.presentation.widgets.window_chrome import WindowChrome, enable_native_frame, native_frame_event
 from git_visualizer.presentation.widgets.repository_tab_bar import RepositoryTabBar
 from git_visualizer.presentation.workers.task_runner import TaskRunner
@@ -498,8 +499,8 @@ class TabbedMainWindow(QMainWindow):
         if not 0 <= index < len(self._tabs):
             return
         pane = self._tabs[index]
-        menu = QMenu(self.tab_bar)
-        action = menu.addAction(self.favorite_action_text(pane))
+        menu = ActionMenu(self.tab_bar)
+        action = menu.command(self.favorite_action_text(pane), glyph="star")
         action.setEnabled(self.can_toggle_favorite(pane))
         action.triggered.connect(lambda: self.toggle_favorite(pane))
         menu.exec(self.tab_bar.mapToGlobal(pos))

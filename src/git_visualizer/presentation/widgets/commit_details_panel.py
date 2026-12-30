@@ -15,6 +15,7 @@ import html
 from collections.abc import Sequence
 from datetime import datetime
 
+from git_visualizer.presentation.widgets.action_menu import ActionMenu
 from PySide6.QtCore import QEvent, QPoint, Qt, Signal
 from PySide6.QtWidgets import (
     QHeaderView, QHBoxLayout,
@@ -259,14 +260,14 @@ class CommitDetailsPanel(QWidget):
         подлежат. «Diff» открывает diff тем же сигналом, что и левый клик по
         строке; меню только сообщает выбор, Git-чтение запускает MainWindow.
         """
-        menu = QMenu(self)
-        diff_action = menu.addAction("Diff")
+        menu = ActionMenu(self)
+        diff_action = menu.command("Diff", glyph="diff")
         diff_action.setObjectName("commit_file_diff_action")
         diff_action.setEnabled(file_change is not None)
-        history_action = menu.addAction("История файла")
+        history_action = menu.command("История файла", glyph="history")
         history_action.setObjectName("commit_file_history_action")
         history_action.setEnabled(file_change is not None)
-        snapshot_action = menu.addAction("Открыть файл в коммите")
+        snapshot_action = menu.command("Открыть файл в коммите", glyph="file")
         snapshot_action.setObjectName("commit_snapshot_file_action")
         menu.setToolTipsVisible(True)
         source = self._current_commit

@@ -10,12 +10,12 @@ from collections.abc import Sequence
 
 from git_visualizer.presentation.widgets.action_feedback import show_action_feedback
 
+from git_visualizer.presentation.widgets.action_menu import ActionMenu
 from PySide6.QtCore import QPoint, QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (
     QDialog,
     QHeaderView,
     QLabel,
-    QMenu,
     QPushButton,
     QPlainTextEdit,
     QTreeWidget,
@@ -315,9 +315,9 @@ class GitOperationDialog(QDialog):
         if not self.mark_resolved_button.isEnabled():
             return
         path = self._item_path(item)
-        menu = QMenu(self)
-        edit = menu.addAction(self.edit_conflict_button.text())
-        mark = menu.addAction(_MARK_RESOLVED_TEXT)
+        menu = ActionMenu(self)
+        edit = menu.command(self.edit_conflict_button.text(), glyph="edit")
+        mark = menu.command(_MARK_RESOLVED_TEXT, glyph="check")
         chosen = menu.exec(self.conflicts_tree.viewport().mapToGlobal(position))
         if self._item_path(self.conflicts_tree.currentItem()) == path:
             if chosen is mark:

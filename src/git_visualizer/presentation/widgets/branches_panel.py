@@ -31,6 +31,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
+from git_visualizer.presentation.widgets.action_menu import ActionMenu
 from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
@@ -818,7 +819,7 @@ class BranchesPanel(QWidget):
 
     def _add_reveal_action(self, menu):
         if self.selected_branch is not None and self.selected_branch.commit_hash:
-            menu.addAction(self.reveal_branch_action)
+            menu.attach(self.reveal_branch_action, "graph")
 
     def show_ref_menu(self, ref_name, global_pos):
         for item in (*self._branch_items(), *self._tag_items()):
@@ -838,55 +839,57 @@ class BranchesPanel(QWidget):
 
     def _create_local_branch_context_menu(self) -> QMenu:
         """Контекстное меню локальной ветки."""
-        menu = QMenu(self.tree)
+        menu = ActionMenu(self.tree)
         menu.setObjectName("branches_local_context_menu")
         self._add_reveal_action(menu)
-        menu.addAction(self.switch_branch_action)
-        menu.addAction(self.compare_branches_action)
+        menu.attach(self.switch_branch_action, "switch")
+        menu.attach(self.compare_branches_action, "compare")
+        menu.addSeparator()
         menu.setToolTipsVisible(True)
         branch = self.selected_branch
         if branch is not None and not branch.is_remote and not branch.is_current:
-            menu.addAction(self.merge_branch_action)
+            menu.attach(self.merge_branch_action, "merge")
             reason = self.rebase_reason()
             allowed = self.merge_branch_action.isEnabled() and not reason
             self.rebase_action.setEnabled(allowed)
             self.rebase_action.setToolTip("" if allowed else reason or "Нужны две локальные ветки с коммитами.")
             menu.setToolTipsVisible(True)
-            menu.addAction(self.rebase_action)
+            menu.attach(self.rebase_action, "rebase", danger=True)
         if branch is not None and branch.is_current and not branch.is_remote:
             reason = self.lease_reason()
             allowed = self._loaded and not self._busy and bool(branch.commit_hash and branch.upstream) and not reason
             self.lease_action.setEnabled(allowed)
             self.lease_action.setToolTip("" if allowed else reason or "Нужны локальный HEAD и настроенный upstream. Проверьте настройку; при необходимости выполните Fetch вручную.")
             menu.setToolTipsVisible(True)
-            menu.addAction(self.lease_action)
-        menu.addAction(self.upstream_action)
+            menu.attach(self.lease_action, "force", danger=True)
+        menu.attach(self.upstream_action, "link")
         menu.addSeparator()
-        menu.addAction(self.rename_branch_action)
-        menu.addAction(self.delete_branch_action)
+        menu.attach(self.rename_branch_action, "edit")
+        menu.addSeparator()
+        menu.attach(self.delete_branch_action, "trash", danger=True)
         return menu
 
     def _create_remote_branch_context_menu(self) -> QMenu:
         """Контекстное меню remote-tracking ветки (решение 61)."""
-        menu = QMenu(self.tree)
+        menu = ActionMenu(self.tree)
         menu.setObjectName("branches_remote_context_menu")
         self._add_reveal_action(menu)
-        menu.addAction(self.track_branch_action)
-        menu.addAction(self.compare_branches_action)
+        menu.attach(self.track_branch_action, "create")
+        menu.attach(self.compare_branches_action, "compare")
         menu.setToolTipsVisible(True)
         menu.addSeparator()
-        menu.addAction(self.delete_branch_action)
+        menu.attach(self.delete_branch_action, "trash", danger=True)
         return menu
 
     def _create_tag_context_menu(self) -> QMenu:
         """Контекстное меню тега: переход к графу и действия над тегом."""
-        menu = QMenu(self.tree)
+        menu = ActionMenu(self.tree)
         menu.setObjectName("tags_context_menu")
-        menu.addAction(self.show_tag_on_graph_action)
+        menu.attach(self.show_tag_on_graph_action, "graph")
         menu.addSeparator()
-        menu.addAction(self.delete_tag_action)
-        menu.addAction(self.push_tag_action)
-        menu.addAction(self.delete_remote_tag_action)
+        menu.attach(self.delete_tag_action, "trash", danger=True)
+        menu.attach(self.push_tag_action, "push")
+        menu.attach(self.delete_remote_tag_action, "trash", danger=True)
         return menu
 
     def _show_context_menu(self, position: QPoint) -> None:

@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from math import cos, sin, pi, ceil
 from pathlib import PureWindowsPath
 
+from git_visualizer.presentation.widgets.action_menu import ActionMenu
 from PySide6.QtCore import QElapsedTimer, QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal, QSignalBlocker
 from PySide6.QtGui import (
     QAction, QBrush, QColor, QFont, QFontMetrics, QIcon, QKeySequence,
@@ -13,7 +14,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QAbstractItemView, QFrame, QHBoxLayout, QLabel, QListWidget,
-    QListWidgetItem, QMenu, QPushButton, QScrollArea, QSizePolicy,
+    QListWidgetItem, QPushButton, QScrollArea, QSizePolicy,
     QStyledItemDelegate, QStyle, QTabWidget, QToolButton, QToolTip, QVBoxLayout, QWidget,
 )
 
@@ -497,7 +498,7 @@ class StartScreen(QWidget):
         self.more_button.setAccessibleName("Другие действия")
         self.more_button.setFixedSize(45,40)
         self.more_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.more_menu = QMenu(self.more_button)
+        self.more_menu = ActionMenu(self.more_button)
         self.more_button.setMenu(self.more_menu)
         top = QHBoxLayout()
         top.setSpacing(10)
@@ -538,9 +539,9 @@ class StartScreen(QWidget):
         self.settings_button.clicked.connect(self.settings_requested)
         self.settings_button.hide()
         self._more_actions = [
-            (self.more_menu.addAction("Клонировать репозиторий…",self.clone_button.click),self.clone_button),
-            (self.more_menu.addAction("Создать репозиторий…",self.create_button.click),self.create_button),
-            (self.more_menu.addAction("Настройки…",self.settings_button.click),self.settings_button),
+            (self.more_menu.command("Клонировать репозиторий…",self.clone_button.click,glyph="clone"),self.clone_button),
+            (self.more_menu.command("Создать репозиторий…",self.create_button.click,glyph="create"),self.create_button),
+            (self.more_menu.command("Настройки…",self.settings_button.click,glyph="settings"),self.settings_button),
         ]
         self.more_menu.aboutToShow.connect(self._sync_menu)
         self._last_box = QWidget(self._card)
@@ -752,14 +753,14 @@ class StartScreen(QWidget):
         if not listing.isEnabled() or item is None:
             return
         listing.setCurrentItem(item)
-        menu = QMenu(listing)
+        menu = ActionMenu(listing)
         payload = item.data(_ROLE)
         entry = item.data(_STAR_ROLE)
-        open_action = menu.addAction("Открыть")
-        remove_action = menu.addAction("Убрать из избранных" if favorites else "Убрать из недавних")
+        open_action = menu.command("Открыть", glyph="open")
+        remove_action = menu.command("Убрать из избранных" if favorites else "Убрать из недавних", glyph="star" if favorites else "history")
         toggle_action = None
         if not favorites:
-            toggle_action = menu.addAction("Убрать из избранных" if isinstance(entry,FavoriteRepository) else "Добавить в избранные")
+            toggle_action = menu.command("Убрать из избранных" if isinstance(entry,FavoriteRepository) else "Добавить в избранные", glyph="star")
         chosen = menu.exec(listing.viewport().mapToGlobal(pos))
         menu.deleteLater()
         # A background identity scan can replace rows during the nested menu

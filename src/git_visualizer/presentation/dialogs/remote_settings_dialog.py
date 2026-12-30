@@ -16,6 +16,7 @@ from git_visualizer.presentation.widgets.window_style import BusyGuardedDialog, 
 
 from collections.abc import Iterable
 
+from git_visualizer.presentation.widgets.action_menu import ActionMenu
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -256,19 +257,19 @@ class RemoteSettingsDialog(BusyGuardedDialog):
         if self._busy:
             return
         item = self.table.itemAt(position)
-        menu = QMenu(self)
+        menu = ActionMenu(self)
         if item is None:
-            add_action = menu.addAction("Добавить…")
+            add_action = menu.command("Добавить…", glyph="create")
             chosen = self._exec_menu(menu, position)
             if chosen is add_action:
                 self._open_add_dialog()
             return
 
         self.table.selectRow(item.row())
-        edit_action = menu.addAction("Изменить…")
-        remove_action = menu.addAction("Удалить…")
+        edit_action = menu.command("Изменить…", glyph="edit")
+        remove_action = menu.command("Удалить…", glyph="trash", danger=True)
         menu.addSeparator()
-        close_action = menu.addAction("Закрыть")
+        close_action = menu.command("Закрыть", glyph="close")
         chosen = self._exec_menu(menu, position)
         if chosen is edit_action:
             self._open_edit_dialog()

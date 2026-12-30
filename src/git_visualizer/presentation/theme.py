@@ -7,12 +7,14 @@ LIGHT = dict(canvas="#f7f7ff", surface="#ffffff", raised="#f1f0fa", text="#19182
              muted="#55536d", line="#cac7de", accent="#5744c8", hover="#e9e5ff",
              selected="#dcd6ff", disabled="#838198", grid="#d7d4e5",
              add="#dff6e6", add_text="#165437", delete="#ffe5e9", delete_text="#842a3e",
-             hunk="#eeebff", hunk_text="#44349f", warning="#885009")
+             hunk="#eeebff", hunk_text="#44349f", warning="#885009",
+             danger="#b42338", danger_disabled="#a36a76")
 DARK = dict(canvas="#10101b", surface="#181824", raised="#212030", text="#eeedf7",
             muted="#b5b2c8", line="#454257", accent="#a697ff", hover="#353045",
             selected="#453966", disabled="#908c9f", grid="#302e41",
             add="#193729", add_text="#a5efba", delete="#472833", delete_text="#ffb5c6",
-            hunk="#2e2847", hunk_text="#d4c8ff", warning="#f4c976")
+            hunk="#2e2847", hunk_text="#d4c8ff", warning="#f4c976",
+            danger="#ff8e9f", danger_disabled="#b57b87")
 
 
 def colors():
@@ -71,6 +73,9 @@ def apply_theme(name):
         QMainWindow, QDialog, #start_screen, #workspace_page { background: %(canvas)s; color: %(text)s; }
         QToolTip, QMenu { background: %(surface)s; color: %(text)s; border: 1px solid %(line)s; padding: 4px; }
         QMenu::item { padding: 5px 18px; } QMenu::item:selected { background: %(selected)s; }
+        QMenu[gitActionMenu="true"] { background: %(surface)s; border: 1px solid %(line)s; border-radius: 8px; padding: 5px; }
+        QMenu[gitActionMenu="true"]::item { padding: 5px 24px 5px 12px; min-height: 18px; border-radius: 5px; }
+        QMenu[gitActionMenu="true"]::separator { height: 7px; margin: 0 6px; background: transparent; }
         QMenu::item:disabled, QPushButton:disabled, QToolButton:disabled { color: %(disabled)s; }
         QPushButton, QToolButton, QComboBox, QSpinBox { background: %(surface)s; color: %(text)s;
             border: 1px solid %(line)s; border-radius: 5px; padding: 4px 8px; }

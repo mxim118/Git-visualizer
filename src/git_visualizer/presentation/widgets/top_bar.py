@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from git_visualizer.presentation.theme import colors, toned_style
+from git_visualizer.presentation.widgets.action_menu import ActionMenu
 
 from collections.abc import Iterable
 
 from PySide6.QtCore import QPointF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
-    QMenu, QToolButton,
+    QToolButton,
     QComboBox,
     QFrame,
     QHBoxLayout,
@@ -258,8 +259,8 @@ class TopBar(QFrame):
         self.fetch_options_button.setFixedSize(26, 24)
         self.fetch_options_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.fetch_options_button.setStyleSheet("QToolButton {padding: 0;} QToolButton::menu-indicator {image:none;width:0;}")
-        fetch_menu = QMenu(self.fetch_options_button)
-        self.fetch_tags_action = fetch_menu.addAction("Fetch с тегами")
+        fetch_menu = ActionMenu(self.fetch_options_button)
+        self.fetch_tags_action = fetch_menu.command("Fetch с тегами", glyph="fetch")
         self.fetch_tags_action.setObjectName("fetch_tags_action")
         self.fetch_tags_action.triggered.connect(lambda _checked=False: self.fetch_requested.emit(True))
         self.fetch_options_button.setMenu(fetch_menu)
@@ -343,9 +344,10 @@ class TopBar(QFrame):
         options.setStyleSheet("QToolButton {font-size: 19px; padding: 2px;} QToolButton::menu-indicator {image:none;width:0;}")
         options.setAccessibleName("Действия репозитория")
         options.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        menu = QMenu(options)
-        items = [(b, menu.addAction(b.text(), b.click)) for b in
-                 (self.refresh_button,self.remote_settings_button,self.identity_settings_button,self.close_button)]
+        menu = ActionMenu(options)
+        items = [(b, menu.command(b.text(), b.click, glyph=glyph)) for b, glyph in
+                 ((self.refresh_button,"refresh"),(self.remote_settings_button,"link"),
+                  (self.identity_settings_button,"identity"),(self.close_button,"close"))]
         def sync_actions():
             for button, action in items:
                 action.setEnabled(button.isEnabled())

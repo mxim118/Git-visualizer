@@ -1,9 +1,10 @@
 """One Actions menu and layout-independent, focus-safe dispatch for the shell."""
 from PySide6.QtCore import QEvent, QObject, QTimer, Qt
 from PySide6.QtGui import QAction, QKeyEvent, QKeySequence
+from git_visualizer.presentation.widgets.action_menu import ActionMenu
 from PySide6.QtWidgets import (
     QAbstractSpinBox, QApplication, QComboBox, QLineEdit, QPlainTextEdit,
-    QTextEdit, QWidget, QMenu,
+    QTextEdit, QWidget,
 )
 
 
@@ -87,11 +88,15 @@ class ActionRegistry(QObject):
         self.actions = {}
         self._dispatching = False
         self._closed = False
-        self.menu = QMenu("Действия",host)
+        self.menu = ActionMenu("Действия",host)
         host.menuBar().hide()
         self.menu.setObjectName("actions_menu")
+        icons = dict(open="open", close="close", next="next", previous="previous",
+                     refresh="refresh", search="search", favorite="star", worktrees="worktree",
+                     submodules="submodule", git_config="settings", root_ignore="ignore",
+                     lfs="lfs", settings="settings", journal="journal")
         for key, title, shortcut in _ACTIONS:
-            if key == "settings":
+            if key in {"refresh", "worktrees", "settings"}:
                 self.menu.addSeparator()
             action = QAction(title, self.menu)
             action.setObjectName(f"action_{key}")
@@ -101,7 +106,7 @@ class ActionRegistry(QObject):
                 action.setAutoRepeat(False)
                 action.setShortcutVisibleInContextMenu(True)
             action.triggered.connect(lambda _checked=False, name=key: self.execute(name))
-            self.menu.addAction(action)
+            self.menu.attach(action, icons[key])
             self.actions[key] = action
         self._sync_timer = QTimer(self)
         self._sync_timer.setSingleShot(True)
@@ -132,7 +137,7 @@ class ActionRegistry(QObject):
             return
         _tip(pane.start_screen.open_button, "Ctrl+O")
         pane.start_screen.more_menu.addSeparator()
-        pane.start_screen.more_menu.addAction(self.actions["journal"])
+        pane.start_screen.more_menu.attach(self.actions["journal"], "journal")
         pane.start_screen.more_menu.aboutToShow.connect(self.sync)
         # Keep the repository toolbar's four local operations separate.
         self._pane_tips(pane)

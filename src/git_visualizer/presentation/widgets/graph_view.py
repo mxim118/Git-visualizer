@@ -10,6 +10,7 @@ from bisect import bisect_left, bisect_right
 import html
 from math import ceil, floor
 from git_visualizer.presentation.theme import colors
+from git_visualizer.presentation.widgets.action_menu import ActionMenu
 from git_visualizer.presentation.widgets.graph_map import GraphMap
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -818,15 +819,15 @@ class GraphView(QGraphicsView):
 
     def build_commit_menu(self, commit_hash: str) -> QMenu:
         """Создаёт контекстные действия для узла коммита."""
-        menu = QMenu(self)
+        menu = ActionMenu(self)
         menu.setToolTipsVisible(True)
-        choose_action = menu.addAction("Выбрать как A")
+        choose_action = menu.command("Выбрать как A", glyph="base")
         choose_action.setObjectName("graph_choose_compare_base")
         choose_action.triggered.connect(
             lambda _checked=False, h=commit_hash: self.compare_base_requested.emit(h)
         )
 
-        compare_action = menu.addAction("Сравнить с A")
+        compare_action = menu.command("Сравнить с A", glyph="compare")
         compare_action.setObjectName("graph_compare_with_base")
         compare_action.setEnabled(
             self._compare_base_hash is not None
@@ -846,35 +847,36 @@ class GraphView(QGraphicsView):
         if commit is not None or commit_hash == self._amend_head:
             menu.addSeparator()
         if commit_hash == self._amend_head:
-            amend_action = menu.addAction("Изменить последний коммит (Amend)")
+            amend_action = menu.command("Изменить последний коммит (Amend)", glyph="edit", danger=True)
             amend_action.setObjectName("graph_amend_commit")
             amend_action.setEnabled(self._amend_enabled)
             amend_action.triggered.connect(
                 lambda _checked=False, h=commit_hash: self.amend_requested.emit(h)
             )
         if commit is not None:
-            tree = menu.addAction("Дерево коммита…")
+            tree = menu.command("Дерево коммита…", glyph="tree")
             tree.setObjectName("graph_repository_tree")
             tree.triggered.connect(lambda _checked=False, h=commit.hash: self.tree_requested.emit(h))
-            reset = menu.addAction("Сбросить текущую ветку сюда…")
+            menu.addSeparator()
+            reset = menu.command("Сбросить текущую ветку сюда…", glyph="reset", danger=True)
             reset.setObjectName("graph_reset_commit")
             reason = self.reset_block_reason()
             reset.setEnabled(not reason)
             reset.setToolTip(reason)
             reset.triggered.connect(lambda: self.reset_requested.emit(commit.hash))
-            interactive = menu.addAction("Интерактивно переписать коммиты после этого…")
+            interactive = menu.command("Интерактивно переписать коммиты после этого…", glyph="rebase", danger=True)
             interactive.setObjectName("graph_interactive_rebase")
             interactive_reason = self.interactive_rebase_reason()
             interactive.setEnabled(not interactive_reason)
             interactive.setToolTip(interactive_reason)
             interactive.triggered.connect(lambda: self.interactive_rebase_requested.emit(commit.hash))
-            bisect = menu.addAction("Поиск проблемного коммита (Bisect)…")
+            bisect = menu.command("Поиск проблемного коммита (Bisect)…", glyph="bisect")
             bisect.setObjectName("graph_bisect")
             bisect_reason = self.bisect_reason()
             bisect.setEnabled(not bisect_reason)
             bisect.setToolTip(bisect_reason)
             bisect.triggered.connect(lambda: self.bisect_requested.emit(commit.hash))
-            action = menu.addAction("Отменить коммит (Revert)")
+            action = menu.command("Отменить коммит (Revert)", glyph="apply")
             action.setObjectName("graph_revert_commit")
             reason = self._revert_disabled_reason
             if commit.is_root:
@@ -892,7 +894,7 @@ class GraphView(QGraphicsView):
         return menu
 
     def _add_cherry_pick_action(self, menu: QMenu, commit: Commit) -> None:
-        action = menu.addAction("Применить коммит к текущей ветке (Cherry-pick)")
+        action = menu.command("Применить коммит к текущей ветке (Cherry-pick)", glyph="merge")
         action.setObjectName("graph_cherry_pick_commit")
         action.setEnabled(False)
         action.setToolTip("Проверяется доступность Cherry-pick…")
@@ -1050,8 +1052,8 @@ class GraphView(QGraphicsView):
         super().mouseReleaseEvent(event)
 
     def build_background_menu(self) -> QMenu:
-        menu = QMenu(self)
-        menu.addAction("Журнал HEAD", self.reflog_requested.emit)
+        menu = ActionMenu(self)
+        menu.command("Журнал HEAD", self.reflog_requested.emit, glyph="journal")
         return menu
 
     def contextMenuEvent(self, event) -> None:  # noqa: N802 (Qt API)
