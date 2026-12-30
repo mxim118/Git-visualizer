@@ -25,6 +25,7 @@ from git_visualizer.domain.models.favorite_repository import (
 )
 from git_visualizer.domain.models.git_journal import GitCommandJournal
 from git_visualizer.presentation.dialogs.git_journal_dialog import GitJournalDialog
+from git_visualizer.presentation.dialogs.repository_chooser import RepositoryChooser
 from git_visualizer.presentation.controllers.repository_controller import RepositoryController
 from git_visualizer.presentation.settings import AppSettings, normalize_path_key
 from git_visualizer.presentation.error_texts import user_message
@@ -79,6 +80,7 @@ class TabbedMainWindow(QMainWindow):
         self._drop_progress: DropProgress | None = None
         self._drop_feedback = ""
         self._choosing_repository = False
+        self._repository_chooser: RepositoryChooser | None = None
         self._closing_requested = False
         self._accepted_close = False
         self._probe = controller_factory()
@@ -338,6 +340,8 @@ class TabbedMainWindow(QMainWindow):
         for pane in [*self._tabs, self._start_pane]:
             if pane is not None:
                 pane.start_screen.set_recent_repositories(paths)
+        if self._repository_chooser is not None:
+            self._repository_chooser.set_recent_repositories(paths)
 
     def sync_favorites(self, *, check=False) -> None:
         entries = self._settings.favorite_repositories()
@@ -345,6 +349,8 @@ class TabbedMainWindow(QMainWindow):
         for pane in [*self._tabs, self._start_pane]:
             if pane is not None:
                 pane.start_screen.set_favorite_repositories(entries, self._favorite_unavailable)
+        if self._repository_chooser is not None:
+            self._repository_chooser.set_favorite_repositories(entries,self._favorite_unavailable)
         self.action_registry.sync()
         if (check and entries and self._active is self._start_pane and not self._closing_requested
                 and self._favorite_scan is None):
@@ -432,11 +438,25 @@ class TabbedMainWindow(QMainWindow):
             return
         self._add_verified_favorite(location, pane.controller.verify_opened_directories)
 
-    def request_add_recent_favorite(self, owner, path: str) -> bool:
-        """Pin a verified Recent without adopting a candidate or opening a tab."""
-        if owner is not self._active or owner is not self._start_pane or path not in self._settings.recent_repositories():
+    def request_add_recent_favorite(self, owner, path: str, *, chooser=None) -> bool:
+        """Pin a verified Recent from the launcher or its modal chooser; never adopt."""
+        def owner_current():
+            if self._closing_requested or owner is not self._active:
+                return False
+            if chooser is None:
+                return owner is self._start_pane
+            return (chooser is self._repository_chooser and self._choosing_repository
+                    and chooser.isVisible() and owner in self._tabs and owner not in self._pending_closes)
+
+        if not owner_current() or path not in self._settings.recent_repositories():
             return False
-        if not self.can_choose_repository() or QApplication.activeModalWidget() is not None:
+        modal = QApplication.activeModalWidget()
+        if chooser is None:
+            allowed = self.can_choose_repository() and modal is None
+        else:
+            allowed = (modal is chooser and not self._pending_open and not self.drop_in_progress
+                       and not self._waiting_for_first_workspace())
+        if not allowed:
             owner.action_problem("Дождитесь окончания операции и повторите.")
             return False
         if self._settings.favorite_for_path(path) is not None:
@@ -448,7 +468,7 @@ class TabbedMainWindow(QMainWindow):
 
         def deliver(result, *, failed=False):
             self._finish_open()
-            if self._closing_requested or owner is not self._active or owner is not self._start_pane:
+            if not owner_current():
                 return
             if path not in self._settings.recent_repositories():
                 return
@@ -575,19 +595,53 @@ class TabbedMainWindow(QMainWindow):
         return button.isEnabled()
 
     def choose_repository(self) -> None:
-        if not self.can_choose_repository():
+        if not self.can_choose_repository() or QApplication.activeModalWidget() is not None:
             return
+        owner = self._active
         self._choosing_repository = True
         self.action_registry.sync()
+        choice = None
         try:
-            path = QFileDialog.getExistingDirectory(
-                self, "Выберите папку Git-репозитория", str(Path.home())
-            )
+            if owner in self._tabs:
+                # The modal picker is only a view of saved records, not an
+                # opening or a new tab. Do not scan favorites or run Git here.
+                dialog = RepositoryChooser(owner)
+                self._repository_chooser = dialog
+                dialog.set_recent_repositories(self._settings.recent_repositories())
+                dialog.set_favorite_repositories(self._settings.favorite_repositories(),self._favorite_unavailable)
+                dialog.favorite_add_requested.connect(
+                    lambda path: self.request_add_recent_favorite(owner,path,chooser=dialog))
+                dialog.favorite_remove_requested.connect(self.remove_favorite)
+                dialog.recent_remove_requested.connect(owner._forget_recent_repository)
+                try:
+                    if dialog.exec() != RepositoryChooser.DialogCode.Accepted:
+                        return
+                    choice = dialog.choice
+                finally:
+                    self._repository_chooser = None
+                    dialog.deleteLater()
+                if choice is None or self._closing_requested or self._active is not owner:
+                    return
+
+            if choice is None or choice[0] == "browse":
+                path = QFileDialog.getExistingDirectory(
+                    self, "Выберите папку Git-репозитория", str(Path.home())
+                )
+                choice = ("path",path) if path else None
         finally:
             self._choosing_repository = False
             self.action_registry.sync()
-        if path:
-            self.request_open(path)
+        if choice is None or self._closing_requested or self._active is not owner:
+            return
+        if choice[0] == "favorite":
+            self.request_open_favorite(choice[1])
+        elif choice[0] == "recent":
+            if choice[1] not in self._settings.recent_repositories():
+                self._open_problem("Этой записи больше нет в недавних. Выберите актуальную запись.")
+                return
+            owner._open_recent_repository(choice[1])
+        else:
+            self.request_open(choice[1])
 
     def request_open_favorite(self, entry: FavoriteRepository) -> bool:
         if entry not in self._settings.favorite_repositories():
@@ -746,6 +800,8 @@ class TabbedMainWindow(QMainWindow):
     def _sync_open_controls(self) -> None:
         enabled = not (self._waiting_for_first_workspace() or self._pending_open or self.drop_in_progress or self._closing_requested)
         self.plus_button.setEnabled(enabled)
+        if self._repository_chooser is not None:
+            self._repository_chooser.set_open_enabled(enabled)
         if self._start_pane and not self._closing_requested:
             start=self._start_pane.start_screen
             start.set_open_enabled(enabled)

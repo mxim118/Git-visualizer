@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QLineEdit
 from git_visualizer.infrastructure.git.git_repository import GitRepository
 from git_visualizer.presentation.dialogs.settings_dialog import SettingsDialog
 from .test_gui_main_flow import wait_until
-from .test_repository_tabs import ui_open, window
+from .test_repository_tabs import browse_repository_chooser, ui_open, window
 
 CTRL = Qt.KeyboardModifier.ControlModifier
 SHIFT = Qt.KeyboardModifier.ShiftModifier
@@ -75,6 +75,7 @@ def test_start_menu_and_real_open_switch_refresh_search_routes(window, qt_app, m
     assert not actions["next"].isEnabled() and not actions["previous"].isEnabled()
     QTest.keyClick(graph_a,Qt.Key.Key_Tab,CTRL)
     assert win.active_pane is a
+    QTimer.singleShot(0,browse_repository_chooser)
     press_ru(graph_a,"щ")
     wait_until(qt_app,lambda: win.tab_count==2 and win.active_pane.workspace_page.workspace_data is not None
                and not win.active_pane.controller.active_task_names(),timeout=45)
@@ -162,6 +163,7 @@ def test_input_modal_repeat_and_close_draft_protection(window,qt_app,monkeypatch
     QTest.keyClick(dialog,Qt.Key.Key_Escape)
     wait_until(qt_app,lambda: QApplication.activeModalWidget() is None,timeout=10)
     focus(graph,qt_app)
+    QTimer.singleShot(0,browse_repository_chooser)
     QTest.keyClick(graph,Qt.Key.Key_O,CTRL)
     for _ in range(5):
         press_ru(graph,"щ",repeat=True)

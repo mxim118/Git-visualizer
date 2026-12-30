@@ -5,7 +5,9 @@ from pathlib import Path
 import os
 
 import pytest
-from PySide6.QtWidgets import QFileDialog
+from PySide6.QtCore import QTimer, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QFileDialog
 from git_visualizer.application.errors import RepositoryLocationChangedError
 from git_visualizer.application.services.repository_service import RepositoryService
 from git_visualizer.infrastructure.git.git_repository import GitRepository
@@ -13,6 +15,7 @@ from git_visualizer.infrastructure.git.git_runner import GitRunner
 from git_visualizer.main import build_main_window
 from git_visualizer.presentation.windows.main_window import MainWindow as RepositoryPane
 from git_visualizer.presentation.dialogs.clone_repository_dialog import CloneRepositoryDialog
+from git_visualizer.presentation.dialogs.repository_chooser import RepositoryChooser
 from git_visualizer.presentation.windows import tabbed_main_window as tabs_module
 from .test_gui_main_flow import wait_until
 
@@ -70,14 +73,63 @@ def window(qt_app, app_settings, monkeypatch):
     wait_until(qt_app, lambda: not win.isVisible(), timeout=60)
 
 
+def browse_repository_chooser():
+    chooser = QApplication.activeModalWidget()
+    assert isinstance(chooser, RepositoryChooser)
+    chooser.browse_button.click()
+
+
 def ui_open(win, qt_app, monkeypatch, path, count, *, wait_loaded=True):
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a: str(path))
     button = win.plus_button if win.tab_count else win.active_pane.start_screen.open_button
+    if win.tab_count:
+        QTimer.singleShot(0,browse_repository_chooser)
     button.click()
     wait_until(qt_app, lambda: not win._pending_open and win.tab_count == count, timeout=40)
     if wait_loaded:
         wait_until(qt_app, lambda: win.active_pane.workspace_page.workspace_data is not None
                    and not win.active_pane.controller.active_task_names(), timeout=40)
+
+
+def test_secondary_chooser_can_cancel_without_probe_and_open_recent(
+    window, qt_app, app_settings, monkeypatch, make_repo
+):
+    win, errors = window
+    first, second = make_repo("chooser-first"), make_repo("chooser-second")
+    ui_open(win, qt_app, monkeypatch, first, 1)
+    first_pane = win.active_pane
+    app_settings.add_recent_repository(str(second))
+    app_settings.sync()
+    win.sync_recents()
+    original_revision = win.git_journal.snapshot()[0]
+    seen = []
+    def cancel():
+        dialog = QApplication.activeModalWidget()
+        seen.append(isinstance(dialog,RepositoryChooser))
+        if dialog is not None:
+            dialog.reject()
+    QTimer.singleShot(0,cancel)
+    win.plus_button.click()
+    assert seen == [True] and win.active_pane is first_pane and win.tab_count == 1
+    assert win.git_journal.snapshot()[0] == original_revision
+    def open_recent():
+        dialog = QApplication.activeModalWidget()
+        if not isinstance(dialog,RepositoryChooser):
+            if dialog is not None:
+                dialog.reject()
+            return
+        listing = dialog.recent_list
+        item = next((listing.item(i) for i in range(listing.count())
+                     if Path(listing.item(i).data(Qt.ItemDataRole.UserRole)) == second),None)
+        if item is None:
+            dialog.reject()
+            return
+        rect = listing.visualItemRect(item)
+        QTest.mouseClick(listing.viewport(),Qt.MouseButton.LeftButton,pos=rect.center())
+    QTimer.singleShot(0,open_recent)
+    win.plus_button.click()
+    wait_until(qt_app,lambda:win.tab_count==2 and not win._pending_open,timeout=40)
+    assert win.active_pane.controller.repository.path == second and not errors
 
 
 def test_tabs_open_via_buttons_preserve_context_deduplicate_and_close(

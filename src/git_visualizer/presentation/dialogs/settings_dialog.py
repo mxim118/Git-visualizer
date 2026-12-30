@@ -160,7 +160,7 @@ class SettingsDialog(QDialog):
         remotes = auto_fetch_remotes or ()
         existing = auto_fetch_record
         has_remote = bool(remotes)
-        self.auto_fetch_check = SettingSwitch("Автоматически получать обновления", general)
+        self.auto_fetch_check = SettingSwitch("Автоматически получать обновления (Fetch)", general)
         self.auto_fetch_check.setObjectName("auto_fetch_enabled")
         self.auto_fetch_check.setChecked(bool(existing and existing.remote in remotes))
         self.auto_fetch_check.setEnabled(has_remote)

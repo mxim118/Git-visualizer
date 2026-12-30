@@ -106,12 +106,13 @@ class _RepositoryRow(QStyledItemDelegate):
         painter.restore()
 
 
-class _RepositoryList(QListWidget):
+class RepositoryList(QListWidget):
+    """The same repository rows and star interactions on Start and in the chooser."""
     trailing_open = Signal(object)
     favorite_remove = Signal(object)
     favorite_add = Signal(str)
 
-    def __init__(self, parent):
+    def __init__(self, parent, *, compact=True):
         super().__init__(parent)
         self.setItemDelegate(_RepositoryRow(self))
         self._pressed_star = None
@@ -121,7 +122,83 @@ class _RepositoryList(QListWidget):
         self.setMouseTracking(True)
         self.setUniformItemSizes(True)
         self.setFrameShape(QFrame.Shape.NoFrame)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding,
+                           QSizePolicy.Policy.Fixed if compact else QSizePolicy.Policy.Expanding)
+
+    def set_recent_paths(self, paths, favorites_by_path):
+        selected = self.currentItem().data(_ROLE) if self.currentItem() else None
+        with QSignalBlocker(self):
+            self.clear()
+            for path in paths:
+                item = QListWidgetItem(_repository_label(path))
+                item.setData(_ROLE,path)
+                item.setData(_STAR_ROLE,favorites_by_path.get(normalize_path_key(path)))
+                item.setData(Qt.ItemDataRole.AccessibleDescriptionRole,_display(path))
+                self.addItem(item)
+                if path == selected:
+                    self.setCurrentItem(item)
+            if paths and self.currentItem() is None:
+                self.setCurrentRow(0)
+
+    def set_recent_favorites(self, favorites_by_path):
+        for i in range(self.count()):
+            item = self.item(i)
+            item.setData(_STAR_ROLE,favorites_by_path.get(normalize_path_key(item.data(_ROLE))))
+
+    def set_favorite_entries(self, entries, unavailable):
+        selected = self.currentItem().data(_ROLE) if self.currentItem() else None
+        with QSignalBlocker(self):
+            self.clear()
+            for entry in entries:
+                reason = unavailable.get(entry)
+                if entry.location is None or not entry.openable_path:
+                    reason = reason or "Идентичность не подтверждена."
+                path = _display(entry.path)
+                item = QListWidgetItem(("Недоступно — " if reason else "")+_repository_label(path))
+                item.setData(_ROLE,entry)
+                item.setData(_STAR_ROLE,entry)
+                item.setData(_WARN_ROLE,bool(reason))
+                item.setData(Qt.ItemDataRole.AccessibleDescriptionRole,path)
+                if reason:
+                    item.setToolTip(reason)
+                self.addItem(item)
+                if entry == selected:
+                    self.setCurrentItem(item)
+            if entries and self.currentItem() is None:
+                self.setCurrentRow(0)
+
+    def refresh_appearance(self):
+        self.setStyleSheet("QListView {font-size: 16px; background: transparent; border: 0;}")
+        self.viewport().update()
+
+    def show_history_menu(self, pos, *, favorites, remove):
+        item = self.itemAt(pos)
+        if not self.isEnabled() or item is None:
+            return
+        self.setCurrentItem(item)
+        menu = ActionMenu(self)
+        payload = item.data(_ROLE)
+        entry = item.data(_STAR_ROLE)
+        open_action = menu.command("Открыть", glyph="open")
+        remove_action = menu.command("Убрать из избранных" if favorites else "Убрать из недавних",
+                                     glyph="star" if favorites else "history")
+        toggle_action = None
+        if not favorites:
+            toggle_action = menu.command("Убрать из избранных" if isinstance(entry,FavoriteRepository)
+                                         else "Добавить в избранные", glyph="star")
+        chosen = menu.exec(self.viewport().mapToGlobal(pos))
+        menu.deleteLater()
+        # A background identity scan can replace rows during the nested menu
+        # loop. Never dereference the old item or act on a different row.
+        current = self.currentItem()
+        if chosen is None or not self.isEnabled() or current is None or current.data(_ROLE) != payload:
+            return
+        if chosen is open_action:
+            self.itemActivated.emit(current)
+        elif chosen is remove_action:
+            remove()
+        elif chosen is toggle_action and current.data(_STAR_ROLE) == entry:
+            self.toggle_star(current)
 
     def _star_item(self, point):
         item = self.itemAt(point)
@@ -190,6 +267,12 @@ class _RepositoryList(QListWidget):
             event.accept()
             return
         super().keyPressEvent(event)
+
+
+def style_repository_history_tabs(tabs, *, compact=False):
+    c = colors()
+    tabs.setStyleSheet("QTabWidget::pane { border:0; } QTabBar::tab { background: transparent; color: %s; font-size: %dpx; padding: 7px 16px 7px 2px; margin-right:12px; } QTabBar::tab:selected {font-weight:600; color:%s;} QTabBar::tab:disabled {color:%s;} QListView {background: transparent; border:0;}" %
+                       (c["muted"],16 if compact else 18,c["text"],c["disabled"]))
 
 
 class _ElidedLabel(QLabel):
@@ -657,12 +740,11 @@ class StartScreen(QWidget):
         for b in (self.last_project,self.clone_button,self.create_button):
             b.setStyleSheet("QPushButton { background: transparent; border: 0; color: %s; font-size: 15px; font-weight: 500; padding: 5px 3px; } QPushButton:enabled:hover, QPushButton:enabled:focus { background: %s; border-radius: 5px; } QPushButton:disabled {color: %s;}"%(c["accent"],c["hover"],c["disabled"]))
         self.empty_open_button.setStyleSheet("QPushButton {background: %s; border: 0; color: %s; font-size: 14px; font-weight: 500; padding: 7px 10px; border-radius: 6px;} QPushButton:enabled:hover, QPushButton:enabled:focus {background: %s;} QPushButton:disabled {color: %s;}"%(c["selected"],c["text"],c["hover"],c["disabled"]))
-        self.lists.setStyleSheet("QTabWidget::pane { border:0; } QTabBar::tab { background: transparent; color: %s; font-size: 18px; padding: 7px 16px 7px 2px; margin-right:12px; } QTabBar::tab:selected {font-weight:600; color:%s;} QTabBar::tab:disabled {color:%s;} QListView {background: transparent; border:0;}"%(c["muted"],c["text"],c["disabled"]))
+        style_repository_history_tabs(self.lists)
         self._card.update()
         self._graph.update()
         for listing in (self.recent_list,self.favorite_list):
-            listing.setStyleSheet("QListView {font-size: 16px; background: transparent; border: 0;}")
-            listing.viewport().update()
+            listing.refresh_appearance()
         self._update_list_heights()
 
     def _sync_menu(self):
@@ -712,7 +794,7 @@ class StartScreen(QWidget):
     def _make_section(self, favorites):
         section = QWidget(self)
         section.setObjectName("favorite_section" if favorites else "recent_section")
-        listing = _RepositoryList(section)
+        listing = RepositoryList(section)
         listing.setObjectName("favorite_repositories_list" if favorites else "recent_repositories_list")
         listing.setAccessibleName("Избранные репозитории" if favorites else "Недавние репозитории")
         activation = self._on_favorite_activated if favorites else self._on_recent_item_activated
@@ -752,31 +834,8 @@ class StartScreen(QWidget):
         return section,listing
 
     def _row_menu(self, listing, pos, favorites):
-        item = listing.itemAt(pos)
-        if not listing.isEnabled() or item is None:
-            return
-        listing.setCurrentItem(item)
-        menu = ActionMenu(listing)
-        payload = item.data(_ROLE)
-        entry = item.data(_STAR_ROLE)
-        open_action = menu.command("Открыть", glyph="open")
-        remove_action = menu.command("Убрать из избранных" if favorites else "Убрать из недавних", glyph="star" if favorites else "history")
-        toggle_action = None
-        if not favorites:
-            toggle_action = menu.command("Убрать из избранных" if isinstance(entry,FavoriteRepository) else "Добавить в избранные", glyph="star")
-        chosen = menu.exec(listing.viewport().mapToGlobal(pos))
-        menu.deleteLater()
-        # A background identity scan can replace rows during the nested menu
-        # loop. Never dereference the old item or act on a different row.
-        current = listing.currentItem()
-        if chosen is None or not listing.isEnabled() or current is None or current.data(_ROLE) != payload:
-            return
-        if chosen is open_action:
-            listing.itemActivated.emit(current)
-        elif chosen is remove_action:
-            (self._remove_favorite if favorites else self._remove_recent)()
-        elif chosen is toggle_action and current.data(_STAR_ROLE) == entry:
-            listing.toggle_star(current)
+        listing.show_history_menu(pos, favorites=favorites,
+                                  remove=self._remove_favorite if favorites else self._remove_recent)
 
     def _update_actions(self,favorites):
         listing = self.favorite_list if favorites else self.recent_list
@@ -791,8 +850,6 @@ class StartScreen(QWidget):
 
     def set_recent_repositories(self, paths: Sequence[str]):
         paths = tuple(path for path in paths if path.strip())
-        item = self.recent_list.currentItem()
-        selected = item.data(_ROLE) if item else None
         self._last_path = paths[0] if paths else None
         had_recent = self._has_recent
         self._has_recent = bool(paths)
@@ -800,18 +857,7 @@ class StartScreen(QWidget):
             self._last_name.set_full_text(_repository_label(self._last_path))
             self._last_location.set_full_text(_display(self._last_path))
             self.last_project.setToolTip(self._last_path)
-        with QSignalBlocker(self.recent_list):
-            self.recent_list.clear()
-            for path in paths:
-                item = QListWidgetItem(_repository_label(path))
-                item.setData(_ROLE,path)
-                item.setData(_STAR_ROLE,self._favorites_by_path.get(normalize_path_key(path)))
-                item.setData(Qt.ItemDataRole.AccessibleDescriptionRole,_display(path))
-                self.recent_list.addItem(item)
-                if path == selected:
-                    self.recent_list.setCurrentItem(item)
-            if paths and self.recent_list.currentItem() is None:
-                self.recent_list.setCurrentRow(0)
+        self.recent_list.set_recent_paths(paths,self._favorites_by_path)
         self._update_actions(False)
         self._update_layout()
         if paths and not had_recent and not self._has_favorites:
@@ -820,31 +866,9 @@ class StartScreen(QWidget):
     def set_favorite_repositories(self, entries: Sequence[FavoriteRepository], unavailable=None):
         unavailable = unavailable or {}
         self._favorites_by_path = {normalize_path_key(entry.path):entry for entry in entries}
-        for i in range(self.recent_list.count()):
-            item = self.recent_list.item(i)
-            item.setData(_STAR_ROLE,self._favorites_by_path.get(normalize_path_key(item.data(_ROLE))))
+        self.recent_list.set_recent_favorites(self._favorites_by_path)
         self._has_favorites = bool(entries)
-        selected_item = self.favorite_list.currentItem()
-        selected = selected_item.data(_ROLE) if selected_item else None
-        with QSignalBlocker(self.favorite_list):
-            self.favorite_list.clear()
-            for entry in entries:
-                reason = unavailable.get(entry)
-                if entry.location is None or not entry.openable_path:
-                    reason = reason or "Идентичность не подтверждена."
-                path = _display(entry.path)
-                item = QListWidgetItem(("Недоступно — " if reason else "")+_repository_label(path))
-                item.setData(_ROLE,entry)
-                item.setData(_STAR_ROLE,entry)
-                item.setData(_WARN_ROLE,bool(reason))
-                item.setData(Qt.ItemDataRole.AccessibleDescriptionRole,path)
-                if reason:
-                    item.setToolTip(reason)
-                self.favorite_list.addItem(item)
-                if entry == selected:
-                    self.favorite_list.setCurrentItem(item)
-            if entries and self.favorite_list.currentItem() is None:
-                self.favorite_list.setCurrentRow(0)
+        self.favorite_list.set_favorite_entries(entries,unavailable)
         self.favorite_empty.setVisible(not entries)
         self.favorite_list.setVisible(bool(entries))
         self._update_actions(True)

@@ -274,7 +274,13 @@ def open_repo(win,path,label,expected,fixture=None,dirty=False):
         if not args.diagnostic:
             assert win.refresh_coordinator.enabled
         return True
-    measure(label,button.click,ready,oracle,timeout=150)
+    def choose_and_open():
+        if prior and hasattr(win,"_repository_chooser"):
+            # Secondary openings now have the same recent/favorite chooser as
+            # production. Exercise its native folder-picker continuation.
+            QTimer.singleShot(0,lambda:win._repository_chooser.browse_button.click())
+        button.click()
+    measure(label,choose_and_open,ready,oracle,timeout=150)
     return win.active_pane
 def close(win):
     wait(lambda:drained(win),timeout=120)
