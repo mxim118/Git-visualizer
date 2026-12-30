@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from math import cos, sin, pi
 from pathlib import PureWindowsPath
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal, QSignalBlocker
+from PySide6.QtCore import QElapsedTimer, QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal, QSignalBlocker
 from PySide6.QtGui import (
     QAction, QBrush, QColor, QFont, QFontMetrics, QIcon, QKeySequence,
     QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QRadialGradient,
@@ -237,13 +237,38 @@ class _StartCard(QFrame):
 
 
 class _StartGraph(QWidget):
-    """Static start-screen illustration only, intentionally not repository history."""
+    """Decorative launcher graph; pulses indicate a real pending operation, not history."""
 
     def __init__(self, parent):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Expanding)
         self.setMinimumSize(125,94)
+        self._loading = False
+        self._clock = QElapsedTimer()
+        self._timer = QTimer(self)
+        self._timer.setInterval(32)
+        self._timer.timeout.connect(self.update)
+
+    def set_loading(self, loading):
+        if self._loading != loading:
+            self._loading = loading
+            if loading:
+                self._clock.start()
+        if loading and self.isVisible():
+            if not self._timer.isActive():
+                self._timer.start()
+        else:
+            self._timer.stop()
+        self.update()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.set_loading(self._loading)
+
+    def hideEvent(self, event):
+        self._timer.stop()
+        super().hideEvent(event)
 
     def paintEvent(self, event):
         p = QPainter(self)
@@ -286,6 +311,42 @@ class _StartGraph(QWidget):
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(highlight if i in (2,4) else accent)
                 p.drawEllipse(point,4.7 if i in (2,4) else 4,4.7 if i in (2,4) else 4)
+            if self._loading and self._clock.isValid():
+                spine = QPainterPath(pts[0])
+                spine.lineTo(pts[5])
+                fork = QPainterPath(pts[0])
+                fork.lineTo(pts[1])
+                fork.connectPath(branch)
+                distance = (self._clock.elapsed()%2350)/2350 * (max(spine.length(),fork.length())+40)-20
+                # The two pulses travel together until the junction, then
+                # follow each exact path at equal speed; never cut a curve.
+                seen = set()
+                for route in (spine,fork):
+                    length = route.length()
+                    for trail, radius, alpha in ((20,6,40),(10,10,75),(0,17,180)):
+                        d = distance-trail
+                        if not 0 <= d <= length:
+                            continue
+                        point = route.pointAtPercent(route.percentAtLength(d))
+                        key = (round(point.x()),round(point.y()),trail)
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        fade = min(1,d/12,(length-d)/12)
+                        tint = QColor(highlight)
+                        glow = QRadialGradient(point,radius)
+                        tint.setAlpha(round(alpha*fade))
+                        glow.setColorAt(0,tint)
+                        tint.setAlpha(0)
+                        glow.setColorAt(1,tint)
+                        p.setPen(Qt.PenStyle.NoPen)
+                        p.setBrush(glow)
+                        p.drawEllipse(point,radius,radius)
+                        if trail==0:
+                            core = QColor(highlight.lighter(145) if c["canvas"]=="#10101b" else accent)
+                            core.setAlpha(round(245*fade))
+                            p.setBrush(core)
+                            p.drawEllipse(point,3.8,3.8)
         finally:
             p.end()
 
@@ -503,6 +564,7 @@ class StartScreen(QWidget):
         self.recent_list.setEnabled(enabled)
         self.favorite_list.setEnabled(enabled)
         self._busy_label.setVisible(not enabled)
+        self._graph.set_loading(not enabled)
         self._sync_menu()
         self._update_actions(False)
         self._update_actions(True)

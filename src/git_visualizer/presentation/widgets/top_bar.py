@@ -275,8 +275,11 @@ class TopBar(QFrame):
         for widget in (self.app_title_label,self.remote_label,self.remote_settings_button,
                        self.identity_settings_button,self.refresh_button,self.close_button):
             widget.hide()
-        options = QToolButton(self)
+        options = self.options_button = QToolButton(self)
+        options.setObjectName("repository_actions_button")
         options.setText("⋯")
+        options.setFixedWidth(36)
+        options.setStyleSheet("QToolButton {font-size: 19px; padding: 2px;} QToolButton::menu-indicator {image:none;width:0;}")
         options.setAccessibleName("Действия репозитория")
         options.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         menu = QMenu(options)

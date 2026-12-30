@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QProgressDialog,
-    QStackedWidget,
+    QStackedLayout, QStackedWidget,
     QWidget,
 )
 
@@ -364,6 +364,8 @@ class MainWindow(QMainWindow):
     """Координирует стартовый экран и рабочую область репозитория."""
 
     commit_selected = Signal(str)
+    initial_workspace_ready = Signal()
+    initial_workspace_failed = Signal()
 
     def __init__(
         self,
@@ -376,6 +378,7 @@ class MainWindow(QMainWindow):
     ) -> None:
         super().__init__(parent)
         self._tab_host = tab_host
+        self._initial_workspace_waiting = False
         self._tab_notifications = []
         self._pending_action_feedback = None
         self._tab_hidden_dialogs = []
@@ -1971,7 +1974,33 @@ class MainWindow(QMainWindow):
 
     # --- открытие и закрытие репозитория ---
 
+    @property
+    def initial_workspace_waiting(self) -> bool:
+        return self._initial_workspace_waiting
+
+    def _stop_initial_workspace_wait(self) -> None:
+        if not self._initial_workspace_waiting:
+            return
+        self._initial_workspace_waiting = False
+        self.workspace_page.setEnabled(True)
+        self.stack.layout().setStackingMode(QStackedLayout.StackingMode.StackOne)
+
+    def _reveal_initial_workspace(self) -> None:
+        # graph_ready may arrive inside set_workspace_data (small or empty
+        # history). Complete layout/camera restore before revealing it.
+        if (not self._initial_workspace_waiting or self._closing or
+                self._workspace_update_in_progress or self.workspace_page.graph_view.is_building or
+                self.workspace_page.workspace_data is None or self._controller.repository is None):
+            return
+        if self._tab_host is not None and not self._tab_host.is_first_start_owner(self):
+            return
+        self._stop_initial_workspace_wait()
+        self.stack.setCurrentWidget(self.workspace_page)
+        self.start_screen.set_open_enabled(True)
+        self.initial_workspace_ready.emit()
+
     def _on_repository_opening(self, path: str) -> None:
+        self._stop_initial_workspace_wait()
         if self._branch_review_dialog:
             self._branch_review_dialog.close()
         if self._reset_dialog:
@@ -2027,8 +2056,21 @@ class MainWindow(QMainWindow):
         self._current_repository_path = str(repository.path)
         self.setWindowTitle(f"{_WINDOW_TITLE} — {repository.name}")
         self.workspace_page.set_repository(repository)
-        self.stack.setCurrentWidget(self.workspace_page)
-        self.start_screen.set_open_enabled(True)
+        first_start = self._tab_host is None or self._tab_host.is_first_start_owner(self)
+        if first_start and self.stack.currentWidget() is self.start_screen:
+            self._initial_workspace_waiting = True
+            # Give the underlying graph real viewport geometry for its first
+            # fit while keeping the opaque launcher in front. It cannot
+            # receive focus or writes in this intermediate state.
+            self.workspace_page.setEnabled(False)
+            self.stack.layout().setStackingMode(QStackedLayout.StackingMode.StackAll)
+            self.start_screen.raise_()
+            self.start_screen.set_open_enabled(False)
+            if self._tab_host is not None:
+                self._tab_host._sync_open_controls()
+        else:
+            self.stack.setCurrentWidget(self.workspace_page)
+            self.start_screen.set_open_enabled(True)
         # Недавние обновляются первыми: это заодно чистит положения графов,
         # выпавших из списка, после чего читаем положение текущего репозитория.
         self._remember_recent_repository(self._current_repository_path)
@@ -2114,6 +2156,7 @@ class MainWindow(QMainWindow):
         self._show_error("Не удалось открыть репозиторий", error)
 
     def _on_repository_closed(self) -> None:
+        self._stop_initial_workspace_wait()
         if self._branch_review_dialog:
             self._branch_review_dialog.close()
         if self._reset_dialog:
@@ -2281,6 +2324,7 @@ class MainWindow(QMainWindow):
             self._apply_preferred_graph_view(previous_view)
         finally:
             self._workspace_update_in_progress = False
+        self._reveal_initial_workspace()
         # Статус рабочей директории — отдельный запрос: он меняется независимо от HEAD.
         clone = self._initial_advanced_clone
         self._initial_advanced_clone = None
@@ -2342,6 +2386,18 @@ class MainWindow(QMainWindow):
         self.workspace_page.set_history_loading(False)
         self.search_overlay.finish_refresh(False)
         self.statusBar().showMessage("Не удалось загрузить историю.")
+        if self._initial_workspace_waiting:
+            self._stop_initial_workspace_wait()
+            self._controller.close_repository()
+            if self._controller.repository is None:
+                self.start_screen.set_open_enabled(True)
+                self.initial_workspace_failed.emit()
+            else:
+                # A finishing Init/Clone write cannot be cancelled by closing
+                # its view. Keep the existing retryable workspace/error path.
+                self.stack.setCurrentWidget(self.workspace_page)
+                self.start_screen.set_open_enabled(True)
+                self.initial_workspace_ready.emit()
         self._show_error("Не удалось загрузить историю", failure.exception)
 
     def _on_load_older_history(self) -> None:
@@ -5218,7 +5274,8 @@ class MainWindow(QMainWindow):
             self.action_problem(message, title="Не удалось перейти к коммиту")
 
     def _on_graph_ready(self) -> None:
-        """Возобновляет отложенный переход к тегу или коммиту из поиска."""
+        """Reveal the initial scene and continue a deferred search/tag jump."""
+        self._reveal_initial_workspace()
         self._continue_pending_reveal()
 
     def _report_unavailable_tag(self, full_ref: str, message: str) -> None:

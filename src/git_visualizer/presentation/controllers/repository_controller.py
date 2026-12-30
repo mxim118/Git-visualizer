@@ -3347,7 +3347,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, Wo
         if self.task_scope is not None:
             self.task_scope.set_journal_repository(repository.name)
         self.repository_opened.emit(repository)
-        self._load_workspace()
+        self._submit_initial_workspace()
 
     def _handle_open_failed(self, session: int, failure: TaskFailure) -> None:
         if session != self._session:
@@ -3367,7 +3367,14 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, Wo
         if self.task_scope is not None:
             self.task_scope.set_journal_repository(repository.name)
         self.repository_initialized.emit(repository)
-        self._load_workspace()
+        self._submit_initial_workspace()
+
+    def _submit_initial_workspace(self) -> None:
+        if not self._load_workspace():
+            # Refused submission must take the same visible failure/retry path
+            # as a worker failure, not leave the initial launcher pending forever.
+            error = RuntimeError("Не удалось запустить загрузку истории. Повторите открытие.")
+            self.load_failed.emit(TaskFailure(message=str(error),technical_details=str(error),traceback_text="",exception=error))
 
     def _handle_init_failed(self, session: int, failure: TaskFailure) -> None:
         if session != self._session:

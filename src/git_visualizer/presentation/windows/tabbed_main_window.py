@@ -4,7 +4,7 @@ from pathlib import Path
 from os.path import normcase
 from collections.abc import Callable
 
-from PySide6.QtCore import QSignalBlocker, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, QSignalBlocker, Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QHBoxLayout, QMainWindow, QMessageBox, QMenu,
     QPushButton, QSizePolicy, QStackedWidget, QTabBar, QVBoxLayout, QWidget,
@@ -30,6 +30,7 @@ from git_visualizer.presentation.settings import AppSettings, normalize_path_key
 from git_visualizer.presentation.error_texts import user_message
 from git_visualizer.presentation.windows.main_window import MainWindow as RepositoryPane
 from git_visualizer.presentation.windows.action_registry import ActionRegistry
+from git_visualizer.presentation.widgets.window_chrome import WindowChrome, enable_native_frame, native_frame_event
 from git_visualizer.presentation.workers.task_runner import TaskRunner
 from git_visualizer.presentation.workers.auto_refresh import LocalRefreshCoordinator
 from git_visualizer.presentation.workers.auto_fetch import AutoFetchCoordinator
@@ -54,6 +55,9 @@ class TabbedMainWindow(QMainWindow):
         journal: GitCommandJournal | None = None,
     ):
         super().__init__()
+        self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint |
+                            Qt.WindowType.WindowSystemMenuHint | Qt.WindowType.WindowMinMaxButtonsHint)
+        self._chrome_hwnd = None
         self._factory = controller_factory
         self._settings = settings
         self.runner = runner
@@ -68,6 +72,7 @@ class TabbedMainWindow(QMainWindow):
         self._retired: list[RepositoryPane] = []
         self._pending_closes: set[RepositoryPane] = set()
         self._pending_open = False
+        self._deferred_first_drop = None
         self._drop_progress: DropProgress | None = None
         self._drop_feedback = ""
         self._choosing_repository = False
@@ -105,11 +110,14 @@ class TabbedMainWindow(QMainWindow):
         self.plus_button.setFixedWidth(34)
         row.addWidget(self.tab_bar, 1)
         row.addWidget(self.plus_button)
+        self._tab_chrome = WindowChrome(self,self.tab_row)
+        row.addWidget(self._tab_chrome)
         layout.addWidget(self.tab_row)
         self.pages = QStackedWidget(central)
         self.pages.setObjectName("repository_tab_pages")
         layout.addWidget(self.pages, 1)
         self.setCentralWidget(central)
+        self._start_chrome = WindowChrome(self,central)
         self.tab_bar.currentChanged.connect(self._activate)
         self.tab_bar.tabCloseRequested.connect(self.request_close_tab)
         self.tab_bar.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -127,6 +135,57 @@ class TabbedMainWindow(QMainWindow):
         self.repository_drop_filter = RepositoryDropFilter(self)
         self.repository_drop_filter.watch(self.tab_row, self.tab_bar)
         self._show_start()
+
+    def toggle_maximized(self):
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
+
+    def _position_start_chrome(self):
+        if hasattr(self,"_start_chrome") and self.centralWidget() is not None:
+            self._start_chrome.move(max(8,self.centralWidget().width()-self._start_chrome.width()-8),5)
+            self._start_chrome.raise_()
+
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        self._position_start_chrome()
+
+    def showEvent(self,event):
+        super().showEvent(event)
+        enable_native_frame(self)
+        self._position_start_chrome()
+
+    def changeEvent(self,event):
+        super().changeEvent(event)
+        if event.type()==QEvent.Type.WindowStateChange and hasattr(self,"_start_chrome"):
+            self._start_chrome.refresh_appearance()
+            self._tab_chrome.refresh_appearance()
+            self._position_start_chrome()
+
+    def nativeEvent(self,event_type,message):
+        result = native_frame_event(self,message)
+        return result if result is not None else super().nativeEvent(event_type,message)
+
+    def chrome_draggable_at(self,point):
+        if not hasattr(self,"_start_chrome") or self.centralWidget() is None:
+            return False
+        central = self.centralWidget()
+        pos=central.mapFrom(self,point)
+        if self.tab_row.isVisible():
+            row_pos=self.tab_row.mapFrom(central,pos)
+            if not self.tab_row.rect().contains(row_pos):
+                return False
+            child=self.tab_row.childAt(row_pos)
+            if child is None:
+                return True
+            if child is self.tab_bar:
+                bar_pos=self.tab_bar.mapFrom(self.tab_row,row_pos)
+                return self.tab_bar.tabAt(bar_pos)<0 and self.tab_bar.childAt(bar_pos) is None
+            return False
+        # No reserved title strip: the free margin above the launcher's
+        # existing header is a drag region. Controls occupy the upper right.
+        return 0<=pos.y()<32 and not self._start_chrome.geometry().contains(pos)
 
     @property
     def drop_in_progress(self) -> bool:
@@ -458,6 +517,8 @@ class TabbedMainWindow(QMainWindow):
         pane.controller.repository_initialized.connect(
             lambda _repo, owner=pane: self._register_opened(owner)
         )
+        pane.initial_workspace_ready.connect(lambda owner=pane: self._register_opened(owner))
+        pane.initial_workspace_failed.connect(lambda owner=pane: self._initial_workspace_failed(owner))
         return pane
 
     def _get_start(self) -> RepositoryPane:
@@ -473,6 +534,8 @@ class TabbedMainWindow(QMainWindow):
         self._active = pane
         self.pages.setCurrentWidget(pane)
         self.tab_row.hide()
+        self._start_chrome.show()
+        self._position_start_chrome()
         self.setWindowTitle("Git Visualizer")
         self.sync_recents()
         self.sync_favorites(check=True)
@@ -484,8 +547,14 @@ class TabbedMainWindow(QMainWindow):
         if self.drop_in_progress:
             self._sync_open_controls()
 
+    def is_first_start_owner(self, pane) -> bool:
+        return not self._tabs and pane is self._start_pane and pane is self._active and not self._closing_requested
+
+    def _waiting_for_first_workspace(self) -> bool:
+        return self._start_pane is not None and self._start_pane.initial_workspace_waiting
+
     def can_choose_repository(self) -> bool:
-        if self._pending_open or self.drop_in_progress or self._choosing_repository or self._closing_requested or self._active is None:
+        if self._waiting_for_first_workspace() or self._pending_open or self.drop_in_progress or self._choosing_repository or self._closing_requested or self._active is None:
             return False
         if self._start_pane and self._start_pane.controller.write_in_progress:
             return False
@@ -593,7 +662,7 @@ class TabbedMainWindow(QMainWindow):
         drop: DropProgress | None = None, expected_location=None, origin_guard=None,
     ) -> bool:
         """Shared opening entry for picker, favorites, recents and queued drop."""
-        if self._pending_open or self._closing_requested or self._drop_progress is not drop:
+        if self._waiting_for_first_workspace() or self._pending_open or self._closing_requested or self._drop_progress is not drop:
             self._open_problem("Дождитесь завершения предыдущего открытия и повторите.")
             return False
         if self._start_pane and self._start_pane.controller.write_in_progress:
@@ -639,7 +708,11 @@ class TabbedMainWindow(QMainWindow):
                     outcome = self._candidate_ready(result, favorite=favorite)
             finally:
                 self._finish_open()
-            self._record_drop(drop, *outcome)
+            owner = outcome[0]
+            if owner is not None and owner.initial_workspace_waiting:
+                self._deferred_first_drop = (drop,owner)
+            else:
+                self._record_drop(drop, *outcome)
 
         callbacks = dict(on_opened=deliver, on_failed=lambda failure: deliver(failure, failed=True))
         if drop is not None:
@@ -651,7 +724,7 @@ class TabbedMainWindow(QMainWindow):
         return True
 
     def _sync_open_controls(self) -> None:
-        enabled = not (self._pending_open or self.drop_in_progress or self._closing_requested)
+        enabled = not (self._waiting_for_first_workspace() or self._pending_open or self.drop_in_progress or self._closing_requested)
         self.plus_button.setEnabled(enabled)
         if self._start_pane and not self._closing_requested:
             self._start_pane.start_screen.set_open_enabled(enabled)
@@ -721,6 +794,8 @@ class TabbedMainWindow(QMainWindow):
             return None, "предел открытых вкладок", False
         pane = self._get_start() if not self._tabs else self._new_pane(check_git=False)
         pane.controller.adopt_repository(result)
+        if pane.controller.repository is None:
+            return None, "не удалось загрузить историю", False
         return pane, None, False
 
     def _candidate_failed(self, failure, *, favorite: FavoriteRepository | None = None, dropping=False):
@@ -755,7 +830,7 @@ class TabbedMainWindow(QMainWindow):
         return None, "не удалось открыть", False
 
     def begin_init(self, path: str, *, confirmed: bool = False) -> None:
-        if len(self._tabs) >= MAX_OPEN_TABS or self._pending_open or self.drop_in_progress or self._closing_requested:
+        if len(self._tabs) >= MAX_OPEN_TABS or self._waiting_for_first_workspace() or self._pending_open or self.drop_in_progress or self._closing_requested:
             self._open_problem(f"Достигнут предел: {MAX_OPEN_TABS} открытых вкладок. Закройте одну из них и повторите." if len(self._tabs) >= MAX_OPEN_TABS
                                else "Дождитесь окончания текущего открытия и повторите.")
             return
@@ -763,8 +838,15 @@ class TabbedMainWindow(QMainWindow):
         if pane.controller.write_in_progress or not pane.controller.init_repository(path, confirmed=confirmed):
             self._open_problem("Создание не началось: дождитесь завершения текущей операции и повторите.")
 
+    def _initial_workspace_failed(self, pane) -> None:
+        pending = self._deferred_first_drop
+        if pending is not None and pending[1] is pane:
+            self._deferred_first_drop = None
+            self._record_drop(pending[0],None,"не удалось загрузить историю",False)
+        self._sync_open_controls()
+
     def _register_opened(self, pane: RepositoryPane) -> None:
-        if pane in self._tabs:
+        if pane in self._tabs or pane.initial_workspace_waiting:
             return
         if pane.controller.location is None or self._closing_requested:
             return
@@ -782,7 +864,13 @@ class TabbedMainWindow(QMainWindow):
                     button.setToolTip("Закрыть вкладку (Ctrl+W для текущей)")
                     button.setAccessibleName(f"Закрыть вкладку {repo.name}")
         self.tab_row.show()
+        self._start_chrome.hide()
         self._select(len(self._tabs) - 1)
+        self._sync_open_controls()
+        pending = self._deferred_first_drop
+        if pending is not None and pending[1] is pane:
+            self._deferred_first_drop = None
+            self._record_drop(pending[0],pane,None,False)
 
     def _select(self, index: int) -> None:
         with QSignalBlocker(self.tab_bar):
@@ -956,6 +1044,7 @@ class TabbedMainWindow(QMainWindow):
         self._settings.sync()
         self._closing_requested = True
         self._drop_progress = None
+        self._deferred_first_drop = None
         self.action_registry.sync()
         self.action_registry.close()
         self.refresh_coordinator.close()

@@ -3,7 +3,7 @@ from PySide6.QtCore import QEvent, QObject, QTimer, Qt
 from PySide6.QtGui import QAction, QKeyEvent, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractSpinBox, QApplication, QComboBox, QLineEdit, QPlainTextEdit,
-    QTextEdit, QWidget,
+    QTextEdit, QWidget, QMenu,
 )
 
 
@@ -20,6 +20,8 @@ _ACTIONS = (
     ("git_config", "Git Config", ""),
     ("root_ignore", "Редактор .gitignore", ""),
     ("lfs", "Git LFS", ""),
+    ("remote_settings", "Настройки remote…", ""),
+    ("identity_settings", "Git Identity…", ""),
     ("settings", "Настройки…", ""),
     ("journal", "Журнал Git-команд", ""),
 )
@@ -87,7 +89,8 @@ class ActionRegistry(QObject):
         self.actions = {}
         self._dispatching = False
         self._closed = False
-        self.menu = host.menuBar().addMenu("&Действия")
+        self.menu = QMenu("Действия",host)
+        host.menuBar().hide()
         self.menu.setObjectName("actions_menu")
         for key, title, shortcut in _ACTIONS:
             if key == "settings":
@@ -133,6 +136,9 @@ class ActionRegistry(QObject):
         pane.start_screen.more_menu.addSeparator()
         pane.start_screen.more_menu.addAction(self.actions["journal"])
         pane.start_screen.more_menu.aboutToShow.connect(self.sync)
+        # The canonical actions live in the existing compact repository toolbar
+        # button, not in an additional unthemed native menu-bar row.
+        pane.workspace_page.top_bar.options_button.setMenu(self.menu)
         self._pane_tips(pane)
 
     @staticmethod
@@ -147,10 +153,11 @@ class ActionRegistry(QObject):
         pane = self.host.active_pane
         ready = pane is not None and not self.host._closing_requested
         opened = ready and pane in self.host.panes
-        self.host.menuBar().setVisible(bool(opened))
         self.actions["open"].setEnabled(bool(ready and self.host.can_choose_repository()))
         self.actions["settings"].setEnabled(bool(ready))
         self.actions["journal"].setEnabled(bool(ready))
+        self.actions["remote_settings"].setEnabled(bool(opened and pane.workspace_page.top_bar.remote_settings_button.isEnabled()))
+        self.actions["identity_settings"].setEnabled(bool(opened and pane.workspace_page.top_bar.identity_settings_button.isEnabled()))
         self.actions["git_config"].setEnabled(bool(opened and pane.controller.location is not None))
         self.actions["root_ignore"].setEnabled(bool(opened and pane.controller.location is not None))
         self.actions["lfs"].setEnabled(bool(opened and pane.controller.location is not None))
@@ -190,6 +197,10 @@ class ActionRegistry(QObject):
                 pane.workspace_page.top_bar.refresh_button.click()
             elif name == "search":
                 pane.workspace_page.details_panel.search_button.click()
+            elif name == "remote_settings":
+                pane.workspace_page.top_bar.remote_settings_button.click()
+            elif name == "identity_settings":
+                pane.workspace_page.top_bar.identity_settings_button.click()
             elif name == "settings":
                 pane._open_settings_dialog()
             elif name == "git_config":
