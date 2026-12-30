@@ -37,7 +37,7 @@ class _CloseTabButton(QToolButton):
 
 
 class RepositoryTabBar(QTabBar):
-    """Tab shape only; Qt still owns hits, selection, scrolling and accessibility."""
+    """Browser-style tabs; Qt owns selection, scrolling and accessibility."""
 
     HEIGHT = 38
     MIN_WIDTH = 116
@@ -57,6 +57,7 @@ class RepositoryTabBar(QTabBar):
         self.setMouseTracking(True)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
         self._hover_index = -1
+        self._middle_pressed_button = None
 
     def tabSizeHint(self, index):
         # A browser-like generous tab when space permits, with bounded width for long names.
@@ -75,6 +76,7 @@ class RepositoryTabBar(QTabBar):
     def tabRemoved(self, index):
         super().tabRemoved(index)
         self._hover_index = -1
+        self._middle_pressed_button = None
         self.updateGeometry()
 
     def close_for_button(self, button):
@@ -83,7 +85,46 @@ class RepositoryTabBar(QTabBar):
                 self.tabCloseRequested.emit(index)
                 return
 
+    def _close_button_at(self, position):
+        if not self.isEnabled() or not self.rect().contains(position):
+            return None
+        index = self.tabAt(position)
+        if index < 0:
+            return None
+        button = self.tabButton(index, QTabBar.ButtonPosition.RightSide)
+        child = self.childAt(position)
+        # Native overflow scroll arrows can cover actual tab rects. Only a
+        # tab itself (including its close affordance) is a middle-click target.
+        return button if child is None or child is button else None
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.MiddleButton:
+            # Pin the tab identity, not its index: an asynchronous close of
+            # another tab must never redirect this click.
+            self._middle_pressed_button = self._close_button_at(event.position().toPoint())
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.MiddleButton:
+            button, self._middle_pressed_button = self._middle_pressed_button, None
+            if button is not None and button is self._close_button_at(event.position().toPoint()):
+                self.close_for_button(button)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.MiddleButton:
+            self._middle_pressed_button = None
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
     def event(self, event):
+        if event.type() in (QEvent.Type.UngrabMouse, QEvent.Type.WindowDeactivate):
+            self._middle_pressed_button = None
         if event.type() == QEvent.Type.HoverMove:
             index = self.tabAt(event.position().toPoint())
             if index != self._hover_index:
