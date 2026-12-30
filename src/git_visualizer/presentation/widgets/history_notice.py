@@ -14,17 +14,6 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QWidget
 _LOAD_MORE_TEXT = "Загрузить ещё"
 _LOADING_TEXT = "Загрузка…"
 
-_STYLE = (
-    "QFrame#history_notice_bar {"
-    "  background: #f1f5f9;"
-    "  border-top: 1px solid #cbd5e1;"
-    "}"
-    "QLabel#history_notice_label {"
-    "  color: #334155;"
-    "  font-size: 11px;"
-    "}"
-)
-
 
 class HistoryNoticeBar(QFrame):
     """Постоянное уведомление об обрезанной истории с кнопкой «Загрузить ещё».
@@ -41,7 +30,6 @@ class HistoryNoticeBar(QFrame):
         super().__init__(parent)
         self.setObjectName("history_notice_bar")
         self.setFrameShape(QFrame.Shape.NoFrame)
-        self.setStyleSheet(_STYLE)
 
         self._label = QLabel(self)
         self._label.setObjectName("history_notice_label")

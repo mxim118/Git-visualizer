@@ -114,6 +114,8 @@ def apply_theme(name):
         QPushButton#add_repository_tab:disabled, QToolButton#global_actions_button:disabled,
         #top_bar QPushButton:disabled, #top_bar QToolButton:disabled, #top_bar QComboBox:disabled,
         #workspace_navigation QPushButton:disabled { color: %(disabled)s; }
+        QFrame#history_notice_bar { background: %(surface)s; border-top: 1px solid %(line)s; }
+        QLabel#history_notice_label { color: %(muted)s; font-size: 11px; }
         #start_screen_card, #branch_drawer, #commit_drawer, #graph_tools, #mini_map {
             background: %(surface)s; border: 1px solid %(line)s; border-radius: 8px; }
         #last_project { background: %(raised)s; border: 1px solid %(line)s; padding: 12px;
