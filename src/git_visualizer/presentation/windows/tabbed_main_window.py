@@ -26,7 +26,8 @@ from git_visualizer.domain.models.favorite_repository import (
 from git_visualizer.domain.models.git_journal import GitCommandJournal
 from git_visualizer.presentation.dialogs.git_journal_dialog import GitJournalDialog
 from git_visualizer.presentation.controllers.repository_controller import RepositoryController
-from git_visualizer.presentation.settings import AppSettings
+from git_visualizer.presentation.settings import AppSettings, normalize_path_key
+from git_visualizer.presentation.error_texts import user_message
 from git_visualizer.presentation.windows.main_window import MainWindow as RepositoryPane
 from git_visualizer.presentation.windows.action_registry import ActionRegistry
 from git_visualizer.presentation.workers.task_runner import TaskRunner
@@ -362,7 +363,48 @@ class TabbedMainWindow(QMainWindow):
         if existing is not None:
             self.remove_favorite(existing)
             return
-        if not pane.controller.verify_opened_directories(location):
+        self._add_verified_favorite(location, pane.controller.verify_opened_directories)
+
+    def request_add_recent_favorite(self, owner, path: str) -> bool:
+        """Pin a verified Recent without adopting a candidate or opening a tab."""
+        if owner is not self._active or owner is not self._start_pane or path not in self._settings.recent_repositories():
+            return False
+        if not self.can_choose_repository() or QApplication.activeModalWidget() is not None:
+            owner.action_problem("Дождитесь окончания операции и повторите.")
+            return False
+        if self._settings.favorite_for_path(path) is not None:
+            # The displayed empty star was stale; don't remove an existing pin.
+            self.sync_favorites()
+            return False
+        self._pending_open = True
+        self._sync_open_controls()
+
+        def deliver(result, *, failed=False):
+            self._finish_open()
+            if self._closing_requested or owner is not self._active or owner is not self._start_pane:
+                return
+            if path not in self._settings.recent_repositories():
+                return
+            if failed:
+                owner.action_problem(user_message(result.exception),title="Не удалось добавить в избранное")
+                return
+            location = result.location
+            if normalize_path_key(str(location.worktree.path)) != normalize_path_key(path):
+                owner.action_problem("Сохранённая папка больше не является корнем этой рабочей копии.",
+                                     title="Не удалось добавить в избранное")
+                return
+            self._add_verified_favorite(location, self._probe.verify_opened_directories)
+
+        # The same read-only candidate proof as opening a repository. Never
+        # call _candidate_ready, load workspace/history, or offer Init here.
+        if not self._probe.probe_repository(path,on_opened=deliver,on_failed=lambda failure: deliver(failure,failed=True)):
+            self._finish_open()
+            owner.action_problem("Репозиторий пока нельзя проверить. Повторите после окончания операции.")
+            return False
+        return True
+
+    def _add_verified_favorite(self, location, verify) -> None:
+        if not verify(location):
             self._active.action_problem('Нельзя добавить в избранное: фактическая рабочая копия изменилась.')
             return
         result = self._settings.add_favorite(location)
@@ -373,6 +415,9 @@ class TabbedMainWindow(QMainWindow):
             return
         if result is FavoriteMutation.LIMIT:
             self._active.action_problem(f'Достигнут лимит избранного: {MAX_FAVORITE_REPOSITORIES}. Сначала уберите одну запись.')
+            return
+        if result is FavoriteMutation.EXISTS:
+            self.sync_favorites()
             return
         if result is FavoriteMutation.ADDED:
             self._settings.sync()

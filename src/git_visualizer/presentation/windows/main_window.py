@@ -963,6 +963,7 @@ class MainWindow(QMainWindow):
         self.start_screen.recent_remove_requested.connect(self._forget_recent_repository)
         self.start_screen.favorite_repository_requested.connect(self._open_favorite_repository)
         self.start_screen.favorite_remove_requested.connect(self._remove_favorite_repository)
+        self.start_screen.favorite_add_requested.connect(self._add_recent_favorite_repository)
         self.start_screen.settings_requested.connect(self._open_settings_dialog)
         self.workspace_page.refresh_requested.connect(self._refresh_history)
         self.workspace_page.close_repository_requested.connect(self._close_repository)
@@ -1447,6 +1448,10 @@ class MainWindow(QMainWindow):
     def _open_favorite_repository(self, entry) -> None:
         if self._tab_host is not None:
             self._tab_host.request_open_favorite(entry)
+
+    def _add_recent_favorite_repository(self, path: str) -> None:
+        if self._tab_host is not None:
+            self._tab_host.request_add_recent_favorite(self, path)
 
     def _remove_favorite_repository(self, entry) -> None:
         if self._tab_host is not None:

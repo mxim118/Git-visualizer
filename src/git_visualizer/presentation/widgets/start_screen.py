@@ -5,10 +5,10 @@ from collections.abc import Sequence
 from math import cos, sin, pi
 from pathlib import PureWindowsPath
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal, QSignalBlocker
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal, QSignalBlocker
 from PySide6.QtGui import (
-    QAction, QColor, QFont, QFontMetrics, QIcon, QKeySequence,
-    QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QRadialGradient,
+    QAction, QBrush, QColor, QFont, QFontMetrics, QIcon, QKeySequence,
+    QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QRadialGradient,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView, QFrame, QHBoxLayout, QLabel, QListWidget,
@@ -107,10 +107,13 @@ class _RepositoryRow(QStyledItemDelegate):
 class _RepositoryList(QListWidget):
     trailing_open = Signal(object)
     favorite_remove = Signal(object)
+    favorite_add = Signal(str)
 
     def __init__(self, parent):
         super().__init__(parent)
         self.setItemDelegate(_RepositoryRow(self))
+        self._pressed_star = None
+        self.setAccessibleDescription("Пробел добавляет или убирает выбранный репозиторий из избранных. Enter открывает его.")
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setMouseTracking(True)
@@ -118,21 +121,73 @@ class _RepositoryList(QListWidget):
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
 
-    def mouseReleaseEvent(self, event):
-        item = self.itemAt(event.position().toPoint())
-        super().mouseReleaseEvent(event)
-        if not self.isEnabled() or item is None or event.button()!=Qt.MouseButton.LeftButton:
+    def _star_item(self, point):
+        item = self.itemAt(point)
+        if item is not None and 25 < self.visualItemRect(item).right()-point.x() < 61:
+            return item
+        return None
+
+    def toggle_star(self, item):
+        if not self.isEnabled() or item is None:
             return
-        distance = self.visualItemRect(item).right() - event.position().x()
-        if distance < 23:
-            self.trailing_open.emit(item)
-        elif 25 < distance < 61:
-            entry = item.data(_STAR_ROLE)
-            if isinstance(entry, FavoriteRepository):
-                self.favorite_remove.emit(entry)
-            else:
-                QToolTip.showText(event.globalPosition().toPoint(),
-                                  "Откройте репозиторий и добавьте его через меню вкладки.",self)
+        entry = item.data(_STAR_ROLE)
+        payload = item.data(_ROLE)
+        if isinstance(entry, FavoriteRepository):
+            self.favorite_remove.emit(entry)
+        elif isinstance(payload, str):
+            self.favorite_add.emit(payload)
+
+    def viewportEvent(self, event):
+        if event.type() == QEvent.Type.ToolTip:
+            item = self._star_item(event.pos())
+            if item is not None:
+                title = "Убрать из избранных" if item.data(_STAR_ROLE) else "Добавить в избранные"
+                QToolTip.showText(event.globalPos(), title+" (Пробел)", self.viewport())
+                return True
+        return super().viewportEvent(event)
+
+    def mousePressEvent(self, event):
+        self._pressed_star = None
+        item = self._star_item(event.position().toPoint())
+        if self.isEnabled() and item is not None and event.button() == Qt.MouseButton.LeftButton:
+            self.setCurrentItem(item)
+            # Keep immutable data, not a row which a background scan might replace.
+            self._pressed_star = (item.data(_ROLE), item.data(_STAR_ROLE))
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button()==Qt.MouseButton.LeftButton and self._star_item(event.position().toPoint()) is not None:
+            # A double click on the star must not activate/open the repository or
+            # immediately undo the first click when the asynchronous check finishes.
+            self._pressed_star = None
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        point = event.position().toPoint()
+        star = self._star_item(point)
+        pressed, self._pressed_star = self._pressed_star, None
+        if event.button()==Qt.MouseButton.LeftButton and (pressed is not None or star is not None):
+            if star is not None and pressed == (star.data(_ROLE), star.data(_STAR_ROLE)):
+                self.toggle_star(star)
+            event.accept()
+            return
+        item = self.itemAt(point)
+        super().mouseReleaseEvent(event)
+        if self.isEnabled() and item is not None and event.button()==Qt.MouseButton.LeftButton:
+            if self.visualItemRect(item).right()-point.x() < 23:
+                self.trailing_open.emit(item)
+
+    def keyPressEvent(self, event):
+        if event.key()==Qt.Key.Key_Space and event.modifiers()==Qt.KeyboardModifier.NoModifier:
+            if not event.isAutoRepeat():
+                self.toggle_star(self.currentItem())
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
 
 class _ElidedLabel(QLabel):
@@ -155,6 +210,32 @@ class _ElidedLabel(QLabel):
         super().setText(self.fontMetrics().elidedText(self.full_text,Qt.TextElideMode.ElideMiddle,max(0,self.width()-2)))
 
 
+class _StartCard(QFrame):
+    """A single continuous, subdued dotted backdrop behind both card regions."""
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        p = QPainter(self)
+        try:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            clip = QPainterPath()
+            clip.addRoundedRect(QRectF(self.rect()).adjusted(2,2,-2,-2),7,7)
+            p.setClipPath(clip)
+            p.setPen(Qt.PenStyle.NoPen)
+            width = max(1,self.width())
+            dot = QColor(colors()["line"])
+            for x in range(8,width-4,12):
+                # Smooth ramp across the whole card; preserve contrast under
+                # text and never make the dots compete with the graph itself.
+                t = x / width
+                dot.setAlpha(round(5+143*t*t))
+                p.setBrush(dot)
+                for y in range(8,self.height()-4,12):
+                    p.drawEllipse(QPointF(x,y),1.0,1.0)
+        finally:
+            p.end()
+
+
 class _StartGraph(QWidget):
     """Static start-screen illustration only, intentionally not repository history."""
 
@@ -169,13 +250,6 @@ class _StartGraph(QWidget):
         try:
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
             c = colors()
-            dot = QColor(c["line"])
-            dot.setAlpha(168)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(dot)
-            for x in range(7,self.width()-4,12):
-                for y in range(7,self.height()-4,12):
-                    p.drawEllipse(QPointF(x,y),1.1,1.1)
             span = min(285,self.width()-30)
             x = (self.width()-span)/2
             y = self.height()*0.64
@@ -183,14 +257,26 @@ class _StartGraph(QWidget):
             pts = [QPointF(x,y),QPointF(x+.24*span,y),QPointF(x+.46*span,y-dy),
                    QPointF(x+.79*span,y-dy),QPointF(x+.72*span,y),QPointF(x+span,y)]
             accent = QColor(c["accent"])
-            p.setPen(QPen(accent,2.1,Qt.PenStyle.SolidLine,Qt.PenCapStyle.RoundCap))
-            for a,b in ((0,1),(1,2),(2,3),(1,4),(4,5)):
-                p.drawLine(pts[a],pts[b])
+            highlight = QColor("#c7b9ff" if c["canvas"]=="#10101b" else "#7856df")
+            branch = QPainterPath(pts[1])
+            gap = pts[2].x()-pts[1].x()
+            # Horizontal tangents on both ends keep the branch fluid rather
+            # than a sharp diagonal. The spine stays straight and continuous.
+            branch.cubicTo(QPointF(pts[1].x()+gap*.58,pts[1].y()),
+                           QPointF(pts[2].x()-gap*.58,pts[2].y()),pts[2])
+            branch.lineTo(pts[3])
+            tint = QLinearGradient(pts[0],pts[5])
+            tint.setColorAt(0,accent)
+            tint.setColorAt(.55,highlight)
+            tint.setColorAt(1,accent)
+            p.setPen(QPen(QBrush(tint),2.2,Qt.PenStyle.SolidLine,Qt.PenCapStyle.RoundCap))
+            p.drawLine(pts[0],pts[5])
+            p.drawPath(branch)
             for i,point in enumerate(pts):
                 if i in (2,4):
-                    bright = QColor(accent).lighter(130)
+                    bright = QColor(highlight)
                     halo = QRadialGradient(point,14)
-                    bright.setAlpha(110)
+                    bright.setAlpha(105)
                     halo.setColorAt(0,bright)
                     bright.setAlpha(0)
                     halo.setColorAt(1,bright)
@@ -198,7 +284,7 @@ class _StartGraph(QWidget):
                     p.setBrush(halo)
                     p.drawEllipse(point,14,14)
                 p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(accent.lighter(138) if i in (2,4) else accent)
+                p.setBrush(highlight if i in (2,4) else accent)
                 p.drawEllipse(point,4.7 if i in (2,4) else 4,4.7 if i in (2,4) else 4)
         finally:
             p.end()
@@ -212,6 +298,7 @@ class StartScreen(QWidget):
     recent_remove_requested = Signal(str)
     favorite_repository_requested = Signal(object)
     favorite_remove_requested = Signal(object)
+    favorite_add_requested = Signal(str)
     settings_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None):
@@ -246,7 +333,7 @@ class StartScreen(QWidget):
         top.addWidget(self.open_button)
         top.addWidget(self.more_button)
 
-        self._card = QFrame(self._content)
+        self._card = _StartCard(self._content)
         self._card.setObjectName("start_screen_card")
         self._card.setMinimumHeight(190)
         self._card.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
@@ -395,6 +482,7 @@ class StartScreen(QWidget):
             b.setStyleSheet("QPushButton { background: transparent; border: 0; color: %s; font-size: 15px; font-weight: 600; padding: 5px 3px; } QPushButton:hover { background: %s; border-radius: 5px; } QPushButton:disabled {color: %s;}"%(c["accent"],c["hover"],c["disabled"]))
         self.empty_open_button.setStyleSheet("QPushButton {background: %s; border: 0; color: %s; font-size: 14px; font-weight: 600; padding: 7px 10px; border-radius: 6px;} QPushButton:disabled {color: %s;}"%(c["selected"],c["text"],c["disabled"]))
         self.lists.setStyleSheet("QTabWidget::pane { border:0; } QTabBar::tab { background: transparent; color: %s; font-size: 18px; padding: 7px 16px 7px 2px; margin-right:12px; } QTabBar::tab:selected {font-weight:600; color:%s;} QTabBar::tab:disabled {color:%s;} QListView {background: transparent; border:0;}"%(c["muted"],c["text"],c["disabled"]))
+        self._card.update()
         self._graph.update()
         for listing in (self.recent_list,self.favorite_list):
             listing.setStyleSheet("QListView {font-size: 16px; background: transparent; border: 0;}")
@@ -429,8 +517,6 @@ class StartScreen(QWidget):
         self.lists.setTabEnabled(1,self._has_recent or self._has_favorites)
         if not self._has_recent:
             self.lists.setCurrentIndex(1)
-        elif self._has_recent and not self._has_favorites:
-            self.lists.setCurrentIndex(0)
         self._update_list_heights()
         # The card's graph has a useful size even with a long path; labels elide.
         self._content.updateGeometry()
@@ -454,6 +540,7 @@ class StartScreen(QWidget):
         listing.itemActivated.connect(activation)
         listing.trailing_open.connect(activation)
         listing.favorite_remove.connect(self.favorite_remove_requested)
+        listing.favorite_add.connect(self.favorite_add_requested)
         listing.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         listing.customContextMenuRequested.connect(lambda pos: self._row_menu(listing,pos,favorites))
         delete = QAction("Убрать запись из списка",listing)
@@ -471,7 +558,7 @@ class StartScreen(QWidget):
         layout.setContentsMargins(0,0,0,0)
         layout.setSpacing(0)
         if favorites:
-            self.favorite_empty = QLabel("Добавьте репозиторий через меню вкладки.",section)
+            self.favorite_empty = QLabel("Нажмите звезду рядом с репозиторием в недавних.",section)
             self.favorite_empty.setWordWrap(True)
             toned_style(self.favorite_empty,"color:#64748b;")
             layout.addWidget(self.favorite_empty)
@@ -494,9 +581,9 @@ class StartScreen(QWidget):
         entry = item.data(_STAR_ROLE)
         open_action = menu.addAction("Открыть")
         remove_action = menu.addAction("Убрать из избранных" if favorites else "Убрать из недавних")
-        unstar_action = None
-        if not favorites and isinstance(entry, FavoriteRepository):
-            unstar_action = menu.addAction("Убрать из избранных")
+        toggle_action = None
+        if not favorites:
+            toggle_action = menu.addAction("Убрать из избранных" if isinstance(entry,FavoriteRepository) else "Добавить в избранные")
         chosen = menu.exec(listing.viewport().mapToGlobal(pos))
         menu.deleteLater()
         # A background identity scan can replace rows during the nested menu
@@ -508,8 +595,8 @@ class StartScreen(QWidget):
             listing.itemActivated.emit(current)
         elif chosen is remove_action:
             (self._remove_favorite if favorites else self._remove_recent)()
-        elif chosen is unstar_action and current.data(_STAR_ROLE) == entry:
-            self.favorite_remove_requested.emit(entry)
+        elif chosen is toggle_action and current.data(_STAR_ROLE) == entry:
+            listing.toggle_star(current)
 
     def _update_actions(self,favorites):
         listing = self.favorite_list if favorites else self.recent_list
@@ -527,6 +614,7 @@ class StartScreen(QWidget):
         item = self.recent_list.currentItem()
         selected = item.data(_ROLE) if item else None
         self._last_path = paths[0] if paths else None
+        had_recent = self._has_recent
         self._has_recent = bool(paths)
         if self._last_path:
             self._last_name.set_full_text(_repository_label(self._last_path))
@@ -546,6 +634,8 @@ class StartScreen(QWidget):
                 self.recent_list.setCurrentRow(0)
         self._update_actions(False)
         self._update_layout()
+        if paths and not had_recent and not self._has_favorites:
+            self.lists.setCurrentIndex(0)
 
     def set_favorite_repositories(self, entries: Sequence[FavoriteRepository], unavailable=None):
         unavailable = unavailable or {}

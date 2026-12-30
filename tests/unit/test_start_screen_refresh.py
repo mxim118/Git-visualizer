@@ -29,6 +29,17 @@ def test_reference_launcher_states(qt_app,tmp_path,theme):
         qt_app.processEvents()
         target=tmp_path/f"{theme}-{name}.png"
         assert screen.grab().save(str(target))
+        card=screen._card
+        img=card.grab().toImage().scaled(card.width(),card.height())
+        # Compare dot to neighboring plain background at the same row.
+        # The grid extends across the card, but has more contrast at the right.
+        left_x=20
+        right_x=8+((card.width()-24-8)//12)*12
+        def contrast(x):
+            a,b=img.pixelColor(x,8),img.pixelColor(x+4,8)
+            return sum(
+                abs(getattr(a,c)()-getattr(b,c)()) for c in ("red","green","blue"))
+        assert contrast(right_x)>contrast(left_x), (name,contrast(left_x),contrast(right_x))
         print("START_CAPTURE",target)
 
     try:
@@ -63,9 +74,10 @@ def test_reference_launcher_states(qt_app,tmp_path,theme):
         assert screen.favorite_list.isVisible() and screen.favorite_list.item(0).toolTip()==str(atlas)
         capture("favorites")
 
-        opened=[]; removed=[]; created=[]; settings=[]
+        opened=[]; removed=[]; added=[]; created=[]; settings=[]
         screen.recent_repository_requested.connect(opened.append)
         screen.favorite_remove_requested.connect(removed.append)
+        screen.favorite_add_requested.connect(added.append)
         screen.create_repository_requested.connect(lambda:created.append(True))
         screen.settings_requested.connect(lambda:settings.append(True))
         screen.last_project.click()
@@ -79,6 +91,14 @@ def test_reference_launcher_states(qt_app,tmp_path,theme):
         row=screen.recent_list.visualItemRect(screen.recent_list.item(1))
         QTest.mouseClick(screen.recent_list.viewport(),Qt.MouseButton.LeftButton,pos=QPoint(row.right()-43,row.center().y()))
         assert removed==[favorite]
+        blank=screen.recent_list.visualItemRect(screen.recent_list.item(0))
+        QTest.mouseClick(screen.recent_list.viewport(),Qt.MouseButton.LeftButton,pos=QPoint(blank.right()-43,blank.center().y()))
+        assert added==[paths[0]] and opened==[paths[0]]
+        QTest.mouseDClick(screen.recent_list.viewport(),Qt.MouseButton.LeftButton,pos=QPoint(blank.right()-43,blank.center().y()))
+        assert opened==[paths[0]]
+        screen.recent_list.setCurrentRow(0)
+        QTest.keyClick(screen.recent_list,Qt.Key.Key_Space)
+        assert added==[paths[0],paths[0]]
         QTest.mouseClick(screen.recent_list.viewport(),Qt.MouseButton.LeftButton,pos=QPoint(row.right()-10,row.center().y()))
         assert opened[-1]==str(atlas)
         screen.set_open_enabled(False)

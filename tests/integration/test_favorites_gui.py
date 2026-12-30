@@ -1,6 +1,6 @@
 """FR-REPO-14: real Windows directory identity and public UI routes."""
 from pathlib import Path
-from PySide6.QtCore import QSettings, Qt, QTimer
+from PySide6.QtCore import QPoint, QSettings, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMenu
 
@@ -189,6 +189,81 @@ def test_replaced_git_dir_same_worktree_is_not_opened_without_confirmation(windo
     assert new.location.worktree.key==old.location.worktree.key
     assert new.location.git_dir.key!=old.location.git_dir.key
     assert not errors and (tmp_path/"former-git-dir").is_dir()
+
+
+def click_star(listing, index):
+    row=listing.visualItemRect(listing.item(index))
+    assert listing.isVisible() and not row.isEmpty()
+    QTest.mouseClick(listing.viewport(),Qt.MouseButton.LeftButton,
+                     pos=QPoint(row.right()-43,row.center().y()))
+
+
+def test_recent_star_pins_verified_repository_without_opening_and_removes_from_both_lists(window,qt_app,app_settings,make_repo,git):
+    win,errors=window
+    repo=make_repo("Favorite by star")
+    other=make_repo("Other recent")
+    paths=(str(other),str(repo))
+    app_settings.set_recent_repositories(paths)
+    win.sync_recents()
+    pane=win.active_pane
+    screen=pane.start_screen
+    screen.lists.setCurrentIndex(0)
+    qt_app.processEvents()
+    original_head=git(repo,"rev-parse","HEAD")
+    original_index=(repo/".git"/"index").read_bytes()
+    click_star(screen.recent_list,1)
+    wait_until(qt_app,lambda:len(app_settings.favorite_repositories())==1 and not win._pending_open,timeout=30)
+    entry=app_settings.favorite_repositories()[0]
+    assert entry.path==str(repo) and entry.location is not None
+    assert win.tab_count==0 and win.active_pane is pane and pane.controller.repository is None
+    assert screen.favorite_repositories==(entry,) and screen.recent_repositories==paths
+    assert screen.recent_list.item(1).data(int(Qt.ItemDataRole.UserRole)+1)==entry
+    saved=AppSettings(QSettings(app_settings._settings.fileName(), QSettings.Format.IniFormat))
+    assert saved.favorite_repositories()==(entry,)
+    click_star(screen.recent_list,1)
+    assert app_settings.favorite_repositories()==() and screen.favorite_repositories==()
+    assert screen.recent_list.item(1).data(int(Qt.ItemDataRole.UserRole)+1) is None
+
+    # Space is the same favorite action, not the existing Return/open command.
+    screen.recent_list.setCurrentRow(1)
+    focus(screen.recent_list,qt_app)
+    QTest.keyClick(screen.recent_list,Qt.Key.Key_Space)
+    wait_until(qt_app,lambda:screen.favorite_list.count()==1 and not win._pending_open,timeout=30)
+    assert win.tab_count==0 and screen.recent_repositories==paths
+    listing=favorite_listing(win,qt_app)
+    click_star(listing,0)
+    assert screen.lists.currentIndex()==1 and screen.favorite_empty.isVisible()
+    assert screen.favorite_repositories==() and screen.recent_list.item(1).data(int(Qt.ItemDataRole.UserRole)+1) is None
+    assert git(repo,"rev-parse","HEAD")==original_head
+    assert (repo/".git"/"index").read_bytes()==original_index
+    assert (repo/"file0.txt").exists()
+    assert not errors
+
+
+def test_recent_star_refuses_nested_missing_and_changed_repository_without_init(window,qt_app,app_settings,make_repo,tmp_path,monkeypatch):
+    win,errors=window
+    repo=make_repo("identity")
+    nested=repo/"subdir"
+    nested.mkdir()
+    missing=tmp_path/"missing"
+    paths=(str(nested),str(missing),str(repo))
+    app_settings.set_recent_repositories(paths)
+    win.sync_recents()
+    owner=win.active_pane
+    screen=owner.start_screen
+    screen.lists.setCurrentIndex(0)
+    notices=[]
+    monkeypatch.setattr(owner,"action_problem",lambda *a,**kw:notices.append((a,kw)))
+    for index in (0,1):
+        click_star(screen.recent_list,index)
+        wait_until(qt_app,lambda:len(notices)==index+1 and not win._pending_open,timeout=30)
+        assert not app_settings.favorite_repositories()
+    monkeypatch.setattr(win._probe,"verify_opened_directories",lambda *a:False)
+    click_star(screen.recent_list,2)
+    wait_until(qt_app,lambda:len(notices)==3 and not win._pending_open,timeout=30)
+    assert win.tab_count==0 and owner.controller.repository is None
+    assert not app_settings.favorite_repositories() and screen.recent_repositories==paths
+    assert not missing.exists() and not (nested/".git").exists() and not errors
 
 
 def test_linked_worktree_distinct_favorites_and_cap_no_eviction(window,qt_app,app_settings,monkeypatch,make_repo,git,tmp_path):
