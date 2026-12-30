@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 )
 
 from git_visualizer.presentation.widgets.action_feedback import ActionFeedback, show_action_feedback
+from git_visualizer.presentation.widgets.workspace_status_bar import WorkspaceStatusBar
 from git_visualizer.application.errors import (
     INIT_CONFIRMATION_DIRECTORY_NOT_EMPTY,
     IdentityRefreshError,
@@ -425,10 +426,11 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.start_screen)
         self.stack.addWidget(self.workspace_page)
         self.setCentralWidget(self.stack)
+        self.setStatusBar(WorkspaceStatusBar(self, show_routine=settings.show_status_messages()))
         self.stack.currentChanged.connect(
-            lambda _: self.statusBar().setVisible(self.stack.currentWidget() is self.workspace_page)
+            lambda _: self.statusBar().set_workspace_visible(self.stack.currentWidget() is self.workspace_page)
         )
-        self.statusBar().setVisible(self.stack.currentWidget() is self.workspace_page)
+        self.statusBar().set_workspace_visible(self.stack.currentWidget() is self.workspace_page)
 
         self.diff_overlay = DiffOverlay(self)
         self.diff_overlay.worktree_host = self.workspace_page.changes_panel.preview
@@ -1507,12 +1509,19 @@ class MainWindow(QMainWindow):
         dialog = SettingsDialog(history_limit=self._settings.history_limit(), parent=self,
                                 theme=self._settings.theme(), accent=self._settings.accent(),
                                 auto_refresh_enabled=self._settings.auto_refresh_enabled(),
+                                show_status_messages=self._settings.show_status_messages(),
                                 **fetch_context)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         self._apply_history_limit(dialog.history_limit())
         enabled = dialog.auto_refresh_enabled()
         self._settings.set_auto_refresh_enabled(enabled)
+        show_status = dialog.show_status_messages()
+        self._settings.set_show_status_messages(show_status)
+        if self._tab_host is not None:
+            self._tab_host.apply_status_message_visibility(show_status)
+        else:
+            self.statusBar().set_routine_visible(show_status)
         self._settings.set_theme(dialog.theme_combo.currentData())
         self._settings.set_accent(dialog.accent_combo.currentData())
         apply_theme(self._settings.theme(), self._settings.accent())
@@ -2234,7 +2243,7 @@ class MainWindow(QMainWindow):
         self._auto_refresh_failed = True
         message = ('Автообновление недоступно: безопасная локальная конфигурация не подтверждена. '
                    'Можно обновить вручную.' if unavailable else 'Не удалось обновить')
-        self.statusBar().showMessage(message)
+        self.statusBar().show_important_message(message)
         self.workspace_page.changes_panel.status_label.setText(message + ' (последние данные)')
 
     def _on_local_refresh_applied(self, result) -> None:
@@ -2292,7 +2301,7 @@ class MainWindow(QMainWindow):
             reason = RevertUnavailableError('detached_head')
         self._on_revert_availability_changed(reason)
         if selection and not any(c.hash == selection for c in data.commits):
-            self.statusBar().showMessage('Выбранный коммит недоступен в загруженной истории')
+            self.statusBar().show_important_message('Выбранный коммит недоступен в загруженной истории')
         elif previously_unavailable:
             self.statusBar().showMessage('Локальные данные обновлены')
 
@@ -2703,7 +2712,7 @@ class MainWindow(QMainWindow):
         self.workspace_page.set_compare_base(commit_hash)
         # Новая точка A делает прежнее сравнение неактуальным.
         self._close_comparison_overlay()
-        self.statusBar().showMessage(
+        self.statusBar().show_important_message(
             f"Точка A: {commit_hash[:7]}. Выберите другой коммит и «Сравнить с A»."
         )
 
@@ -3331,7 +3340,7 @@ class MainWindow(QMainWindow):
             self.workspace_page.graph_view.set_revert_disabled_reason(
                 operation_write_blocked_text(state)
             )
-            self.statusBar().showMessage(operation_status_text(state))
+            self.statusBar().show_important_message(operation_status_text(state))
         if self._pending_rebase_status and not self._controller.rebase_write_busy:
             message, self._pending_rebase_status = self._pending_rebase_status, None
             self.statusBar().showMessage(message)
@@ -4282,16 +4291,18 @@ class MainWindow(QMainWindow):
 
     def _on_amend_requested(self, head_hash: str) -> None:
         if self._controller.prepare_amend(head_hash):
-            self.statusBar().showMessage("Проверка возможности Amend…")
+            self.statusBar().show_important_message("Проверка возможности Amend…")
         else:
             self.action_problem("Подождите завершения текущей операции.")
 
     def _on_amend_prepared(self, preview: AmendPreview) -> None:
+        self.statusBar().showMessage("Amend: данные подготовлены.")
         self._hide_diff_overlay()
         self._pending_worktree_diff_refresh = None
         self.commit_overlay.show_overlay(staged_count=preview.staged_count, amend=preview)
 
     def _on_amend_prepare_failed(self, failure: TaskFailure) -> None:
+        self.statusBar().showMessage("Не удалось открыть Amend.")
         self._show_error("Не удалось открыть Amend", failure.exception)
 
     def _on_commit_submitted(self, message: str) -> None:

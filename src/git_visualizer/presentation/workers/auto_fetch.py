@@ -326,7 +326,7 @@ class AutoFetchCoordinator(QObject):
             if (QApplication.activeModalWidget() is None
                     and pane.controller.inspect_auto_fetch(remote, on_checked=checked, on_failed=failed)):
                 return
-            pane.statusBar().showMessage("Проверка назначения авто-Fetch ожидает завершения текущей задачи…")
+            pane.statusBar().show_important_message("Проверка назначения авто-Fetch ожидает завершения текущей задачи…")
             self._defer(250, begin_inspection)
 
         begin_inspection()

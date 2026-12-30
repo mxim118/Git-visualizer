@@ -83,6 +83,7 @@ class SettingsDialog(QDialog):
         theme: str = "light",
         accent: str = DEFAULT_ACCENT,
         auto_refresh_enabled: bool = True,
+        show_status_messages: bool = False,
         auto_fetch_remotes: tuple[str, ...] | None = None,
         auto_fetch_record=None,
         auto_fetch_status: str = "",
@@ -149,6 +150,12 @@ class SettingsDialog(QDialog):
         self.auto_refresh_check.setObjectName("auto_refresh_enabled")
         self.auto_refresh_check.setChecked(auto_refresh_enabled)
         general_layout.addWidget(self.auto_refresh_check)
+
+        self.status_messages_check = SettingSwitch("Показывать служебные сообщения", general)
+        self.status_messages_check.setObjectName("show_status_messages")
+        self.status_messages_check.setChecked(show_status_messages)
+        self.status_messages_check.setToolTip("Строка состояния в левом нижнем углу. Важные предупреждения и ошибки видны всегда.")
+        general_layout.addWidget(self.status_messages_check)
 
         remotes = auto_fetch_remotes or ()
         existing = auto_fetch_record
@@ -281,10 +288,10 @@ class SettingsDialog(QDialog):
         layout.addWidget(buttons)
         for first, second in zip(
             (self.general_button, self.appearance_button, self.history_limit_spin,
-             self.auto_refresh_check, self.auto_fetch_check, self.auto_fetch_remote,
+             self.auto_refresh_check, self.status_messages_check, self.auto_fetch_check, self.auto_fetch_remote,
              self.auto_fetch_interval, self.auto_fetch_resume, self.theme_combo, self.accent_combo, save),
             (self.appearance_button, self.history_limit_spin, self.auto_refresh_check,
-             self.auto_fetch_check, self.auto_fetch_remote, self.auto_fetch_interval,
+             self.status_messages_check, self.auto_fetch_check, self.auto_fetch_remote, self.auto_fetch_interval,
              self.auto_fetch_resume, self.theme_combo, self.accent_combo, save, cancel),
         ):
             self.setTabOrder(first, second)
@@ -310,6 +317,9 @@ class SettingsDialog(QDialog):
     def _request_resume(self):
         self._auto_fetch_resume = True
         self.auto_fetch_status.setText("После сохранения будет проверено назначение Fetch.")
+
+    def show_status_messages(self) -> bool:
+        return self.status_messages_check.isChecked()
 
     def auto_refresh_enabled(self) -> bool:
         return self.auto_refresh_check.isChecked()

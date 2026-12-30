@@ -323,7 +323,7 @@ class WorktreesDialog(QDialog):
                 if self.pane._active_tab():
                     self.pane.action_problem(text, title="Рабочие деревья") if error else self.pane.statusBar().showMessage(text)
                 else:
-                    self.pane._defer_tab_message(lambda: self.pane.statusBar().showMessage(text))
+                    self.pane._defer_tab_message(lambda: self.pane.statusBar().show_important_message(text))
             self.close()
             return
         self._publish(snapshot, error)

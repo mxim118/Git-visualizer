@@ -242,7 +242,7 @@ class GitConfigDialog(QDialog):
                 if self.pane._active_tab():
                     self.pane.action_problem(text, title="Git Config") if error or not result.verified else self.pane.statusBar().showMessage(text)
                 else:
-                    self.pane._defer_tab_message(lambda: self.pane.statusBar().showMessage(text))
+                    self.pane._defer_tab_message(lambda: self.pane.statusBar().show_important_message(text))
             self.close()
             return
         self.snapshot = result.snapshot if result else None

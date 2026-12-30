@@ -3469,6 +3469,30 @@ def test_applying_history_limit_saves_it_and_updates_controller(
         assert make_settings(tmp_path).history_limit() == 1200
 
 
+def test_optional_status_bar_keeps_important_messages(qt_app) -> None:
+    from git_visualizer.presentation.widgets.workspace_status_bar import WorkspaceStatusBar
+
+    bar = WorkspaceStatusBar(None)
+    try:
+        bar.set_workspace_visible(True)
+        bar.showMessage("Routine")
+        assert bar.isHidden() and bar.currentMessage() == "Routine"
+        bar.show_important_message("Important")
+        assert not bar.isHidden()
+        bar.showMessage("Updated")
+        assert bar.isHidden()
+        bar.set_routine_visible(True)
+        assert not bar.isHidden() and bar.currentMessage() == "Updated"
+        bar.set_workspace_visible(False)
+        assert bar.isHidden()
+        bar.set_workspace_visible(True)
+        assert not bar.isHidden()
+        bar.clearMessage()
+        assert bar.isHidden()
+    finally:
+        bar.close()
+
+
 def test_settings_dialog_returns_selected_history_limit(qt_app) -> None:
     dialog = SettingsDialog(history_limit=3000)
     try:

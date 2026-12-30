@@ -54,6 +54,7 @@ _KEY_BODY_SPLITTER_STATE = "window/body_splitter_state"
 _KEY_HISTORY_LIMIT = "history/limit"
 _KEY_APPEARANCE_THEME = "appearance/theme"
 _KEY_APPEARANCE_ACCENT = "appearance/accent"
+_KEY_STATUS_MESSAGES = "general/show_status_messages"
 
 SETTINGS_KEYS = (
     _KEY_RECENT_REPOSITORIES,
@@ -64,6 +65,7 @@ SETTINGS_KEYS = (
     _KEY_HISTORY_LIMIT,
     _KEY_APPEARANCE_THEME,
     _KEY_APPEARANCE_ACCENT,
+    _KEY_STATUS_MESSAGES,
 )
 
 # Группа с положениями графа: graph_views/<sha1 пути>/path|zoom|center_x|center_y.
@@ -199,6 +201,12 @@ class AppSettings:
 
     def set_accent(self, value: str) -> None:
         self._settings.setValue(_KEY_APPEARANCE_ACCENT, normalize_accent(value))
+
+    def show_status_messages(self) -> bool:
+        return self._settings.value(_KEY_STATUS_MESSAGES, False, type=bool)
+
+    def set_show_status_messages(self, enabled: bool) -> None:
+        self._settings.setValue(_KEY_STATUS_MESSAGES, bool(enabled))
 
     def auto_refresh_enabled(self) -> bool:
         return self._settings.value('autoRefresh/enabled', True, type=bool)

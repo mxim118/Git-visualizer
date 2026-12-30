@@ -92,7 +92,7 @@ class ManualActionGate(QObject):
         if self._visible(intent.owner):
             show_action_feedback(intent.owner, "Ручной запрос отменён", reason)
         else:
-            self.pane.statusBar().showMessage(reason)
+            self.pane.statusBar().show_important_message(reason)
 
     def _busy(self, owner, text):
         if self._visible(owner):

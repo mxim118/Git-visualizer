@@ -59,6 +59,19 @@ def test_empty_settings_have_defaults(tmp_path: Path) -> None:
     assert settings.body_splitter_state() is None
     assert settings.graph_view_state(REPO) is None
     assert settings.history_limit() == DEFAULT_HISTORY_LIMIT
+    assert settings.show_status_messages() is False
+
+
+def test_status_message_preference_persists(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    assert settings.show_status_messages() is False
+    settings.set_show_status_messages(True)
+    settings.sync()
+    reopened = make_settings(tmp_path)
+    assert reopened.show_status_messages() is True
+    reopened.set_show_status_messages(False)
+    reopened.sync()
+    assert make_settings(tmp_path).show_status_messages() is False
 
 
 # --- недавние репозитории: чистая логика ---

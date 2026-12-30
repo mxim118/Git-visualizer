@@ -170,15 +170,34 @@ def apply_theme(name, accent=None):
         QScrollBar::up-arrow, QScrollBar::down-arrow, QScrollBar::left-arrow, QScrollBar::right-arrow {
             image: none; width: 0; height: 0; }
         QAbstractScrollArea::corner { background: %(scroll_track)s; border: none; }
-        QTreeView::item:selected, QListView::item:selected, QTableView::item:selected {
-            background: %(selected)s; border: none; }
-        QTreeView::item:selected:focus, QListView::item:selected:focus, QTableView::item:selected:focus {
-            background: %(selected)s; border: none; }
-        #commit_files_tree { outline: none; }
-        #commit_files_tree:focus { border-color: %(line)s; }
-        #commit_files_tree::item:selected, #commit_files_tree::item:selected:hover {
+        QTreeView::item:hover, QListView::item:hover, QTableView::item:hover {
+            background: %(hover)s; border: none; border-radius: 0; }
+        QTreeView::item:selected, QListView::item:selected, QTableView::item:selected,
+        QTreeView::item:selected:focus, QListView::item:selected:focus, QTableView::item:selected:focus,
+        QTreeView::item:selected:hover, QListView::item:selected:hover, QTableView::item:selected:hover {
             background: %(selected)s; border: none; border-radius: 0; }
-        #commit_files_tree::item:selected:focus { background: %(selected)s; }
+        #commit_metadata, #commit_metadata:focus, #commit_files_tree, #commit_files_tree:focus {
+            background: %(surface)s; color: %(text)s; border: none; outline: none; }
+        #commit_files_tree::item:hover:!selected {
+            background: %(hover)s; border: none; border-radius: 0; }
+        #commit_files_tree::item:selected, #commit_files_tree::item:selected:hover,
+        #commit_files_tree::item:selected:focus {
+            background: %(selected)s; border: none; border-radius: 0; }
+        #commit_drawer QPushButton { background: %(raised)s; color: %(text)s;
+            border: none; border-radius: 5px; }
+        #commit_drawer QPushButton#commit_card_close { background: transparent; padding: 3px; }
+        #commit_drawer QPushButton:enabled:hover, #commit_drawer QPushButton:enabled:focus {
+            background: %(hover)s; }
+        #commit_drawer QPushButton:checked, #commit_drawer QPushButton:enabled:pressed {
+            background: %(selected)s; }
+        #commit_drawer QPushButton:checked:enabled:hover, #commit_drawer QPushButton:checked:enabled:focus {
+            background: %(selected_focus)s; }
+        #commit_drawer QPushButton:disabled { background: transparent; color: %(disabled)s; }
+        #commit_drawer QPushButton#commit_card_close:enabled:hover,
+        #commit_drawer QPushButton#commit_card_close:enabled:focus { background: %(hover)s; }
+        #commit_drawer QPushButton#commit_card_close:enabled:pressed { background: %(selected)s; }
+        #workspace_status_bar { background: %(canvas)s; color: %(muted)s; border: none; }
+        #workspace_status_bar::item { border: none; }
         QLineEdit { padding: 4px; } QHeaderView::section { background: %(raised)s; color: %(muted)s;
             border: none; padding: 4px; } QGroupBox { border: 1px solid %(line)s; border-radius: 6px;
             margin-top: 9px; padding-top: 8px; } QGroupBox::title { subcontrol-origin: margin; left: 8px; }

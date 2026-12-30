@@ -95,6 +95,7 @@ class CommitDetailsPanel(QWidget):
         self.metadata_view = QTextBrowser(self)
         self.metadata_view.setObjectName("commit_metadata")
         self.metadata_view.setOpenExternalLinks(False)
+        self.metadata_view.setFrameShape(QTextBrowser.Shape.NoFrame)
         self.metadata_view.setMinimumHeight(120)
 
         files_title = QLabel("Изменённые файлы")
@@ -112,7 +113,10 @@ class CommitDetailsPanel(QWidget):
         self.files_tree.setHeaderLabels(["Файл", "Статус"])
         self.files_tree.setRootIsDecorated(False)
         self.files_tree.setUniformRowHeights(True)
-        self.files_tree.setAlternatingRowColors(True)
+        self.files_tree.setAlternatingRowColors(False)
+        self.files_tree.setMouseTracking(True)
+        self.files_tree.viewport().setMouseTracking(True)
+        self.files_tree.setFrameShape(QTreeWidget.Shape.NoFrame)
         self.files_tree.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.files_tree.setMinimumHeight(80)
         header = self.files_tree.header()
@@ -133,6 +137,7 @@ class CommitDetailsPanel(QWidget):
         heading = QHBoxLayout()
         heading.addWidget(title,1)
         close = QPushButton("×",self)
+        close.setObjectName("commit_card_close")
         close.setAccessibleName("Скрыть карточку коммита")
         close.setToolTip("Скрыть карточку коммита")
         close.setFixedWidth(28)
@@ -523,7 +528,7 @@ def _metadata_html(commit: Commit) -> str:
     comparison = html.escape(_comparison_note(commit))
     return (
         f"<p>{mono_span('Сообщение')}</p><p>{message}</p>"
-        f"<p style='color: #475569;'>{comparison}</p>"
+        f"<p>{comparison}</p>"
         "<p>"
         f"<b>Короткий hash:</b> {mono_span(commit.short_hash)}<br>"
         f"<b>Полный hash:</b> {mono_span(commit.hash)}</p>"

@@ -505,6 +505,11 @@ class TabbedMainWindow(QMainWindow):
         action.triggered.connect(lambda: self.toggle_favorite(pane))
         menu.exec(self.tab_bar.mapToGlobal(pos))
 
+    def apply_status_message_visibility(self, visible: bool) -> None:
+        for pane in [*self._tabs, self._start_pane]:
+            if pane is not None:
+                pane.statusBar().set_routine_visible(visible)
+
     def apply_history_limit(self, limit: int) -> None:
         for pane in [*self._tabs, self._start_pane]:
             if pane is not None:
