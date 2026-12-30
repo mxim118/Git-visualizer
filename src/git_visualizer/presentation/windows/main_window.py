@@ -422,6 +422,10 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.start_screen)
         self.stack.addWidget(self.workspace_page)
         self.setCentralWidget(self.stack)
+        self.stack.currentChanged.connect(
+            lambda _: self.statusBar().setVisible(self.stack.currentWidget() is self.workspace_page)
+        )
+        self.statusBar().setVisible(self.stack.currentWidget() is self.workspace_page)
 
         self.diff_overlay = DiffOverlay(self)
         self.diff_overlay.worktree_host = self.workspace_page.changes_panel.preview

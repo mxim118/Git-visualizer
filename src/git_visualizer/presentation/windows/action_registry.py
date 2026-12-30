@@ -130,6 +130,9 @@ class ActionRegistry(QObject):
         if self._closed:
             return
         _tip(pane.start_screen.open_button, "Ctrl+O")
+        pane.start_screen.more_menu.addSeparator()
+        pane.start_screen.more_menu.addAction(self.actions["journal"])
+        pane.start_screen.more_menu.aboutToShow.connect(self.sync)
         self._pane_tips(pane)
 
     @staticmethod
@@ -144,6 +147,7 @@ class ActionRegistry(QObject):
         pane = self.host.active_pane
         ready = pane is not None and not self.host._closing_requested
         opened = ready and pane in self.host.panes
+        self.host.menuBar().setVisible(bool(opened))
         self.actions["open"].setEnabled(bool(ready and self.host.can_choose_repository()))
         self.actions["settings"].setEnabled(bool(ready))
         self.actions["journal"].setEnabled(bool(ready))

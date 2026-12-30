@@ -1115,22 +1115,20 @@ def test_main_window_starts_on_start_screen(qt_app) -> None:
     with opened_window(controller) as window:
         assert window.windowTitle() == "Git Visualizer"
         assert window.stack.currentWidget() is window.start_screen
-        assert window.start_screen.open_button.text() == "Открыть репозиторий"
+        assert window.start_screen.open_button.text() == "Открыть папку"
         assert window.start_screen.open_button.isEnabled()
-        assert window.start_screen.create_button.text() == "Создать репозиторий"
+        assert window.start_screen.create_button.text() == "Создать…"
         assert window.start_screen.create_button.isEnabled()
 
 
-def test_start_screen_shows_application_version(qt_app) -> None:
+def test_start_screen_hides_application_version(qt_app) -> None:
     controller, _ = build_controller(
         repository=make_repository(Path("repo"), head_commit=None)
     )
 
     with opened_window(controller) as window:
-        label = window.start_screen.version_label
-        assert label.objectName() == "start_screen_version"
-        assert label.text() == f"Версия {__version__}"
-        assert label.isVisibleTo(window.start_screen)
+        assert window.start_screen.findChild(QLabel, "start_screen_version") is None
+        assert window.statusBar().isHidden()
 
 
 def test_start_screen_texts_fit_and_do_not_overlap(qt_app) -> None:
@@ -1149,21 +1147,12 @@ def test_start_screen_texts_fit_and_do_not_overlap(qt_app) -> None:
         screen = window.start_screen
         card = screen.findChild(QFrame, "start_screen_card")
         subtitle = screen.findChild(QLabel, "start_screen_subtitle")
-        hint = screen.findChild(QLabel, "start_screen_hint")
-        assert card is not None
-        assert subtitle is not None
-        assert hint is not None
-
-        for label in (subtitle, hint, screen.git_status_label):
-            metrics = QFontMetrics(label.font())
-            for line in label.text().splitlines():
-                assert metrics.horizontalAdvance(line) <= label.width(), label.text()
-            if label.hasHeightForWidth():
-                assert label.height() >= label.heightForWidth(label.width())
-
-        assert subtitle.geometry().bottom() < screen.open_button.geometry().top()
-        assert hint.geometry().top() > screen.open_button.geometry().bottom()
-        assert screen.git_status_label.geometry().top() > hint.geometry().bottom()
+        assert card is not None and subtitle is not None
+        assert screen.git_status_label.isHidden()
+        assert subtitle.isVisible() and screen.empty_open_button.isVisible()
+        assert not screen.last_project.isVisible() and not screen.lists.isVisible()
+        assert screen.open_button.geometry().right() <= screen.more_button.geometry().left()
+        assert subtitle.geometry().bottom() < screen.empty_open_button.geometry().top()
         assert card.height() >= card.layout().sizeHint().height()
 
 
@@ -1211,13 +1200,11 @@ def test_start_screen_shows_git_not_found_instruction(qt_app) -> None:
         )
         qt_app.processEvents()
         label = window.start_screen.git_status_label
-        hint = window.start_screen.findChild(QLabel, "start_screen_hint")
         card = window.start_screen.findChild(QFrame, "start_screen_card")
         assert "git-scm.com" in label.text()
         assert label.height() >= label.heightForWidth(label.width())
-        assert hint is not None
-        assert card is not None
-        assert label.geometry().top() > hint.geometry().bottom()
+        assert card is not None and label.isVisible()
+        assert label.geometry().top() > card.geometry().bottom()
         assert card.height() >= card.layout().sizeHint().height()
 
 

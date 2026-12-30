@@ -25,8 +25,16 @@ def focus(widget,qt_app):
     qt_app.processEvents()
 
 
+def favorite_listing(win,qt_app):
+    screen=win.active_pane.start_screen
+    screen.lists.setCurrentIndex(1)
+    qt_app.processEvents()
+    assert screen.favorite_list.isVisible()
+    return screen.favorite_list
+
+
 def activate_favorite(win,qt_app):
-    listing=win.active_pane.start_screen.favorite_list
+    listing=favorite_listing(win,qt_app)
     assert listing.count()>0
     listing.setCurrentRow(0)
     focus(listing,qt_app)
@@ -80,7 +88,7 @@ def test_tab_menu_alias_recents_removal_restart_and_keyboard(window,qt_app,app_s
         wait_until(qt_app,lambda:reopened.tab_count==1 and reopened.active_pane.workspace_page.workspace_data is not None,timeout=45)
         assert expected.matches(reopened.active_pane.controller.location)
         close_current(reopened,qt_app,0)
-        listing=reopened.active_pane.start_screen.favorite_list
+        listing=favorite_listing(reopened,qt_app)
         listing.setCurrentRow(0)
         focus(listing,qt_app)
         QTest.keyClick(listing,Qt.Key.Key_Delete)
@@ -137,7 +145,7 @@ def test_missing_then_replaced_worktree_requires_confirmation(window,qt_app,app_
     wait_until(qt_app,lambda: len(confirmations)==2 and not win._pending_open,timeout=30)
     assert win.tab_count==0 and app_settings.favorite_repositories()==(old,)
     monkeypatch.setattr(win,"_confirm",lambda *a:True)
-    listing=win.active_pane.start_screen.favorite_list
+    listing=favorite_listing(win,qt_app)
     listing.setCurrentRow(0)
     focus(listing,qt_app)
     point=listing.visualItemRect(listing.item(0)).center()
