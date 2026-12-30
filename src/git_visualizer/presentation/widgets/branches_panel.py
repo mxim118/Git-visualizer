@@ -72,13 +72,13 @@ _REMOTE_TREE_TOOLTIP = (
 
 
 @lru_cache(maxsize=32)
-def _branch_icon(color: str, current: bool) -> QIcon:
+def _branch_icon(color: str, local: bool) -> QIcon:
     pm = QPixmap(32,32)
     pm.setDevicePixelRatio(2)
     pm.fill(Qt.GlobalColor.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    if current:
+    if local:
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(color))
         p.drawEllipse(QPointF(8,8),4,4)
@@ -157,7 +157,6 @@ class BranchesPanel(QWidget):
     delete_remote_tag_requested = Signal(str)  # имя тега на remote
     show_tag_on_graph_requested = Signal(str)  # полный refs/tags/<name>
 
-    close_requested = Signal()
     branch_reveal_requested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -272,16 +271,7 @@ class BranchesPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
-        close = QPushButton("×", self)
-        close.setObjectName("branch_drawer_close")
-        close.setToolTip("Скрыть ветки")
-        close.setAccessibleName("Скрыть ветки")
-        close.setFixedWidth(28)
-        close.clicked.connect(self.close_requested)
-        heading = QHBoxLayout()
-        heading.addWidget(title,1)
-        heading.addWidget(close)
-        layout.addLayout(heading)
+        layout.addWidget(title)
         self.filter_edit = QLineEdit(self)
         self.filter_edit.setObjectName("branches_filter")
         self.filter_edit.setPlaceholderText("Найти ветку или тег…")
@@ -500,7 +490,7 @@ class BranchesPanel(QWidget):
 
     def _update_branch_icon(self, item, branch):
         actual = self._graph_lane_colors.get(branch.commit_hash)
-        item.setIcon(0, _branch_icon(actual or colors()["muted"], branch.is_current))
+        item.setIcon(0, _branch_icon(actual or colors()["muted"], not branch.is_remote))
         item.setData(0, Qt.ItemDataRole.AccessibleDescriptionRole,
                      "Цвет дорожки на графе" if actual else "Вершина вне загруженного графа")
 

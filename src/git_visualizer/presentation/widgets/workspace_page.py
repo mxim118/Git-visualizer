@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QByteArray, QEasingCurve, QEvent, Qt, Signal, QVariantAnimation
+from PySide6.QtCore import QByteArray, QEasingCurve, QEvent, QPointF, Qt, Signal, QVariantAnimation
 from PySide6.QtGui import QIcon, QPainter, QPen, QPixmap, QColor
 from PySide6.QtWidgets import (QHBoxLayout, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 from git_visualizer.presentation.theme import colors
@@ -15,6 +15,26 @@ from git_visualizer.presentation.widgets.commit_details_panel import CommitDetai
 from git_visualizer.presentation.widgets.graph_view import GraphView
 from git_visualizer.presentation.widgets.history_notice import HistoryNoticeBar
 from git_visualizer.presentation.widgets.top_bar import TopBar
+
+class _BranchToggleButton(QPushButton):
+    """The drawer has one toggle; a chevron indicates the direction of its next movement."""
+
+    def paintEvent(self, event):  # noqa: N802
+        super().paintEvent(event)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        token = "disabled" if not self.isEnabled() else "accent" if self.hasFocus() else "text"
+        p.setPen(QPen(QColor(colors()[token]), 1.5, Qt.PenStyle.SolidLine,
+                      Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        d = -1 if self.isChecked() else 1
+        x, y = self.width() - 13, self.rect().center().y()
+        start = QPointF(x - 2*d, y - 4)
+        tip = QPointF(x + 2*d, y)
+        end = QPointF(x - 2*d, y + 4)
+        p.drawLine(start, tip)
+        p.drawLine(tip, end)
+        p.end()
+
 
 class WorkspacePage(QWidget):
     """Two persistent repository views. Drawers never participate in canvas sizing.
@@ -108,14 +128,13 @@ class WorkspacePage(QWidget):
         self.details_panel.setParent(self.graph_area)
         self.branches_panel.hide()
         self.details_panel.hide()
-        self.branches_panel.close_requested.connect(lambda: self._set_branch_drawer(False))
         self.details_panel.close_requested.connect(self.details_panel.hide)
         self.details_panel.expansion_changed.connect(self._place_drawers)
         self.graph_view.ref_menu_requested.connect(self.branches_panel.show_ref_menu)
         self.history_button = QPushButton("История", self)
         self.changes_button = QPushButton("Изменения", self)
         # The toggle and drawer are overlays on the graph, never a layout row.
-        self.branch_button = QPushButton("Ветки ▾", self.graph_area)
+        self.branch_button = _BranchToggleButton("Ветки", self.graph_area)
         self.branch_button.setObjectName("branch_overlay_button")
         self.branch_button.setAccessibleName("Ветки")
         self.branch_button.setToolTip("Показать ветки и теги")
@@ -524,7 +543,6 @@ class WorkspacePage(QWidget):
         self._branch_animation.stop()
         self._branch_open = opened
         self.branch_button.setChecked(opened)
-        self.branch_button.setText("Ветки ▴" if opened else "Ветки ▾")
         self.branch_button.setToolTip("Скрыть ветки и теги" if opened else "Показать ветки и теги")
         self.branches_panel.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, not opened)
         if opened:

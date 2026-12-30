@@ -9,13 +9,17 @@ LIGHT = dict(canvas="#f7f7ff", surface="#ffffff", raised="#f1f0fa", text="#19182
              selected="#dcd6ff", selected_focus="#d1c9fb", disabled="#838198", grid="#d7d4e5",
              add="#dff6e6", add_text="#165437", delete="#ffe5e9", delete_text="#842a3e",
              hunk="#eeebff", hunk_text="#44349f", warning="#885009",
-             danger="#b42338", danger_disabled="#a36a76")
+             danger="#b42338", danger_disabled="#a36a76",
+             scroll_track="#f1f0fa", scroll_thumb="#8b859f", scroll_hover="#71678e",
+             scroll_pressed="#5744c8")
 DARK = dict(canvas="#10101b", surface="#181824", raised="#212030", text="#eeedf7",
             muted="#b5b2c8", line="#454257", accent="#a697ff", hover="#353045",
             selected="#453966", selected_focus="#514475", disabled="#908c9f", grid="#302e41",
             add="#193729", add_text="#a5efba", delete="#472833", delete_text="#ffb5c6",
             hunk="#2e2847", hunk_text="#d4c8ff", warning="#f4c976",
-            danger="#ff8e9f", danger_disabled="#b57b87")
+            danger="#ff8e9f", danger_disabled="#b57b87",
+            scroll_track="#212030", scroll_thumb="#79738e", scroll_hover="#9991b5",
+            scroll_pressed="#a697ff")
 
 
 def colors():
@@ -91,6 +95,25 @@ def apply_theme(name):
         QLineEdit, QPlainTextEdit, QTextEdit, QTreeView, QListView, QTableView { background: %(surface)s;
             color: %(text)s; alternate-background-color: %(raised)s; selection-background-color: %(selected)s;
             selection-color: %(text)s; border: 1px solid %(line)s; border-radius: 4px; }
+        /* Native Qt interaction; quiet 12px rails and 6px rounded thumbs on every scroll area. */
+        QScrollBar:vertical, QScrollBar:horizontal {
+            background: %(scroll_track)s; border: none; margin: 0; }
+        QScrollBar:vertical { width: 12px; }
+        QScrollBar:horizontal { height: 12px; }
+        QScrollBar::handle {
+            background: %(scroll_thumb)s; border: 3px solid %(scroll_track)s;
+            border-radius: 6px; }
+        QScrollBar::handle:vertical { min-height: 28px; }
+        QScrollBar::handle:horizontal { min-width: 28px; }
+        QScrollBar::handle:hover, QScrollBar::handle:focus { background: %(scroll_hover)s; }
+        QScrollBar::handle:pressed { background: %(scroll_pressed)s; }
+        QScrollBar::handle:disabled { background: %(line)s; }
+        QScrollBar::sub-line, QScrollBar::add-line {
+            background: transparent; border: none; width: 0; height: 0; }
+        QScrollBar::sub-page, QScrollBar::add-page { background: transparent; border: none; }
+        QScrollBar::up-arrow, QScrollBar::down-arrow, QScrollBar::left-arrow, QScrollBar::right-arrow {
+            image: none; width: 0; height: 0; }
+        QAbstractScrollArea::corner { background: %(scroll_track)s; border: none; }
         QLineEdit { padding: 4px; } QHeaderView::section { background: %(raised)s; color: %(muted)s;
             border: none; padding: 4px; } QGroupBox { border: 1px solid %(line)s; border-radius: 6px;
             margin-top: 9px; padding-top: 8px; } QGroupBox::title { subcontrol-origin: margin; left: 8px; }
@@ -131,11 +154,9 @@ def apply_theme(name):
         /* Branch overlay: no native blue selection or high-contrast focus frame. */
         QPushButton#branch_overlay_button, #branch_drawer QPushButton {
             background: %(raised)s; color: %(text)s; border: none; border-radius: 5px; }
-        QPushButton#branch_overlay_button { background: %(surface)s; }
+        QPushButton#branch_overlay_button { background: %(surface)s; padding: 4px 23px 4px 8px; }
         QPushButton#branch_overlay_button:checked { background: %(selected)s; }
-        #branch_drawer QPushButton#branch_drawer_close { background: transparent; padding: 0; }
-        QPushButton#branch_overlay_button:hover, #branch_drawer QPushButton:hover,
-        #branch_drawer QPushButton#branch_drawer_close:hover { background: %(hover)s; }
+        QPushButton#branch_overlay_button:hover, #branch_drawer QPushButton:hover { background: %(hover)s; }
         QPushButton#branch_overlay_button:pressed, #branch_drawer QPushButton:pressed { background: %(selected)s; }
         QPushButton#branch_overlay_button:focus, #branch_drawer QPushButton:focus {
             background: %(hover)s; color: %(accent)s; border: none; }
