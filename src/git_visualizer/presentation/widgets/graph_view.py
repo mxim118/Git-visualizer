@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 import html
-from math import ceil, floor
+from math import ceil, floor, sqrt
 from git_visualizer.presentation.theme import colors
 from git_visualizer.presentation.typography import mono_font, mono_span
 from git_visualizer.presentation.widgets.action_menu import ActionMenu
@@ -197,6 +197,7 @@ class GraphView(QGraphicsView):
         self._trace = FocusState()
         self._trace_index = TraceIndex()
         self._edge_picker = EdgePicker()
+        self._trace_picker: EdgePicker | None = None
         self._pick_nodes = []
         self._pick_ys = []
         self._pressed_trace = None
@@ -471,9 +472,7 @@ class GraphView(QGraphicsView):
 
         labels = self._build_labels.get(node.commit_hash, ())
         commit = self._build_commits.get(node.commit_hash)
-        first_parent = (commit.parent_hashes[0] if commit.parent_hashes else None) if commit is not None else (
-            child_edges[0].parent_hash if child_edges else None)
-        self._trace_index.add(node.commit_hash, first_parent, child_edges, (
+        self._trace_index.add(node.commit_hash, child_edges, (
             label.full_name for label in labels if self._is_branch_ref(label.full_name)))
         self._pick_nodes.append(node)
         is_merge = bool(commit is not None and commit.is_merge) or len(child_edges) > 1
@@ -572,6 +571,7 @@ class GraphView(QGraphicsView):
         self._pick_nodes.sort(key=lambda node:node.y)
         self._pick_ys = [node.y for node in self._pick_nodes]
         self._edge_picker.finish()
+        self._trace_index.finish()
         self._apply_trace()
         self._content_rect = self._scene.itemsBoundingRect()
         self.fit_graph_action.setEnabled(True)
@@ -1054,9 +1054,7 @@ class GraphView(QGraphicsView):
                         if self._overview_active else self._commit_item_at(position))
                 edge = None
                 if item is None and not self._building:
-                    point = self.mapToScene(position)
-                    edge = self._edge_picker.pick(point.x(),point.y(),
-                                                  EDGE_PICK_RADIUS_PX/max(self.zoom_factor,MIN_ZOOM))
+                    edge = self._pick_branch_edge(position)
                 if item is None and edge is None and self._overview_active:
                     item = self._overview_node_at(position)
                 if item is not None:
@@ -1403,6 +1401,7 @@ class GraphView(QGraphicsView):
         self._trace.replace()
         self._trace_index = TraceIndex()
         self._edge_picker = EdgePicker()
+        self._trace_picker = None
         self._pick_nodes.clear()
         self._pick_ys.clear()
         self._edge_items_by_key.clear()
@@ -1624,7 +1623,7 @@ class GraphView(QGraphicsView):
         item = self._node_items.get(self._selected_hash)
         return None if item is None else item.scenePos()
 
-    # --- focus of an actual branch spine, independent of commit selection ---
+    # --- focus of an actual visual route, independent of commit selection ---
 
     @staticmethod
     def _is_branch_ref(full_ref):
@@ -1640,18 +1639,43 @@ class GraphView(QGraphicsView):
             self._apply_trace()
 
     def _toggle_trace(self,target):
-        if target == self._focus_target or (target.edge is not None and target.edge in self._trace.edges):
+        active = self._trace_index.canonical(self._focus_target)
+        picked = self._trace_index.canonical(target)
+        if target == self._focus_target or (active is not None and active == picked):
             self.clear_branch_focus()
             return
         self._focus_target = target
         self._apply_trace()
 
+    def _pick_branch_edge(self,position):
+        point = self.mapToScene(position)
+        scale = max(self.zoom_factor,MIN_ZOOM)
+        tolerance = EDGE_PICK_RADIUS_PX/scale
+        hit = self._edge_picker.pick_hit(point.x(),point.y(),tolerance)
+        if self._trace_picker is not None:
+            current_hit = self._trace_picker.pick_hit(point.x(),point.y(),tolerance)
+            # If two real edges coincide on-screen, a click on the visible
+            # highlighted stroke should turn it off, not jump to the hidden
+            # neighbor. A distinctly closer other edge still switches routes.
+            if current_hit is not None and (
+                hit is None or sqrt(current_hit[0]) <= sqrt(hit[0])+.5/scale
+            ):
+                return current_hit[1]
+        return hit[1] if hit is not None else None
+
     def _apply_trace(self):
+        self._trace_picker = None
         if self._building:
             self._trace.replace()
         else:
             nodes,edges = self._trace_index.trace(self._focus_target)
             self._trace.replace(nodes,edges)
+            if edges:
+                picker = EdgePicker()
+                for key in edges:
+                    picker.add(self._trace_index.edges[key])
+                picker.finish()
+                self._trace_picker = picker
         self._overview_ref_pixmap_key = None
         if self._overview_active:
             self._sync_overview_trace()

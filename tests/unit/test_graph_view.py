@@ -280,7 +280,7 @@ def test_click_on_second_tag_of_same_commit_reports_that_exact_tag(qt_app) -> No
     view.close()
 
 
-def test_click_on_branch_ref_traces_real_first_parent_without_selecting_commit(qt_app) -> None:
+def test_click_on_branch_ref_traces_canonical_route_without_selecting_commit(qt_app) -> None:
     view = show_view(make_layout(), ref_labels=make_ref_labels())
     tags: list[str] = []
     commits: list[str] = []
@@ -296,8 +296,8 @@ def test_click_on_branch_ref_traces_real_first_parent_without_selecting_commit(q
     assert commits == []
     assert view.selected_commit_hash == MERGE
     assert view.branch_focus_target.ref == "refs/heads/feature/login"
-    assert view._trace.nodes == {FEATURE, ROOT}
-    assert view._trace.edges == {(FEATURE, ROOT)}
+    assert view._trace.nodes == {MERGE, FEATURE, ROOT}
+    assert view._trace.edges == {(MERGE, FEATURE), (FEATURE, ROOT)}
 
     QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=point)
     assert view.branch_focus_target is None

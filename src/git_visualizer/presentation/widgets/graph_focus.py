@@ -37,61 +37,104 @@ class FocusState:
 
 
 class TraceIndex:
-    """Loaded first-parent spine and unique forward links."""
+    """Partition actual edges into maximal, unambiguous visual routes.
+
+    At each OID, two edges connect through that node if each is the only
+    continuation on its side, or the only straight one when there are several.
+    Neither a reused lane nor a coincident color ever creates a connection.
+    Shared junctions can be endpoints of multiple routes, but edges never are.
+    """
 
     def __init__(self):
-        self.parents = {}
-        self.children = {}
         self.refs = {}
-        self.edges = set()
+        self.edges = {}
         self.nodes = set()
+        self._incoming = {}
+        self._outgoing = {}
+        self._straight = set()
+        self._route_by_edge = {}
+        self._routes = {}
+        self._route_by_ref = {}
+        self._finished = False
 
-    def add(self, oid, first_parent, edges, refs):
+    def add(self, oid, edges, refs):
         self.nodes.add(oid)
         for ref in refs:
             self.refs[ref] = oid
         for edge in edges:
-            self.edges.add((edge.child_hash,edge.parent_hash))
-        if first_parent is None or (oid,first_parent) not in self.edges:
-            return
-        self.parents[oid] = first_parent
-        if first_parent not in self.children:
-            self.children[first_parent] = oid
-        elif self.children[first_parent] != oid:
-            # At a fork the visual line alone cannot choose a future branch.
-            self.children[first_parent] = None
+            key = (edge.child_hash,edge.parent_hash)
+            if key in self.edges:
+                continue
+            self.edges[key] = edge
+            self._outgoing.setdefault(edge.child_hash,[]).append(key)
+            self._incoming.setdefault(edge.parent_hash,[]).append(key)
+            if edge.points[0][0] == edge.points[-1][0]:
+                self._straight.add(key)
+
+    def _preferred(self, keys):
+        if len(keys) == 1:
+            return keys[0]
+        straight = [key for key in keys if key in self._straight]
+        return straight[0] if len(straight) == 1 else None
+
+    def finish(self):
+        # Build once per layout. A route is a disjoint edge chain, identified
+        # by its newest edge. The original clicked ref/edge is still retained
+        # separately so rebuilding or extending history can resolve it again.
+        incoming = {oid:self._preferred(keys) for oid,keys in self._incoming.items()}
+        outgoing = {oid:self._preferred(keys) for oid,keys in self._outgoing.items()}
+        next_edge, previous_edge = {}, {}
+        for oid in self.nodes:
+            before, after = incoming.get(oid),outgoing.get(oid)
+            if before is not None and after is not None:
+                next_edge[before] = after
+                previous_edge[after] = before
+
+        def collect(start):
+            route = []
+            key = start
+            while key is not None and key not in self._route_by_edge:
+                self._route_by_edge[key] = start
+                route.append(key)
+                key = next_edge.get(key)
+            self._routes[start] = tuple(route)
+
+        for key in self.edges:
+            if key not in previous_edge and key not in self._route_by_edge:
+                collect(key)
+        # Real Git history is acyclic; defend against malformed input anyway.
+        for key in self.edges:
+            if key not in self._route_by_edge:
+                collect(key)
+
+        for ref,oid in self.refs.items():
+            edge = outgoing.get(oid) or incoming.get(oid)
+            if edge is None:
+                self._route_by_ref[ref] = ("node",oid)
+            else:
+                self._route_by_ref[ref] = ("route",self._route_by_edge[edge])
+        self._incoming.clear()
+        self._outgoing.clear()
+        self._straight.clear()
+        self._finished = True
+
+    def canonical(self, target):
+        if not self._finished or target is None:
+            return None
+        if target.ref is not None:
+            return self._route_by_ref.get(target.ref)
+        route = self._route_by_edge.get(target.edge)
+        return ("route",route) if route is not None else None
 
     def trace(self, target):
-        nodes, edges = set(), set()
-        if target is None:
-            return nodes,edges
-        if target.ref is not None:
-            tip = self.refs.get(target.ref)
-        elif target.edge in self.edges:
-            child, parent = target.edge
-            if self.parents.get(child) == parent:
-                # The clicked edge is on the first-parent spine. Continue
-                # towards newer commits only while that way is unambiguous.
-                tip = child
-                seen = {tip}
-                while (successor := self.children.get(tip)) is not None and successor not in seen:
-                    tip = successor
-                    seen.add(tip)
-            else:
-                # An explicit secondary merge connector belongs to the
-                # selected parent ancestry, not an arbitrary other tip.
-                nodes.add(child)
-                edges.add(target.edge)
-                tip = parent
-        else:
-            tip = None
-        while tip is not None and tip in self.nodes and tip not in nodes:
-            nodes.add(tip)
-            parent = self.parents.get(tip)
-            if parent is not None:
-                edges.add((tip,parent))
-            tip = parent
-        return nodes,edges
+        identity = self.canonical(target)
+        if identity is None:
+            return set(),set()
+        kind, key = identity
+        if kind == "node":
+            return {key},set()
+        edges = self._routes[key]
+        return {oid for edge in edges for oid in edge},set(edges)
 
 
 class _VerticalTrack:
@@ -164,7 +207,7 @@ class EdgePicker:
         self._curves.sort(key=lambda c:c[0])
         self._ys = [c[0] for c in self._curves]
 
-    def pick(self, x, y, tolerance):
+    def pick_hit(self, x, y, tolerance):
         best = (inf,None)
         limit = tolerance*tolerance
         left,right = bisect_left(self._xs,x-tolerance),bisect_right(self._xs,x+tolerance)
@@ -185,4 +228,8 @@ class EdgePicker:
             d = _curve_distance2(x,y,x0,y0,x1,bend)
             if d <= limit and d < best[0]:
                 best = (d,key)
-        return best[1]
+        return best if best[1] is not None else None
+
+    def pick(self,x,y,tolerance):
+        hit = self.pick_hit(x,y,tolerance)
+        return hit[1] if hit is not None else None
