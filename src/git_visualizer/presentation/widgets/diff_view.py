@@ -6,23 +6,26 @@ diff Application заранее обрезает текст и выставля�
 
 from __future__ import annotations
 
-from enum import Enum
+from git_visualizer.presentation.theme import toned_style
 
-from PySide6.QtCore import Qt
+from enum import Enum
+from git_visualizer.presentation.theme import colors
+
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import (
     QColor,
     QFont,
     QFontDatabase,
     QSyntaxHighlighter,
     QTextCharFormat,
-    QTextCursor,
+    QTextCursor, QTextFormat,
 )
 from PySide6.QtWidgets import (
     QLabel,
     QHBoxLayout,
     QPushButton,
     QPlainTextEdit,
-    QStackedWidget,
+    QStackedWidget, QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -83,12 +86,16 @@ class _DiffHighlighter(QSyntaxHighlighter):
 
     def __init__(self, document) -> None:
         super().__init__(document)
+        self.refresh_appearance()
+
+    def refresh_appearance(self):
+        c = colors()
         self._formats = {
-            DiffLineKind.ADDED: _format(ADDED_BACKGROUND, QColor("#14532d")),
-            DiffLineKind.DELETED: _format(DELETED_BACKGROUND, QColor("#7f1d1d")),
-            DiffLineKind.HUNK: _format(QColor("#eff6ff"), HUNK_COLOR, bold=True),
-            DiffLineKind.HEADER: _format(None, HEADER_COLOR),
-            DiffLineKind.NOTE: _format(None, NOTE_COLOR),
+            DiffLineKind.ADDED: _format(QColor(c['add']), QColor(c['add_text'])),
+            DiffLineKind.DELETED: _format(QColor(c['delete']), QColor(c['delete_text'])),
+            DiffLineKind.HUNK: _format(QColor(c['hunk']), QColor(c['hunk_text']), bold=True),
+            DiffLineKind.HEADER: _format(None, QColor(c['muted'])),
+            DiffLineKind.NOTE: _format(None, QColor(c['warning'])),
         }
 
     def highlightBlock(self, text: str) -> None:
@@ -112,6 +119,44 @@ def _format(
     return char_format
 
 
+class _DiffEditor(QPlainTextEdit):
+    """Full-width tints for visible unified diff rows, never for the whole file."""
+
+    def __init__(self):
+        super().__init__()
+        self._band_key = None
+        self._band_timer = QTimer(self)
+        self._band_timer.setSingleShot(True)
+        self._band_timer.timeout.connect(self.sync_bands)
+        self.updateRequest.connect(lambda *_: self._band_timer.start(0)
+                                   if not self._band_timer.isActive() else None)
+
+    def sync_bands(self):
+        block = self.firstVisibleBlock()
+        step = max(1, self.fontMetrics().lineSpacing())
+        count = self.viewport().height() // step + 3
+        c = colors()
+        key = (self.document().revision(), block.blockNumber(), count, c["hunk"])
+        if key == self._band_key:
+            return
+        self._band_key = key
+        shades = {DiffLineKind.ADDED: c["add"], DiffLineKind.DELETED: c["delete"],
+                  DiffLineKind.HUNK: c["hunk"]}
+        selections = []
+        for _ in range(count):
+            if not block.isValid():
+                break
+            shade = shades.get(classify_diff_line(block.text()))
+            if shade:
+                selection = QTextEdit.ExtraSelection()
+                selection.cursor = QTextCursor(block)
+                selection.format.setProperty(QTextFormat.Property.FullWidthSelection, True)
+                selection.format.setBackground(QColor(shade))
+                selections.append(selection)
+            block = block.next()
+        self.setExtraSelections(selections)
+
+
 class DiffView(QWidget):
     """Панель diff: заголовок, база сравнения, уведомление и текст."""
 
@@ -123,18 +168,18 @@ class DiffView(QWidget):
         self.header_label = QLabel()
         self.header_label.setObjectName("diff_header")
         self.header_label.setTextFormat(Qt.TextFormat.PlainText)
-        self.header_label.setStyleSheet("font-weight: 600;")
+        self.header_label.setStyleSheet("font-size: 15px; font-weight: 600;")
         self.header_label.setWordWrap(True)
 
         self.base_label = QLabel()
         self.base_label.setObjectName("diff_base")
         self.base_label.setTextFormat(Qt.TextFormat.PlainText)
-        self.base_label.setStyleSheet("color: #64748b;")
+        toned_style(self.base_label, "color: #64748b;")
         self.base_label.setWordWrap(True)
 
         self.notice_label = QLabel()
         self.notice_label.setObjectName("diff_notice")
-        self.notice_label.setStyleSheet(
+        toned_style(self.notice_label,
             "color: #92400e; background: #fef3c7; padding: 4px;"
         )
         self.notice_label.setWordWrap(True)
@@ -147,7 +192,7 @@ class DiffView(QWidget):
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
         )
 
-        self.editor = QPlainTextEdit()
+        self.editor = _DiffEditor()
         self.editor.setObjectName("diff_text")
         self.editor.setReadOnly(True)
         self.editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
@@ -207,6 +252,13 @@ class DiffView(QWidget):
     @property
     def is_editor_visible(self) -> bool:
         return self.stack.currentWidget() is self.editor
+
+    def refresh_appearance(self):
+        self._highlighter.refresh_appearance()
+        self._highlighter.rehighlight()
+        self.editor.sync_bands()
+        for table in self.side_view.tables:
+            table.viewport().update()
 
     def show_diff(self, diff: Diff, *, title: str, base_text: str) -> None:
         """Показывает готовый diff; бинарный и пустой текст — сообщением."""

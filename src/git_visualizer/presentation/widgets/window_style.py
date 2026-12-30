@@ -5,6 +5,8 @@ dialogs keep their OS title bar and ordinary native content, not a second
 card/title pretending to be an overlay. Geometry and dismissal guards are
 independent of these visual styles.
 """
+
+from git_visualizer.presentation.theme import toned_style
 from math import ceil
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer
@@ -26,10 +28,10 @@ TITLE_STYLE = "font-weight: 600; font-size: 14px;"
 def style_card(card):
     name = card.objectName()
     card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-    card.setStyleSheet(
+    toned_style(card,
         f"#{name} {{"
-        "  background: #ffffff;"
-        "  border: 1px solid #94a3b8;"
+        "  background: palette(base);"
+        "  border: 1px solid palette(mid);"
         "  border-radius: 8px;"
         "}"
     )
@@ -37,7 +39,7 @@ def style_card(card):
 
 def style_backdrop(overlay):
     overlay.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-    overlay.setStyleSheet(
+    toned_style(overlay,
         f"#{overlay.objectName()} {{ background: rgba(15, 23, 42, 110); }}"
     )
 

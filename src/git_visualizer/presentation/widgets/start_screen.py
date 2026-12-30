@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+from git_visualizer.presentation.theme import colors, toned_style
+
 from collections.abc import Sequence
 from pathlib import PureWindowsPath
 
-from PySide6.QtCore import Qt, Signal, QSignalBlocker
-from PySide6.QtGui import QAction, QKeySequence, QColor, QBrush
+from PySide6.QtCore import Qt, Signal, QSignalBlocker, QPointF
+from PySide6.QtGui import QAction, QKeySequence, QColor, QBrush, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFrame,
-    QGridLayout,
+    QGridLayout, QTabWidget,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -57,6 +59,30 @@ def _repository_label(path: str) -> str:
     return "".join(char if char.isprintable() else "�" for char in name)
 
 
+class _LastProjectCard(QPushButton):
+    """Decorative branch mark on the start card only; never presented as repository data."""
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.width() < 535:
+            return
+        painter = QPainter(self)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            color = QColor(colors()["accent"])
+            painter.setPen(QPen(color, 2))
+            x, y = self.width() - 166, self.height() * 0.63
+            points = [QPointF(x,y), QPointF(x+33,y), QPointF(x+54,y-22),
+                      QPointF(x+96,y-22), QPointF(x+110,y), QPointF(x+146,y)]
+            for a,b in ((0,1),(1,2),(2,3),(1,4),(4,5)):
+                painter.drawLine(points[a],points[b])
+            painter.setBrush(color)
+            for point in points:
+                painter.drawEllipse(point,3,3)
+        finally:
+            painter.end()
+
+
 class StartScreen(QWidget):
     """Экран до открытия репозитория.
 
@@ -82,20 +108,21 @@ class StartScreen(QWidget):
 
         card = QFrame(self)
         card.setObjectName("start_screen_card")
-        card.setFixedWidth(_CARD_WIDTH)
+        card.setMaximumWidth(860)
+        card.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Preferred)
         card.setFrameShape(QFrame.Shape.StyledPanel)
         self._card = card
 
-        title = QLabel("Git Visualizer")
+        title = QLabel("Репозитории")
         title.setObjectName("start_screen_title")
-        title.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        title.setAlignment(Qt.AlignmentFlag.AlignLeft)
         title.setStyleSheet("font-size: 28px; font-weight: 600;")
 
         subtitle = QLabel("Просмотр истории Git-репозитория и графа коммитов")
         subtitle.setObjectName("start_screen_subtitle")
         subtitle.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         subtitle.setWordWrap(False)
-        subtitle.setStyleSheet("color: #475569;")
+        toned_style(subtitle, "color: #475569;")
 
         self.open_button = QPushButton("Открыть репозиторий")
         self.open_button.setObjectName("open_repository_button")
@@ -129,7 +156,7 @@ class StartScreen(QWidget):
         hint.setObjectName("start_screen_hint")
         hint.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         hint.setWordWrap(False)
-        hint.setStyleSheet("color: #64748b;")
+        toned_style(hint, "color: #64748b;")
 
         self.recent_section = self._make_recent_section(card)
         self.favorite_section = self._make_favorite_section(card)
@@ -138,54 +165,72 @@ class StartScreen(QWidget):
         self.git_status_label.setObjectName("git_status_label")
         self.git_status_label.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         self.git_status_label.setWordWrap(True)
-        self.git_status_label.setFixedWidth(_CONTENT_WIDTH)
+        self.git_status_label.setMinimumWidth(0)
         self.git_status_label.setSizePolicy(
-            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Minimum
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum
         )
-        self.git_status_label.setStyleSheet(f"color: {_NEUTRAL_COLOR};")
+        toned_style(self.git_status_label, f"color: {_NEUTRAL_COLOR};")
 
         self.version_label = QLabel(f"Версия {__version__}", card)
         self.version_label.setObjectName("start_screen_version")
         self.version_label.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         self.version_label.setToolTip("Версия приложения Git Visualizer")
-        self.version_label.setStyleSheet("color: #64748b; font-size: 12px;")
+        toned_style(self.version_label, "color: #64748b; font-size: 12px;")
 
-        buttons = QGridLayout()
-        buttons.setSpacing(8)
-        buttons.addWidget(self.open_button, 0, 0)
-        buttons.addWidget(self.create_button, 0, 1)
-        buttons.addWidget(self.clone_button, 1, 0)
-        buttons.addWidget(self.settings_button, 1, 1)
+        top = QHBoxLayout()
+        top.addWidget(title,1)
+        top.addWidget(self.settings_button)
+        self.last_project = _LastProjectCard(card)
+        self.last_project.setObjectName("last_project")
+        self.last_project.setAccessibleName("Продолжить последний проект")
+        self.last_project.setMinimumHeight(78)
+        self.last_project.hide()
+        self.last_project.clicked.connect(self._resume_project)
+        self._last_path = None
 
+        buttons = QHBoxLayout()
+        for button, caption in ((self.open_button,"Открыть папку…"), (self.clone_button,"Клонировать…"),
+                                (self.create_button,"Создать…")):
+            button.setText(caption)
+            buttons.addWidget(button)
+        subtitle.setText("Откройте репозиторий")
+        subtitle.setAlignment(Qt.AlignmentFlag.AlignLeft)
+        subtitle.setStyleSheet("font-weight:600;")
+        self._empty_title = subtitle
+        self.lists = QTabWidget(card)
+        self.lists.addTab(self.recent_section,"Недавние")
+        self.lists.addTab(self.favorite_section,"Избранные")
         card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(
-            _CARD_PADDING, 28, _CARD_PADDING, 28
-        )
-        card_layout.setSpacing(14)
-        card_layout.addWidget(title)
+        card_layout.setContentsMargins(22,18,22,18)
+        card_layout.setSpacing(10)
+        card_layout.addLayout(top)
+        card_layout.addWidget(self.last_project)
         card_layout.addWidget(subtitle)
-        card_layout.addSpacing(8)
         card_layout.addLayout(buttons)
-        card_layout.addWidget(hint)
-        lists = QHBoxLayout()
-        lists.setSpacing(12)
-        lists.addWidget(self.recent_section, 1)
-        lists.addWidget(self.favorite_section, 1)
-        card_layout.addLayout(lists)
+        card_layout.addWidget(self.lists)
         card_layout.addWidget(self.git_status_label)
         card_layout.addWidget(self.version_label)
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(24, 24, 24, 24)
+        outer.setContentsMargins(16,12,16,12)
         outer.addStretch(1)
-        outer.addWidget(card, 0, Qt.AlignmentFlag.AlignHCenter)
+        center = QHBoxLayout()
+        center.addStretch(1)
+        center.addWidget(card,16)
+        center.addStretch(1)
+        outer.addLayout(center)
         outer.addStretch(1)
 
         self._update_status_height()
 
+    def _resume_project(self):
+        if self._last_path and self.open_button.isEnabled():
+            self.recent_repository_requested.emit(self._last_path)
+
     def set_open_enabled(self, enabled: bool) -> None:
         """Блокирует открытие и создание репозитория на время операции."""
         self.open_button.setEnabled(enabled)
+        self.last_project.setEnabled(enabled)
         self.create_button.setEnabled(enabled)
         self.clone_button.setEnabled(enabled)
         # Global settings do not depend on repository/Git readiness.
@@ -203,6 +248,14 @@ class StartScreen(QWidget):
         перед открытием: перемещённый репозиторий не должен ломать старт.
         """
         items = [path for path in paths if path.strip()]
+        self._last_path = items[0] if items else None
+        self.last_project.setVisible(bool(items))
+        self._empty_title.setVisible(not items)
+        if self._last_path:
+            name = _repository_label(self._last_path)
+            shown = self.fontMetrics().elidedText(name, Qt.TextElideMode.ElideMiddle, 310)
+            self.last_project.setText(f"Последний проект\n{shown.replace('&','&&')}    →")
+            self.last_project.setToolTip(self._last_path)
         previous = self.recent_list.currentItem()
         selected = previous.data(Qt.ItemDataRole.UserRole) if previous is not None else None
         self.recent_list.clear()
@@ -217,10 +270,10 @@ class StartScreen(QWidget):
             self.recent_list.setCurrentRow(0)
         self._update_recent_actions()
         if not items:
-            self.recent_section.hide()
+            self.lists.setTabEnabled(0,False)
         else:
             self._update_recent_list_height(len(items))
-            self.recent_section.show()
+            self.lists.setTabEnabled(0,True)
         self._update_status_height()
 
     @property
@@ -263,7 +316,7 @@ class StartScreen(QWidget):
         hint = QLabel("Двойной щелчок открывает репозиторий", section)
         hint.setObjectName("recent_hint")
         hint.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-        hint.setStyleSheet("color: #64748b;")
+        toned_style(hint, "color: #64748b;")
 
         layout = QVBoxLayout(section)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -322,7 +375,7 @@ class StartScreen(QWidget):
         self.favorite_empty.setObjectName('favorite_empty')
         self.favorite_empty.setWordWrap(True)
         self.favorite_empty.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-        self.favorite_empty.setStyleSheet('color: #64748b;')
+        toned_style(self.favorite_empty, 'color: #64748b;')
         self.favorite_list = QListWidget(section)
         self.favorite_list.setItemDelegate(_RepositoryNameDelegate(self.favorite_list))
         self.favorite_list.setObjectName('favorite_repositories_list')
@@ -434,7 +487,7 @@ class StartScreen(QWidget):
 
     def _set_git_status(self, text: str, color: str) -> None:
         self.git_status_label.setText(text)
-        self.git_status_label.setStyleSheet(f"color: {color};")
+        toned_style(self.git_status_label, f"color: {color};")
         self._update_status_height()
 
     def _update_status_height(self) -> None:
@@ -445,7 +498,7 @@ class StartScreen(QWidget):
         фактической ширины содержимого карточки.
         """
         height = max(
-            self.git_status_label.heightForWidth(_CONTENT_WIDTH),
+            self.git_status_label.heightForWidth(max(100,self.git_status_label.width())),
             _MIN_STATUS_HEIGHT,
         )
         self.git_status_label.setFixedHeight(height)

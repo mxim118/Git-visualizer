@@ -1251,7 +1251,7 @@ def test_ref_label_fill_is_not_taken_from_the_node_color(qt_app) -> None:
         sampled = image.pixelColor(point).name()
         assert sampled == item._fill.color().name(), item.label.text
         if not item.label.is_current and not item.label.is_tag:
-            assert sampled == "#ffffff", item.label.text
+            assert sampled != view._lane_color(item.parentItem().node.lane).name(), item.label.text
         if item.label.is_tag:
             # Тег отличается от веток собственной заливкой (FR-GRAPH-12).
             assert sampled == "#fef3c7", item.label.text

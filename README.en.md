@@ -3,15 +3,17 @@
 > Russian version: [README.md](README.md)
 
 A desktop Git client for Windows with an interactive commit graph.
+
+**Post-1.0.0 development interface.** History is a canvas with a minimap. Changes places the file list and commit message beside the diff; Settings switches between light and dark. [Quick guide](USER_GUIDE.en.md#development-branch-interface). The 1.0.0 installer contains the previous interface.
 Stack: Python 3.12+, PySide6, the system Git CLI (Git 2.23+).
 
 The application opens up to 12 local working copies in tabs and shows local and
 remote-tracking branch history, commit details, diffs and working directory state.
 Common everyday operations are available without a terminal.
 
-> **Version 1.0.0** is the first stable release, prepared from the tested candidate. The full functional regression on Git 2.56.1 and the applicable Git 2.23.0 matrix finished with no unresolved failures. The owner accepted the measured performance and resource exceptions for this release only; see the limitations below. Publishing the installer on GitHub is a separate step.
+> **Version 1.0.0** is the first stable release, prepared from the tested candidate. The full functional regression on Git 2.56.1 and the applicable Git 2.23.0 matrix finished with no unresolved failures. The owner accepted the measured performance and resource exceptions for this release only; see the limitations below. The installer is published on GitHub.
 >
-> See [Releases](https://github.com/mxim118/Git-visualizer/releases) for actually published versions. Windows x64 installer: [GitVisualizer-Setup-1.0.0-x64.exe](https://github.com/mxim118/Git-visualizer/releases/download/v1.0.0/GitVisualizer-Setup-1.0.0-x64.exe) (available after the asset has been published).
+> See [Releases](https://github.com/mxim118/Git-visualizer/releases) for actually published versions. Windows x64 installer: [GitVisualizer-Setup-1.0.0-x64.exe](https://github.com/mxim118/Git-visualizer/releases/download/v1.0.0/GitVisualizer-Setup-1.0.0-x64.exe).
 
 **New in v1.0.0:** faster large histories, tracking and submodule operations; stable, balanced graph lanes at merges and when loading more unchanged history. Stronger process-launch containment, guarded post-write reconciliation of Bisect and owned Rebase, and obsolete background reads that stop without prematurely releasing the reservation. Fixed retention of closed Qt windows. The application and installer have a new icon; the existing interface and distribution approach are preserved. See [limitations](#known-limitations).
 
@@ -82,7 +84,7 @@ installed separately and available in `PATH` (<https://git-scm.com/downloads>);
 the installer does not include Git. System Python is not required.
 
 1. On [Releases](https://github.com/mxim118/Git-visualizer/releases), select a published release and its **Assets**.
-   For v1.0.0, select [`GitVisualizer-Setup-1.0.0-x64.exe`](https://github.com/mxim118/Git-visualizer/releases/download/v1.0.0/GitVisualizer-Setup-1.0.0-x64.exe) after publication. A Git tag and source code are not an installer.
+   For v1.0.0, select [`GitVisualizer-Setup-1.0.0-x64.exe`](https://github.com/mxim118/Git-visualizer/releases/download/v1.0.0/GitVisualizer-Setup-1.0.0-x64.exe). A Git tag and source code are not an installer.
 2. Run the installer, choose English or Russian and the installation folder.
    By default, it installs for the current user in
    `%LOCALAPPDATA%\Programs\GitVisualizer` without requiring administrator rights.

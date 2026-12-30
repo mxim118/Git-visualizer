@@ -7,6 +7,8 @@ MainWindow/Application, где проверяются и записываютс�
 
 from __future__ import annotations
 
+from git_visualizer.presentation.theme import toned_style
+
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
@@ -54,7 +56,7 @@ class RemoteEditDialog(QDialog):
         )
         hint.setObjectName("remote_edit_hint")
         hint.setWordWrap(True)
-        hint.setStyleSheet(f"color: {_INFO_COLOR};")
+        toned_style(hint, f"color: {_INFO_COLOR};")
 
         self.name_edit = QLineEdit(self)
         self.name_edit.setObjectName("remote_name_edit")

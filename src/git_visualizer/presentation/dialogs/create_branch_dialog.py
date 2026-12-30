@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+from git_visualizer.presentation.theme import toned_style
+
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -69,7 +71,7 @@ class CreateBranchDialog(QDialog):
         self.hint_label = QLabel(self)
         self.hint_label.setObjectName("create_branch_hint")
         self.hint_label.setWordWrap(True)
-        self.hint_label.setStyleSheet(f"color: {_INFO_COLOR};")
+        toned_style(self.hint_label, f"color: {_INFO_COLOR};")
 
         self.buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save

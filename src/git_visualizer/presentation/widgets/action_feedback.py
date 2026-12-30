@@ -1,4 +1,6 @@
 """Owner-bound, nonmodal feedback for a rejected user action."""
+
+from git_visualizer.presentation.theme import toned_style
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QToolButton, QVBoxLayout
 
@@ -10,7 +12,7 @@ class ActionFeedback(QFrame):
         super().__init__(owner)
         self.setObjectName("action_feedback")
         self.setAccessibleName("Уведомление о действии")
-        self.setStyleSheet(
+        toned_style(self,
             "QFrame#action_feedback {background:#fff4dd;color:#382900;"
             "border:1px solid #976718;border-radius:5px;}"
             "QFrame#action_feedback QLabel {color:#382900;}"

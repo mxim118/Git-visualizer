@@ -9,6 +9,10 @@
 
 from __future__ import annotations
 
+from git_visualizer.presentation.theme import toned_style
+
+from git_visualizer.presentation.widgets.inline_hunks import InlineHunks
+
 from git_visualizer.presentation.widgets.window_style import style_title
 
 from PySide6.QtCore import Qt, Signal
@@ -54,14 +58,16 @@ class DiffOverlay(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("diff_overlay")
+        self._shell = parent
+        self.worktree_host = None
         # Embedded detail pane, not a centered workspace overlay.
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setStyleSheet(
-            "#diff_overlay { background: #ffffff; border: 1px solid #94a3b8; }"
+        toned_style(self,
+            "#diff_overlay { background: palette(base); border: 1px solid palette(mid); }"
         )
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
-        title = QLabel("Diff файла")
+        title = self.section_title = QLabel("Diff файла")
         title.setObjectName("diff_overlay_title")
         style_title(title)
 
@@ -110,11 +116,15 @@ class DiffOverlay(QWidget):
         # Индекс 1 — сразу после layout заголовка и перед текстом diff.
         self._layout.insertWidget(1, widget)
         self._accessory_widget = widget
+        from git_visualizer.presentation.widgets.hunk_selection_panel import HunkSelectionPanel
+        if isinstance(widget,HunkSelectionPanel):
+            self.inline_hunks = InlineHunks(self.diff_view.editor, widget)
 
     # --- файл коммита ---
 
     def show_commit_loading(self, commit: Commit, file_change: FileChange) -> None:
         """Открывает панель и показывает, что diff коммита загружается."""
+        self._place(False)
         self._show(
             "Загрузка diff…",
             title=commit_diff_title(file_change),
@@ -125,6 +135,7 @@ class DiffOverlay(QWidget):
         self, commit: Commit, file_change: FileChange, diff: Diff
     ) -> None:
         """Показывает готовый diff файла коммита."""
+        self._place(False)
         self._open()
         self.diff_view.show_diff(
             diff,
@@ -135,6 +146,7 @@ class DiffOverlay(QWidget):
     def show_commit_error(
         self, commit: Commit, file_change: FileChange, message: str
     ) -> None:
+        self._place(False)
         self._show(
             message,
             title=commit_diff_title(file_change),
@@ -147,6 +159,7 @@ class DiffOverlay(QWidget):
         self, changed_file: ChangedFile, staged: bool
     ) -> None:
         """Открывает панель и показывает, что diff рабочей директории загружается."""
+        self._place(True)
         self._show(
             "Загрузка diff…",
             title=worktree_diff_title(changed_file, staged),
@@ -157,6 +170,7 @@ class DiffOverlay(QWidget):
         self, changed_file: ChangedFile, staged: bool, diff: Diff
     ) -> None:
         """Показывает готовый diff файла из индекса или рабочей директории."""
+        self._place(True)
         self._open()
         self.diff_view.show_diff(
             diff,
@@ -167,6 +181,7 @@ class DiffOverlay(QWidget):
     def show_worktree_error(
         self, changed_file: ChangedFile, staged: bool, message: str
     ) -> None:
+        self._place(True)
         self._show(
             message,
             title=worktree_diff_title(changed_file, staged),
@@ -175,6 +190,7 @@ class DiffOverlay(QWidget):
 
     def show_untracked(self, changed_file: ChangedFile, staged: bool) -> None:
         """Пояснение для неотслеживаемого файла: Git diff по нему не строит."""
+        self._place(True)
         self._show(
             UNTRACKED_NOTICE,
             title=worktree_diff_title(changed_file, staged),
@@ -185,6 +201,7 @@ class DiffOverlay(QWidget):
 
     def show_stash_loading(self, entry: StashEntry) -> None:
         """Открывает панель и показывает, что содержимое Stash загружается."""
+        self._place(False)
         self._show(
             "Загрузка содержимого Stash…",
             title=stash_diff_title(entry),
@@ -193,6 +210,7 @@ class DiffOverlay(QWidget):
 
     def show_stash_content(self, entry: StashEntry, diff: Diff) -> None:
         """Показывает tracked и untracked diff выбранной записи Stash."""
+        self._place(False)
         self._open()
         self.diff_view.show_diff(
             diff,
@@ -201,6 +219,7 @@ class DiffOverlay(QWidget):
         )
 
     def show_stash_error(self, entry: StashEntry, message: str) -> None:
+        self._place(False)
         self._show(
             message,
             title=stash_diff_title(entry),
@@ -213,6 +232,7 @@ class DiffOverlay(QWidget):
         self, base: Commit | BranchTip, target: Commit | BranchTip, file_change: FileChange
     ) -> None:
         """Открывает панель для файла сравнения A/B, пока diff загружается."""
+        self._place(False)
         self._show(
             "Загрузка diff…",
             title=comparison_diff_title(base, target, file_change),
@@ -232,6 +252,7 @@ class DiffOverlay(QWidget):
         используется: он описывает родителя коммита, что для произвольных A/B
         неверно (ТЗ §39.4 п. 7).
         """
+        self._place(False)
         self._open()
         self.diff_view.show_diff(
             diff,
@@ -246,6 +267,7 @@ class DiffOverlay(QWidget):
         file_change: FileChange,
         message: str,
     ) -> None:
+        self._place(False)
         self._show(
             message,
             title=comparison_diff_title(base, target, file_change),
@@ -258,6 +280,7 @@ class DiffOverlay(QWidget):
         self, commit: Commit, file_change: FileChange
     ) -> None:
         """Открывает панель для записи истории файла, пока diff загружается."""
+        self._place(False)
         self._show(
             "Загрузка diff…",
             title=file_history_diff_title(commit, file_change),
@@ -273,6 +296,7 @@ class DiffOverlay(QWidget):
         исторического изменения это первый родитель, для root-коммита — пустое
         дерево.
         """
+        self._place(False)
         self._open()
         self.diff_view.show_diff(
             diff,
@@ -283,6 +307,7 @@ class DiffOverlay(QWidget):
     def show_file_history_error(
         self, commit: Commit, file_change: FileChange, message: str
     ) -> None:
+        self._place(False)
         self._show(
             message,
             title=file_history_diff_title(commit, file_change),
@@ -294,17 +319,32 @@ class DiffOverlay(QWidget):
     def hide_overlay(self) -> None:
         """Скрывает панель, не сообщая о закрытии (смена коммита/репозитория)."""
         self.hide()
+        if self.worktree_host is not None:
+            self.worktree_host.layout().itemAt(0).widget().show()
         self.diff_view.release_historical()
 
     def _show(self, message: str, *, title: str, base_text: str) -> None:
         self._open()
         self.diff_view.show_message(message, title=title, base_text=base_text)
 
+    def _place(self, embedded):
+        target = self.worktree_host if embedded else self._shell
+        if target is None or self.parentWidget() is target:
+            return
+        self.setParent(target)
+        if embedded:
+            target.layout().addWidget(self)
+        self.close_button.setVisible(not embedded)
+        self.section_title.setVisible(not embedded)
+
     def _open(self) -> None:
         self._fit_parent()
+        if self.parentWidget() is self.worktree_host:
+            self.worktree_host.layout().itemAt(0).widget().hide()
         self.show()
         self.raise_()
-        self.setFocus(Qt.FocusReason.OtherFocusReason)
+        if self.parentWidget() is self._shell:
+            self.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _close(self) -> None:
         self.hide_overlay()
@@ -312,7 +352,7 @@ class DiffOverlay(QWidget):
 
     def _fit_parent(self) -> None:
         parent = self.parentWidget()
-        if parent is not None:
+        if parent is self._shell and parent is not None:
             self.setGeometry(parent.rect())
 
     def showEvent(self, event) -> None:  # noqa: N802 (Qt API)

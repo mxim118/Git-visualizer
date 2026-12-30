@@ -14,6 +14,8 @@ Git из Presentation не запускается. Состояния окна �
 
 from __future__ import annotations
 
+from git_visualizer.presentation.theme import toned_style
+
 from git_visualizer.presentation.widgets.window_style import (
     style_backdrop, style_card, style_title, card_layout as make_card_layout, fit_overlay,
 )
@@ -174,7 +176,7 @@ class SearchOverlay(QWidget):
         self.date_warning = QLabel(SEARCH_DATES_WARNING, self.card)
         self.date_warning.setObjectName("search_dates_warning")
         self.date_warning.setWordWrap(True)
-        self.date_warning.setStyleSheet("color: #92400e;")
+        toned_style(self.date_warning, "color: #92400e;")
         self.date_warning.hide()
         self.active_query_label = QLabel(self.card)
         self.active_query_label.setObjectName("search_active_filters")
@@ -186,7 +188,7 @@ class SearchOverlay(QWidget):
         self.status_label.setObjectName("search_overlay_status")
         self.status_label.setWordWrap(True)
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
-        self.status_label.setStyleSheet(f"color: {_INFO_COLOR};")
+        toned_style(self.status_label, f"color: {_INFO_COLOR};")
 
         self.results_tree = QTreeWidget(self.card)
         self.results_tree.setObjectName("search_overlay_results")
@@ -513,7 +515,7 @@ class SearchOverlay(QWidget):
 
     def _set_status(self, message: str, *, error: bool = False) -> None:
         self.status_label.setText(message)
-        self.status_label.setStyleSheet(
+        toned_style(self.status_label,
             f"color: {_ERROR_COLOR if error else _INFO_COLOR};"
         )
 

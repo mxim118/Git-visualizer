@@ -182,6 +182,13 @@ class AppSettings:
 
     # --- недавние репозитории ---
 
+    def theme(self) -> str:
+        value = self._settings.value("appearance/theme", "light")
+        return "dark" if value == "dark" else "light"
+
+    def set_theme(self, value: str) -> None:
+        self._settings.setValue("appearance/theme", "dark" if value == "dark" else "light")
+
     def auto_refresh_enabled(self) -> bool:
         return self._settings.value('autoRefresh/enabled', True, type=bool)
 

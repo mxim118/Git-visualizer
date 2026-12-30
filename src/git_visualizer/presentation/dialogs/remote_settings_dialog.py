@@ -10,6 +10,8 @@ remote в локальной конфигурации Git, сервер и фа�
 
 from __future__ import annotations
 
+from git_visualizer.presentation.theme import toned_style
+
 from git_visualizer.presentation.widgets.window_style import BusyGuardedDialog, action_row, large_dialog_layout
 
 from collections.abc import Iterable
@@ -74,7 +76,7 @@ class RemoteSettingsDialog(BusyGuardedDialog):
         )
         hint.setObjectName("remote_settings_hint")
         hint.setWordWrap(True)
-        hint.setStyleSheet(f"color: {_INFO_COLOR};")
+        toned_style(hint, f"color: {_INFO_COLOR};")
 
         self.table = QTableWidget(0, 2, self)
         self.table.setObjectName("remote_settings_table")
@@ -309,7 +311,7 @@ class RemoteSettingsDialog(BusyGuardedDialog):
 
     def _set_status(self, text: str, *, color: str) -> None:
         self.status_label.setText(text)
-        self.status_label.setStyleSheet(f"color: {color};")
+        toned_style(self.status_label, f"color: {color};")
         self.status_label.setToolTip(text)
         self.status_label.show()
 

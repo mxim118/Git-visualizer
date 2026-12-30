@@ -10,6 +10,8 @@ Presentation после фоновых задач Application. Вкладка п
 
 from __future__ import annotations
 
+from git_visualizer.presentation.theme import toned_style
+
 from collections.abc import Sequence
 
 from PySide6.QtCore import Qt, Signal
@@ -121,7 +123,7 @@ class StashPanel(QWidget):
 
         self.hint_label = QLabel(self)
         self.hint_label.setObjectName("stash_hint")
-        self.hint_label.setStyleSheet("color: #64748b;")
+        toned_style(self.hint_label, "color: #64748b;")
         self.hint_label.setWordWrap(True)
 
         self.tree = QTreeWidget(self)
@@ -169,7 +171,7 @@ class StashPanel(QWidget):
 
         self.status_label = QLabel(self)
         self.status_label.setObjectName("stash_status")
-        self.status_label.setStyleSheet("color: #64748b;")
+        toned_style(self.status_label, "color: #64748b;")
         self.status_label.setWordWrap(True)
 
         layout = QVBoxLayout(self)

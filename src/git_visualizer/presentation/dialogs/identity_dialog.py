@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+from git_visualizer.presentation.theme import toned_style
+
 from git_visualizer.presentation.widgets.window_style import BusyGuardedDialog, large_dialog_layout
 
 import re
@@ -61,7 +63,7 @@ class IdentityDialog(BusyGuardedDialog):
         )
         hint.setObjectName("identity_hint")
         hint.setWordWrap(True)
-        hint.setStyleSheet(f"color: {_INFO_COLOR};")
+        toned_style(hint, f"color: {_INFO_COLOR};")
 
         self.local_group = QGroupBox("Local (текущий репозиторий)", self)
         self.local_group.setObjectName("identity_local_group")
@@ -136,7 +138,7 @@ class IdentityDialog(BusyGuardedDialog):
         )
         effective_hint.setObjectName("identity_effective_hint")
         effective_hint.setWordWrap(True)
-        effective_hint.setStyleSheet(f"color: {_INFO_COLOR};")
+        toned_style(effective_hint, f"color: {_INFO_COLOR};")
         effective_form.addRow(effective_hint)
 
         self.status_label = QLabel(self)
@@ -308,7 +310,7 @@ class IdentityDialog(BusyGuardedDialog):
 
     def _set_status(self, text: str, *, color: str) -> None:
         self.status_label.setText(text)
-        self.status_label.setStyleSheet(f"color: {color};")
+        toned_style(self.status_label, f"color: {color};")
         self.status_label.setToolTip(text)
         self.status_label.show()
 
@@ -328,7 +330,7 @@ def _fill_identity_group(
 
     hint_label = QLabel(hint, group)
     hint_label.setWordWrap(True)
-    hint_label.setStyleSheet(f"color: {_INFO_COLOR};")
+    toned_style(hint_label, f"color: {_INFO_COLOR};")
     layout.addWidget(hint_label)
 
     form = QFormLayout()

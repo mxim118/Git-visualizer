@@ -6,7 +6,11 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 import html
+from math import floor
+from git_visualizer.presentation.theme import colors
+from git_visualizer.presentation.widgets.graph_map import GraphMap
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from time import perf_counter
@@ -23,11 +27,11 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPen,
-    QPolygonF,
+    QPolygonF, QPixmap,
     QTransform,
 )
 from PySide6.QtWidgets import (
-    QFrame,
+    QFrame, QHBoxLayout, QLabel, QToolButton,
     QGraphicsItem,
     QGraphicsPathItem,
     QGraphicsScene,
@@ -44,7 +48,7 @@ from git_visualizer.domain.enums import RefKind
 from git_visualizer.domain.models import Commit, GraphEdge, GraphLayout, GraphNode, RefLabel
 from git_visualizer.presentation.error_texts import user_message
 
-NODE_RADIUS = 7.0
+NODE_RADIUS = 5.4
 MERGE_RADIUS_BONUS = 1.5
 LABEL_FONT_SIZE = 8.0
 LABEL_PADDING_X = 6.0
@@ -103,16 +107,7 @@ REVEAL_MIN_ZOOM = LABEL_MIN_ZOOM * 1.01
 # если применять каждое, каждая перерисовка сцены превращается в отдельный кадр.
 ZOOM_COALESCE_MS = 16
 
-_LANE_COLORS = (
-    "#2563eb",  # синий
-    "#16a34a",  # зелёный
-    "#d97706",  # янтарный
-    "#dc2626",  # красный
-    "#7c3aed",  # фиолетовый
-    "#0891b2",  # бирюзовый
-    "#db2777",  # розовый
-    "#65a30d",  # оливковый
-)
+_LANE_COLORS = ("#12988e", "#7764df", "#af59d2", "#db9627", "#d9598e", "#6296df", "#639d60", "#c07a47")
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,6 +138,7 @@ class GraphViewState:
 class GraphView(QGraphicsView):
     """Отображает готовую раскладку истории; выбранный hash сообщается сигналом."""
 
+    ref_menu_requested = Signal(str, object)
     tree_requested = Signal(str)
     reset_requested = Signal(str)
     interactive_rebase_requested = Signal(str)
@@ -168,6 +164,9 @@ class GraphView(QGraphicsView):
         self._scene = QGraphicsScene(self)
         self.setScene(self._scene)
         self._node_items: dict[str, _CommitNodeItem] = {}
+        self._nearby_refs = []
+        self._ref_ys = []
+        self._current_ref = None
         self._edge_items: list[_GraphEdgeItem] = []
         self._label_items: list[_RefLabelItem] = []
         self._content_rect = QRectF()
@@ -253,7 +252,7 @@ class GraphView(QGraphicsView):
         # QGraphicsView при этом продолжают работать.
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setBackgroundBrush(QBrush(QColor("#f8fafc")))
+        self.setBackgroundBrush(QBrush(QColor(colors()['canvas'])))
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.viewport().setCursor(QCursor(Qt.CursorShape.OpenHandCursor))
@@ -269,6 +268,56 @@ class GraphView(QGraphicsView):
         self.fit_graph_action.setEnabled(False)
         self.fit_graph_action.triggered.connect(self.fit_graph)
         self.addAction(self.fit_graph_action)
+        self.mini_map = GraphMap(self)
+        self.tools = QFrame(self)
+        self.tools.setObjectName("graph_tools")
+        row = QHBoxLayout(self.tools)
+        row.setContentsMargins(5, 3, 5, 3)
+        row.setSpacing(2)
+        self.percent = QLabel("100%", self.tools)
+        for label, slot, tip in (("−", self.zoom_out, "Уменьшить"), ("+", self.zoom_in, "Увеличить"),
+                                 ("Вписать граф", self.fit_graph, "Вписать загруженную историю")):
+            button = QToolButton(self.tools)
+            button.setText(label)
+            button.setAccessibleName(tip)
+            button.setToolTip(tip)
+            button.clicked.connect(slot)
+            row.addWidget(button)
+            if label == "−":
+                row.addWidget(self.percent)
+        self.tools.adjustSize()
+        self.tools.raise_()
+        self.mini_map.raise_()
+        self.graph_ready.connect(self.mini_map.rebuild)
+        self.horizontalScrollBar().valueChanged.connect(self.mini_map.scrolled)
+        self.verticalScrollBar().valueChanged.connect(self.mini_map.scrolled)
+
+    def refresh_appearance(self):
+        self.setBackgroundBrush(QBrush(QColor(colors()["canvas"])))
+        self.viewport().update()
+        self.mini_map.update()
+
+    def drawBackground(self, painter, rect):  # noqa: N802
+        painter.fillRect(rect, QColor(colors()["canvas"]))
+        painter.save()
+        # Dots remain fine at every zoom; cost is bounded by the visible screen.
+        transform = self.viewportTransform()
+        origin = transform.map(QPointF(0,0))
+        painter.resetTransform()
+        area = transform.mapRect(rect).toAlignedRect().intersected(self.viewport().rect())
+        key = colors()["grid"]
+        if getattr(self,"_grid_key",None) != key:
+            tile = QPixmap(14,14)
+            tile.fill(Qt.GlobalColor.transparent)
+            dots = QPainter(tile)
+            dots.setPen(QColor(key))
+            dots.drawPoint(0,0)
+            dots.end()
+            self._grid_tile, self._grid_key = tile, key
+        offset = QPoint((area.left()-floor(origin.x()))%14, (area.top()-floor(origin.y()))%14)
+        painter.drawTiledPixmap(area, self._grid_tile, offset)
+        painter.restore()
+
 
     # --- публичный интерфейс ---
 
@@ -379,11 +428,18 @@ class GraphView(QGraphicsView):
         )
         item.setPos(node.x, node.y)
         self._scene.addItem(item)
+        item.set_caption(commit.subject if commit else "", bool(labels))
         self._node_items[node.commit_hash] = item
         self._graph_rect = self._graph_rect.united(item.sceneBoundingRect())
         self._add_overview_node(node)
         if is_head:
             self._overview_head = QPointF(node.x, node.y)
+        if labels:
+            label = next((label for label in labels if label.is_current), labels[0])
+            entry = (node.y, node.x, label.text, self._lane_color(node.lane))
+            self._nearby_refs.append(entry)
+            if label.is_current:
+                self._current_ref = entry
         self._add_ref_labels(item, labels, self._lane_color(node.lane))
 
     def _add_overview_edge(self, edge: GraphEdge, lane: int) -> None:
@@ -395,8 +451,7 @@ class GraphView(QGraphicsView):
             self._overview_edges[key] = path
         first_x, first_y = edge.points[0]
         path.moveTo(first_x, first_y)
-        for x, y in edge.points[1:]:
-            path.lineTo(x, y)
+        _trace_edge(path, edge)
 
     def _add_overview_node(self, node: GraphNode) -> None:
         """Копит центры узлов обзорного режима по цветам дорожек."""
@@ -449,6 +504,8 @@ class GraphView(QGraphicsView):
         """Завершает сборку: считает границы, вписывает граф и сообщает готовность."""
         self._build_timer.stop()
         self._building = False
+        self._nearby_refs.sort(key=lambda item: item[0])
+        self._ref_ys = [item[0] for item in self._nearby_refs]
         self._content_rect = self._scene.itemsBoundingRect()
         self.fit_graph_action.setEnabled(True)
 
@@ -460,6 +517,13 @@ class GraphView(QGraphicsView):
             self.restore_view_state(pending_view)
         elif self._build_fit:
             self.fit_graph()
+            if self.zoom_factor < 0.72:
+                # The initial view is readable. Fitting the entire history is an explicit action.
+                self.setTransform(QTransform().scale(1,1))
+                self._update_scene_rect()
+                first = next(iter(self._node_items.values()))
+                self.centerOn(first.scenePos()+QPointF(0,self.viewport().height()*.35))
+                self._apply_level_of_detail()
         else:
             self._update_scene_rect()
             self.viewport().update()
@@ -489,6 +553,7 @@ class GraphView(QGraphicsView):
         self._revert_disabled_reason = "Обновите состояние репозитория."
         self._reset_scene()
         self._show_empty_state()
+        self.mini_map.rebuild()
 
     def fit_graph(self) -> None:
         """Вписывает загруженную историю в окно с сохранением пропорций."""
@@ -541,6 +606,33 @@ class GraphView(QGraphicsView):
             center_x=center.x(),
             center_y=center.y(),
         )
+
+    def capture_camera(self):
+        """Temporary per-tab camera; preserve subpixel scroll/transform exactly."""
+        state = self.view_state()
+        if state is None:
+            return None
+        return (state, self.viewport().size(), self.transform(),
+                self.horizontalScrollBar().value(), self.verticalScrollBar().value())
+
+    def restore_camera(self, camera):
+        state, size, transform, left, top = camera
+        if not self._node_items or self._building:
+            return self.restore_view_state(state)
+        if self.viewport().size() == size:
+            self.setTransform(transform)
+            self._update_scene_rect()
+            self.horizontalScrollBar().setValue(left)
+            self.verticalScrollBar().setValue(top)
+        else:
+            self.setTransform(QTransform().scale(state.zoom, state.zoom))
+            self._update_scene_rect()
+            self.centerOn(state.center_x, state.center_y)
+            current = self.mapToScene(self.viewport().rect().center())
+            self.translate(current.x() - state.center_x, current.y() - state.center_y)
+        self._apply_level_of_detail()
+        self.viewport().update()
+        return True
 
     def restore_view_state(self, state: GraphViewState) -> bool:
         """Восстанавливает масштаб и центр окна из прошлого запуска.
@@ -875,9 +967,11 @@ class GraphView(QGraphicsView):
             # панорамирование. Остальные метки refs сохраняют прежнее
             # поведение (клик выбирает их коммит).
             tag_label = self._tag_label_at(event.position().toPoint())
+            self._pressed_tag = tag_label
             if tag_label is not None:
-                self._select_tag_label(tag_label)
-                event.accept()
+                self._pending_empty_click = False
+                self._pan_moved = False
+                self._start_pan(event)
                 return
             item = self._node_at(event.position().toPoint())
             if item is not None:
@@ -919,6 +1013,10 @@ class GraphView(QGraphicsView):
             self._pending_empty_click = False
             self._pan_moved = False
             self.viewport().setCursor(QCursor(Qt.CursorShape.OpenHandCursor))
+            tag = getattr(self, "_pressed_tag", None)
+            self._pressed_tag = None
+            if tag is not None and not self._pan_moved and event.button() == Qt.MouseButton.LeftButton:
+                self._select_tag_label(tag)
             if empty_click:
                 # Выбор снимается только щелчком по пустому месту, а не
                 # перетаскиванием: иначе панорамирование теряло бы коммит.
@@ -934,6 +1032,11 @@ class GraphView(QGraphicsView):
 
     def contextMenuEvent(self, event) -> None:  # noqa: N802 (Qt API)
         """Контекстное меню узла коммита."""
+        label = self.itemAt(event.pos())
+        if isinstance(label, _RefLabelItem) and label.label.full_name.startswith(("refs/heads/", "refs/remotes/", "refs/tags/")):
+            self.ref_menu_requested.emit(label.label.full_name, event.globalPos())
+            event.accept()
+            return
         item = self._node_at(event.pos())
         menu = self.build_background_menu() if item is None else self.build_commit_menu(item.commit_hash)
         menu.exec(event.globalPos())
@@ -941,6 +1044,8 @@ class GraphView(QGraphicsView):
         event.accept()
 
     def resizeEvent(self, event) -> None:  # noqa: N802 (Qt API)
+        if hasattr(self, "mini_map"):
+            self._position_graph_controls()
         if not self._node_items:
             super().resizeEvent(event)
             self._update_scene_rect()
@@ -958,9 +1063,24 @@ class GraphView(QGraphicsView):
         self._clamp_view()
         self._apply_level_of_detail()
 
+    def _position_graph_controls(self):
+        r = self.viewport().geometry()
+        self.tools.move(r.left()+10,max(2,r.bottom()-self.tools.height()-9))
+        self.mini_map.move(max(2,r.right()-self.mini_map.width()-9),max(2,r.bottom()-self.mini_map.height()-9))
+        self.mini_map.setVisible(self.mini_map.cached is not None and r.width()>=350 and r.height()>=185)
+
     def paintEvent(self, event) -> None:  # noqa: N802 (Qt API)
         super().paintEvent(event)
+        if hasattr(self, "mini_map"):
+            self._position_graph_controls()
+            percent = f"{self.zoom_factor:.0%}"
+            if self.percent.text() != percent:
+                self.percent.setText(percent)
+                self.tools.adjustSize()
+            self.mini_map.update()
         if self._node_items:
+            if self.zoom_factor < LABEL_MIN_ZOOM and not self._building:
+                self._draw_overview_refs()
             return
         painter = QPainter(self.viewport())
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
@@ -974,6 +1094,42 @@ class GraphView(QGraphicsView):
             EMPTY_STATE_TEXT,
         )
         painter.end()
+
+    def _draw_overview_refs(self):
+        """Draw a few actual refs at screen-pixel size even at maximum zoom-out."""
+        if not self._ref_ys:
+            return
+        rect = self.viewport().rect()
+        scene = self.mapToScene(rect).boundingRect()
+        start = bisect_left(self._ref_ys, scene.top())
+        refs = self._nearby_refs[start:start + 64]
+        if self._current_ref:
+            refs = [self._current_ref, *refs]
+        painter = QPainter(self.viewport())
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            font = self.font()
+            font.setPointSizeF(8)
+            painter.setFont(font)
+            occupied = []
+            for y, x, name, lane in refs:
+                if not scene.contains(x, y):
+                    continue
+                at = self.mapFromScene(QPointF(x, y))
+                title = painter.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, 100)
+                box = QRectF(at.x()+6, at.y()-9, painter.fontMetrics().horizontalAdvance(title)+10, 18)
+                if not QRectF(rect).contains(box) or any(box.intersects(old) for old in occupied):
+                    continue
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(lane.lighter(168))
+                painter.drawRoundedRect(box, 4, 4)
+                painter.setPen(QColor("#161529"))
+                painter.drawText(box, Qt.AlignmentFlag.AlignCenter, title)
+                occupied.append(box.adjusted(-4,-2,4,2))
+                if len(occupied) == 5:
+                    break
+        finally:
+            painter.end()
 
     # --- внутренняя реализация ---
 
@@ -995,6 +1151,10 @@ class GraphView(QGraphicsView):
         self._build_fit = False
         self._pending_view_state = None
         self._pending_selection = None
+        self._nearby_refs.clear()
+        self._ref_ys.clear()
+        self._current_ref = None
+        self._pressed_tag = None
         self._node_items.clear()
         self._edge_items.clear()
         self._label_items.clear()
@@ -1328,13 +1488,14 @@ class GraphView(QGraphicsView):
         if not labels:
             return
         label_items = [_RefLabelItem(label, lane_color) for label in labels]
-        total_height = sum(item.boundingRect().height() for item in label_items)
-        total_height += LABEL_GAP * (len(label_items) - 1)
-        y = -total_height / 2.0
+        # Keep the primary ref above its own commit; stacking badges above
+        # one another used to cover an earlier commit on the same lane.
+        x = -label_items[0].boundingRect().width() / 2
         for item in label_items:
             item.setParentItem(node_item)
-            item.setPos(NODE_RADIUS + LABEL_OFFSET_X, y)
-            y += item.boundingRect().height() + LABEL_GAP
+            size = item.boundingRect()
+            item.setPos(x, -NODE_RADIUS - 3 - size.height())
+            x += size.width() + LABEL_GAP
         self._label_items.extend(label_items)
         for item in label_items:
             item.setVisible(self._labels_visible)
@@ -1460,7 +1621,7 @@ class _CommitNodeItem(QGraphicsItem):
         self._radius = NODE_RADIUS + (MERGE_RADIUS_BONUS if is_merge else 0.0)
         # Перья и кисти не меняются за время жизни элемента: создавать их на
         # каждый кадр дорого, когда элементов тысячи.
-        self._selection_pen = QPen(QColor("#0f172a"), 2.0)
+        self._selection_pen = QPen(QColor("#8777ee"), 2.0)
         self._compare_base_pen = QPen(
             QColor(COMPARE_BASE_COLOR), COMPARE_BASE_RING_WIDTH
         )
@@ -1474,6 +1635,10 @@ class _CommitNodeItem(QGraphicsItem):
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.setZValue(2.0)
         self.setToolTip(tooltip)
+
+    def set_caption(self, subject, has_ref):
+        self.caption = QFontMetricsF(QFont()).elidedText(subject, Qt.TextElideMode.ElideRight, 116)
+        self.has_ref = has_ref
 
     def set_compare_base(self, is_compare_base: bool) -> None:
         """Включает или выключает отдельную метку точки сравнения A."""
@@ -1489,7 +1654,7 @@ class _CommitNodeItem(QGraphicsItem):
 
     def boundingRect(self) -> QRectF:
         radius = self._radius + 10.0
-        return QRectF(-radius, -radius, 2.0 * radius, 2.0 * radius)
+        return QRectF(-radius, -radius, 150.0 + radius, 2.0 * radius)
 
     def shape(self) -> QPainterPath:
         path = QPainterPath()
@@ -1503,8 +1668,14 @@ class _CommitNodeItem(QGraphicsItem):
         option: QStyleOptionGraphicsItem,
         widget: QWidget | None = None,
     ) -> None:
+        if getattr(self,"caption","") and QStyleOptionGraphicsItem.levelOfDetailFromTransform(painter.worldTransform()) >= 0.9:
+            painter.setPen(QColor(colors()["text"]))
+            font = QFont()
+            font.setPointSizeF(8)
+            painter.setFont(font)
+            painter.drawText(QRectF(12,-10,124,20), Qt.AlignmentFlag.AlignVCenter, self.caption)
         if self.isSelected():
-            painter.setPen(self._selection_pen)
+            painter.setPen(QPen(QColor(colors()["accent"]), 3.2))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawEllipse(QPointF(0.0, 0.0), self._radius + 4.5, self._radius + 4.5)
 
@@ -1538,6 +1709,17 @@ class _CommitNodeItem(QGraphicsItem):
         return super().itemChange(change, value)
 
 
+def _trace_edge(path, edge):
+    x, y = edge.points[0]
+    px, py = edge.points[-1]
+    if x == px:
+        path.lineTo(px,py)
+    else:
+        bend = min(py-y, ROW_HEIGHT)*0.82
+        path.cubicTo(x, y+bend, px, y, px, y+bend)
+        path.lineTo(px,py)
+
+
 class _GraphEdgeItem(QGraphicsPathItem):
     """Ребро к родителю; вторые и следующие рёбра merge рисуются штриховой линией."""
 
@@ -1546,8 +1728,7 @@ class _GraphEdgeItem(QGraphicsPathItem):
         path = QPainterPath()
         first_x, first_y = edge.points[0]
         path.moveTo(QPointF(first_x, first_y))
-        for x, y in edge.points[1:]:
-            path.lineTo(QPointF(x, y))
+        _trace_edge(path, edge)
         self.setPath(path)
 
         pen = QPen(color, 2.0 if not dashed else 1.6)
@@ -1603,8 +1784,8 @@ class _RefLabelItem(QGraphicsItem):
             border = QPen(QColor("#94a3b8"), 1.0, Qt.PenStyle.DashLine)
             self._text_color = QColor("#475569")
         else:
-            self._fill = QBrush(QColor("#ffffff"))
-            border = QPen(QColor("#cbd5e1"), 1.0)
+            self._fill = QBrush(lane_color.lighter(175))
+            border = QPen(lane_color, 0.8)
             self._text_color = QColor("#334155")
         border.setCosmetic(True)
         self._border = border
@@ -1687,7 +1868,7 @@ class _GraphOverviewItem(QGraphicsItem):
 
         self._head_pen = QPen(QColor("#ffffff"), 2.0)
         self._head_pen.setCosmetic(True)
-        self._selection_pen = QPen(QColor("#0f172a"), 2.0)
+        self._selection_pen = QPen(QColor("#8777ee"), 2.0)
         self._selection_pen.setCosmetic(True)
         self._compare_base_pen = QPen(QColor(COMPARE_BASE_COLOR), 2.0)
         self._compare_base_pen.setCosmetic(True)

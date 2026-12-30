@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from git_visualizer.presentation.theme import toned_style
+
 from git_visualizer.presentation.widgets.window_style import large_dialog_layout
 
 from PySide6.QtCore import Qt
@@ -37,6 +39,7 @@ class SettingsDialog(QDialog):
         self,
         *,
         history_limit: int,
+        theme: str = "light",
         auto_refresh_enabled: bool = True,
         auto_fetch_remotes: tuple[str, ...] | None = None,
         auto_fetch_record=None,
@@ -57,7 +60,7 @@ class SettingsDialog(QDialog):
             "но загружается дольше."
         )
         hint.setWordWrap(True)
-        hint.setStyleSheet("color: #475569;")
+        toned_style(hint, "color: #475569;")
 
         self.history_limit_spin = QSpinBox(self)
         self.history_limit_spin.setObjectName("history_limit_spin")
@@ -66,6 +69,12 @@ class SettingsDialog(QDialog):
         self.history_limit_spin.setValue(history_limit)
 
         form = QFormLayout()
+        self.theme_combo = QComboBox(self)
+        self.theme_combo.setObjectName("appearance_theme")
+        self.theme_combo.addItem("Светлая", "light")
+        self.theme_combo.addItem("Тёмная", "dark")
+        self.theme_combo.setCurrentIndex(1 if theme == "dark" else 0)
+        form.addRow("Тема интерфейса:", self.theme_combo)
         form.addRow("Загружать коммитов:", self.history_limit_spin)
 
         self.auto_refresh_check = QCheckBox('Обновлять локальное состояние автоматически', self)

@@ -113,6 +113,7 @@ from git_visualizer.presentation.dialogs.remote_settings_dialog import (
     RemoteSettingsDialog,
 )
 from git_visualizer.presentation.dialogs.settings_dialog import SettingsDialog
+from git_visualizer.presentation.theme import apply_theme
 from git_visualizer.presentation.error_texts import (
     branch_user_message,
     commit_user_message,
@@ -423,6 +424,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.stack)
 
         self.diff_overlay = DiffOverlay(self)
+        self.diff_overlay.worktree_host = self.workspace_page.changes_panel.preview
         self.diff_overlay.hide()
         # Слой выбора hunk живёт отдельно от read-only DiffView (решение 58):
         # сама панель не запускает Git, а снимок diff запоминает контроллер.
@@ -732,6 +734,7 @@ class MainWindow(QMainWindow):
     def has_tab_draft(self) -> bool:
         return bool((self._ignore_dialog is not None and self._ignore_dialog.dirty()) or
                     (self._conflict_editor is not None and self._conflict_editor.dirty()) or self.commit_overlay.message or
+                    self.workspace_page.changes_panel.message_edit.toPlainText() or
                     self.workspace_page.changes_panel.stash_panel.message_edit.text())
 
     def retire_tab(self) -> None:
@@ -941,7 +944,7 @@ class MainWindow(QMainWindow):
             "file_history_overlay",
         ):
             overlay = getattr(self, name, None)
-            if overlay is not None and overlay.isVisible():
+            if overlay is not None and overlay.isVisible() and overlay.parentWidget() is self:
                 overlay.setGeometry(self.rect())
 
     def _connect_signals(self) -> None:
@@ -1093,6 +1096,8 @@ class MainWindow(QMainWindow):
         self.workspace_page.tag_delete_remote_requested.connect(
             self._write_action(self._on_tag_delete_remote_requested)
         )
+        self.workspace_page.branches_panel.branch_reveal_requested.connect(self._reveal_branch_tip)
+        self.workspace_page.mode_stack.currentChanged.connect(self._on_workspace_mode)
         self.workspace_page.tag_show_on_graph_requested.connect(
             self._on_tag_show_on_graph_requested
         )
@@ -1487,13 +1492,15 @@ class MainWindow(QMainWindow):
         fetch_context = (self._tab_host.auto_fetch_coordinator.settings_context(self)
                          if self._tab_host is not None else {})
         dialog = SettingsDialog(history_limit=self._settings.history_limit(), parent=self,
-                                auto_refresh_enabled=self._settings.auto_refresh_enabled(),
+                                theme=self._settings.theme(), auto_refresh_enabled=self._settings.auto_refresh_enabled(),
                                 **fetch_context)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         self._apply_history_limit(dialog.history_limit())
         enabled = dialog.auto_refresh_enabled()
         self._settings.set_auto_refresh_enabled(enabled)
+        self._settings.set_theme(dialog.theme_combo.currentData())
+        apply_theme(self._settings.theme())
         self._settings.sync()
         if self._tab_host is not None:
             self._tab_host.refresh_coordinator.set_enabled(enabled)
@@ -3140,7 +3147,7 @@ class MainWindow(QMainWindow):
         return (page.branches_panel.selected_branch, page.branches_panel.selected_tag,
                 self.selected_commit_hash, panel.selected_files, panel.selected_is_staged,
                 panel.selected_stash_entry, panel.stash_panel.message_edit.text(),
-                self.commit_overlay.message, self.commit_overlay.amend_head,
+                self.commit_overlay.message, self.commit_overlay.amend_head, panel.message_edit.toPlainText(),
                 self.partial_stage.selection, page.top_bar.selected_remote, page.top_bar.include_tags)
 
     def _write_action(self, handler, *, allow_operation=False, owner=None, exclusive=False):
@@ -4150,7 +4157,15 @@ class MainWindow(QMainWindow):
         # Коммит меняет индекс и HEAD: открытый diff рабочей директории устареет.
         self._hide_diff_overlay()
         self._pending_worktree_diff_refresh = None
-        self.commit_overlay.show_overlay(staged_count=len(panel.staged_files))
+        draft = panel.message_edit.toPlainText()
+        if not draft.strip():
+            self.commit_overlay.show_overlay(staged_count=len(panel.staged_files))
+            return
+        if self.commit_overlay.isVisible():
+            return
+        # The caller already passed through the guarded write action. Inline
+        # commit always creates an ordinary commit, never a hidden Amend.
+        self._submit_commit(draft, amend_head=None)
 
     def _on_revert_requested(self, commit: Commit) -> None:
         repository = self._controller.repository
@@ -4207,8 +4222,10 @@ class MainWindow(QMainWindow):
         if self._controller.repository is None:
             self.commit_overlay.hide_overlay()
             return
+        self._submit_commit(message, amend_head=self.commit_overlay.amend_head)
+
+    def _submit_commit(self, message: str, *, amend_head: str | None) -> None:
         self._hide_diff_overlay()
-        amend_head = self.commit_overlay.amend_head
         self._amend_replace_selection = (
             amend_head is not None and self.selected_commit_hash == amend_head
         )
@@ -4225,6 +4242,7 @@ class MainWindow(QMainWindow):
 
     def _on_commit_started(self) -> None:
         self.workspace_page.changes_panel.set_busy(True)
+        self.workspace_page.changes_panel.message_edit.setReadOnly(True)
         self.commit_overlay.set_busy(True)
         self.workspace_page.graph_view.set_amend_enabled(False)
         self.statusBar().showMessage(
@@ -4234,9 +4252,12 @@ class MainWindow(QMainWindow):
         )
 
     def _on_commit_succeeded(self) -> None:
+        self.workspace_page.changes_panel.message_edit.setReadOnly(False)
         # Сообщение больше не нужно; контроллер сразу переоткрывает репозиторий
         # и заново загружает историю, граф, refs и Changes.
         self._amend_reload_head = self.commit_overlay.amend_head
+        if self._amend_reload_head is None:
+            self.workspace_page.changes_panel.message_edit.clear()
         self.commit_overlay.hide_overlay()
         self.statusBar().showMessage(
             "Последний коммит изменён. Обновление данных…"
@@ -4247,6 +4268,7 @@ class MainWindow(QMainWindow):
     def _on_commit_failed(self, failure: TaskFailure) -> None:
         panel = self.workspace_page.changes_panel
         panel.set_busy(False)
+        panel.message_edit.setReadOnly(False)
         # Окно не закрываем: сообщение сохраняется, чтобы можно было повторить.
         self.commit_overlay.set_busy(False)
         self._amend_reload_head = self.commit_overlay.amend_head
@@ -4923,6 +4945,21 @@ class MainWindow(QMainWindow):
 
     # --- переход к тегу на графе ---
 
+    def _reveal_branch_tip(self, oid):
+        data = self.workspace_page.workspace_data
+        if data is None or not any(branch.commit_hash == oid for branch in data.branches):
+            return
+        self._cancel_pending_blame(message="Переход отменён новым запросом.")
+        self._pending_reveal = _PendingReveal(commit_hash=oid, search_local_only=True)
+        self._continue_pending_reveal()
+
+    def _on_workspace_mode(self, index):
+        if index != 1:
+            return
+        panel = self.workspace_page.changes_panel
+        if panel.selected_file and len(panel.selected_files) == 1 and self.diff_overlay.isHidden():
+            self._on_worktree_diff_requested(panel.selected_file, panel.selected_is_staged)
+
     def _on_tag_show_on_graph_requested(self, full_ref: str) -> None:
         """Показывает коммит выбранного тега в центре графа.
 
@@ -4996,6 +5033,7 @@ class MainWindow(QMainWindow):
         """Переключает на экран с графом, если открыт другой экран."""
         if self.stack.currentWidget() is not self.workspace_page:
             self.stack.setCurrentWidget(self.workspace_page)
+        self.workspace_page.set_mode('history')
         self.workspace_page.graph_view.setFocus()
 
     def _continue_pending_reveal(self) -> None:
@@ -5749,6 +5787,9 @@ class MainWindow(QMainWindow):
         self._pending_worktree_diff_refresh = None
         if self._diff_overlay_kind == "worktree":
             self._hide_diff_overlay()
+        panel = self.workspace_page.changes_panel
+        if not panel._restoring_file and self.workspace_page.mode_stack.currentIndex() == 1 and len(panel.selected_files) == 1:
+            self._on_worktree_diff_requested(changed_file, staged)
 
     def _on_worktree_diff_requested(
         self, changed_file: ChangedFile, staged: bool
@@ -5766,7 +5807,7 @@ class MainWindow(QMainWindow):
             self.action_problem("Diff этого файла уже загружается…")
 
     def _on_worktree_diff_loading(self, path: str, staged: bool) -> None:
-        if not self._is_current_worktree_file(path, staged):
+        if self._diff_overlay_kind != 'worktree' or not self._is_current_worktree_file(path, staged):
             return
         changed_file = self.workspace_page.changes_panel.selected_file
         if changed_file is None:
@@ -5777,7 +5818,7 @@ class MainWindow(QMainWindow):
         self.diff_overlay.show_worktree_loading(changed_file, staged)
 
     def _on_worktree_diff_loaded(self, path: str, staged: bool, diff: Diff) -> None:
-        if not self._is_current_worktree_file(path, staged):
+        if self._diff_overlay_kind != 'worktree' or not self._is_current_worktree_file(path, staged):
             return
         changed_file = self.workspace_page.changes_panel.selected_file
         if changed_file is None:
@@ -5792,7 +5833,7 @@ class MainWindow(QMainWindow):
     def _on_worktree_diff_failed(
         self, path: str, staged: bool, failure: TaskFailure
     ) -> None:
-        if not self._is_current_worktree_file(path, staged):
+        if self._diff_overlay_kind != 'worktree' or not self._is_current_worktree_file(path, staged):
             return
         self._pending_partial_message = None
         self.partial_stage.clear()

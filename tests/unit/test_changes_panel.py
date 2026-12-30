@@ -51,8 +51,8 @@ def test_sections_are_split_and_statuses_are_visible(qt_app) -> None:
         "both.txt",
         "renamed.txt",
     ]
-    assert panel.unstaged_group.title() == "Unstaged (4)"
-    assert panel.staged_group.title() == "Staged (3)"
+    assert panel.unstaged_group.title() == "Вне индекса (4)"
+    assert panel.staged_group.title() == "В индексе (3)"
     assert "Вне индекса: 4" in panel.status_label.text()
     assert "В индексе: 3" in panel.status_label.text()
 
@@ -134,8 +134,8 @@ def test_empty_state_is_shown_after_loading_without_changes(qt_app) -> None:
     assert panel.changes == ()
     assert panel.is_clean
     assert panel.status_label.text() == "Изменений нет — рабочая директория чиста."
-    assert panel.unstaged_group.title() == "Unstaged (0)"
-    assert panel.staged_group.title() == "Staged (0)"
+    assert panel.unstaged_group.title() == "Вне индекса (0)"
+    assert panel.staged_group.title() == "В индексе (0)"
     for tree, text in (
         (panel.unstaged_tree, "Нет незакоммиченных изменений"),
         (panel.staged_tree, "Нет файлов в индексе"),
@@ -155,7 +155,7 @@ def test_loading_and_error_states_are_explicit(qt_app) -> None:
     assert panel.changes == ()
     assert panel.status_label.text() == "Загрузка изменений…"
     assert panel.unstaged_tree.topLevelItem(0).text(0) == "Загрузка изменений…"
-    assert panel.unstaged_group.title() == "Unstaged"
+    assert panel.unstaged_group.title() == "Вне индекса"
     assert panel.refresh_button.isEnabled() is False
 
     panel.set_error("Не удалось загрузить изменения.")
@@ -475,7 +475,7 @@ def test_commit_button_requires_staged_changes(qt_app) -> None:
         (ChangedFile(path="staged.txt", staged_change=FileChangeType.ADDED),)
     )
     assert panel.commit_button.isEnabled()
-    assert "staged changes" in panel.commit_button.toolTip()
+    assert "только из изменений в индексе" in panel.commit_button.toolTip()
 
     panel.set_busy(True)
     assert not panel.commit_button.isEnabled()
@@ -501,19 +501,17 @@ def test_commit_button_emits_request_only_when_enabled(qt_app) -> None:
     assert requests == [True]
 
 
-def test_commit_button_is_next_to_diff_in_header(qt_app) -> None:
+def test_commit_button_is_below_message_beside_file_list(qt_app) -> None:
     panel = ChangesPanel()
     panel.set_changes(CHANGES)
     panel.resize(1000, 400)
     panel.show()
     qt_app.processEvents()
 
-    assert panel.commit_button.text() == "Commit"
-    assert panel.diff_button.text() == "Diff"
-    assert panel.commit_button.x() > panel.diff_button.x()
-    assert panel.commit_button.geometry().center().y() == (
-        panel.diff_button.geometry().center().y()
-    )
+    assert panel.commit_button.text() == "Создать коммит"
+    assert panel.commit_button.parentWidget() is panel.message_edit.parentWidget()
+    assert panel.commit_button.geometry().top() >= panel.message_edit.geometry().bottom()
+    assert panel.columns.indexOf(panel.preview) == 1
     panel.close()
 
 
@@ -588,21 +586,19 @@ def test_discard_is_available_for_untracked_but_not_conflicted_file(qt_app) -> N
     assert requests == []
 
 
-def test_discard_button_is_left_of_diff_and_commit_in_header(qt_app) -> None:
+def test_overflow_preserves_discard_and_diff_availability(qt_app) -> None:
     panel = ChangesPanel()
     panel.set_changes(CHANGES)
     panel.resize(1400, 400)
     panel.show()
     qt_app.processEvents()
 
-    assert panel.discard_button.x() < panel.diff_button.x()
-    assert panel.discard_button.x() < panel.commit_button.x()
-    assert panel.discard_button.geometry().center().y() == (
-        panel.diff_button.geometry().center().y()
-    )
-    assert panel.discard_button.geometry().center().y() == (
-        panel.commit_button.geometry().center().y()
-    )
+    assert panel.more_actions.isVisible()
+    menu = panel.more_actions.menu()
+    menu.aboutToShow.emit()
+    actions = {action.text(): action for action in menu.actions()}
+    assert actions["Открыть diff"].isEnabled() == panel.diff_button.isEnabled()
+    assert actions["Отменить изменения…"].isEnabled() == panel.discard_button.isEnabled()
     panel.close()
 
 

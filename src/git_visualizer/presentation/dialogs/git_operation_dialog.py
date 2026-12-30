@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from git_visualizer.presentation.theme import toned_style
+
 from git_visualizer.presentation.widgets.window_style import action_row, large_dialog_layout
 
 from collections.abc import Sequence
@@ -173,7 +175,7 @@ class GitOperationDialog(QDialog):
                 self.set_status("")
             self.operation_title_label.setText(operation_title_text(state))
             self.operation_details_label.setText(operation_details_text(state))
-            self.operation_details_label.setStyleSheet(
+            toned_style(self.operation_details_label,
                 "" if state.is_supported else "color: #b91c1c; font-weight: 600;"
             )
             self._set_files(tuple(files))
@@ -200,7 +202,7 @@ class GitOperationDialog(QDialog):
 
     def set_status(self, message: str, *, error: bool = False) -> None:
         self.operation_status_label.setText(message)
-        self.operation_status_label.setStyleSheet(
+        toned_style(self.operation_status_label,
             "color: #b91c1c;" if error else ""
         )
         self.operation_status_label.setVisible(bool(message))

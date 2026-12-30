@@ -26,7 +26,7 @@ from git_visualizer.domain.models import Commit, GraphEdge, GraphLayout, GraphNo
 
 # Шаг сетки раскладки. Presentation может масштабировать готовые координаты.
 ROW_HEIGHT = 40.0
-LANE_WIDTH = 40.0
+LANE_WIDTH = 152.0  # device-independent lane interval; signed lane assignment is unchanged
 
 
 class GraphService:

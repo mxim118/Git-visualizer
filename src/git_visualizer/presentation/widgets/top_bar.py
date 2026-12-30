@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from git_visualizer.presentation.theme import toned_style
+
 from collections.abc import Iterable
 
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
-    QCheckBox,
+    QCheckBox, QMenu, QToolButton,
     QComboBox,
     QFrame,
     QHBoxLayout,
@@ -127,20 +129,20 @@ class TopBar(QFrame):
 
         self.branch_label = QLabel("Ветка: —")
         self.branch_label.setObjectName("current_branch_label")
-        self.branch_label.setStyleSheet("color: #334155;")
+        toned_style(self.branch_label, "color: #334155;")
 
         # Ahead/Behind текущей ветки — сразу справа от её имени. Значения
         # относятся к remote-tracking refs последнего Fetch.
         self.branch_tracking_label = QLabel()
         self.branch_tracking_label.setObjectName("branch_tracking_label")
-        self.branch_tracking_label.setStyleSheet(
+        toned_style(self.branch_tracking_label,
             "color: #475569; font-size: 12px;"
         )
         self.branch_tracking_label.hide()
 
         self.remote_label = QLabel("Remote:")
         self.remote_label.setObjectName("remote_choice_label")
-        self.remote_label.setStyleSheet("color: #334155;")
+        toned_style(self.remote_label, "color: #334155;")
 
         self.remote_combo = QComboBox(self)
         self.remote_combo.setObjectName("remote_combo")
@@ -157,14 +159,14 @@ class TopBar(QFrame):
             self, max_width=_REMOTE_STATUS_MAX_WIDTH
         )
         self.remote_status_label.setObjectName("remote_operation_status")
-        self.remote_status_label.setStyleSheet(f"color: {_OPERATION_COLOR};")
+        toned_style(self.remote_status_label, f"color: {_OPERATION_COLOR};")
         self.remote_status_label.hide()
 
         self.status_label = _ElidedStatusLabel(
             self, max_width=_OPERATION_STATUS_MAX_WIDTH
         )
         self.status_label.setObjectName("operation_status_label")
-        self.status_label.setStyleSheet("color: #2563eb;")
+        toned_style(self.status_label, "color: #2563eb;")
         self.status_label.hide()
 
         self.fetch_button = self._make_action_button("Fetch", "fetch_button")
@@ -187,7 +189,7 @@ class TopBar(QFrame):
         self.fetch_group = QFrame(self)
         self.fetch_group.setObjectName("fetch_group")
         self.fetch_group.setFrameShape(QFrame.Shape.StyledPanel)
-        self.fetch_group.setStyleSheet(
+        toned_style(self.fetch_group,
             "QFrame#fetch_group {"
             "  background: #f8fafc;"
             "  border: 1px solid #94a3b8;"
@@ -228,7 +230,7 @@ class TopBar(QFrame):
         indicator_layout.setSpacing(4)
         self.compare_base_label = QLabel(self.compare_base_indicator)
         self.compare_base_label.setObjectName("compare_base_label")
-        self.compare_base_label.setStyleSheet(
+        toned_style(self.compare_base_label,
             "color: #92400e; background: #fef3c7; border-radius: 4px;"
             " padding: 1px 4px; font-size: 12px;"
         )
@@ -260,16 +262,37 @@ class TopBar(QFrame):
         self.push_button.clicked.connect(self.push_requested)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(12, 6, 12, 6)
-        layout.setSpacing(12)
-        layout.addWidget(self.app_title_label)
-        layout.addWidget(self.repository_name_label)
-        layout.addWidget(self.branch_label)
-        layout.addWidget(self.branch_tracking_label)
-        layout.addWidget(self.remote_label)
+        layout.setContentsMargins(8,3,8,3)
+        layout.setSpacing(4)
+        self.repository_name_label.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
+        self.repository_name_label.setMinimumWidth(45)
+        self.branch_label.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
+        self.branch_label.setMinimumWidth(55)
+        self.remote_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.remote_combo.setMinimumContentsLength(3)
+        self.remote_combo.setMinimumWidth(52)
+        self.remote_combo.setMaximumWidth(155)
+        for widget in (self.app_title_label,self.remote_label,self.remote_settings_button,
+                       self.identity_settings_button,self.refresh_button,self.close_button):
+            widget.hide()
+        options = QToolButton(self)
+        options.setText("⋯")
+        options.setAccessibleName("Действия репозитория")
+        options.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(options)
+        items = [(b, menu.addAction(b.text(), b.click)) for b in
+                 (self.refresh_button,self.remote_settings_button,self.identity_settings_button,self.close_button)]
+        def sync_actions():
+            for button, action in items:
+                action.setEnabled(button.isEnabled())
+        menu.aboutToShow.connect(sync_actions)
+        options.setMenu(menu)
+        layout.addWidget(self.repository_name_label,2)
+        layout.addWidget(self.branch_label,2)
+        self.branch_tracking_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.branch_tracking_label.setMinimumWidth(0)
+        layout.addWidget(self.branch_tracking_label,1)
         layout.addWidget(self.remote_combo)
-        layout.addWidget(self.remote_settings_button)
-        layout.addWidget(self.identity_settings_button)
         layout.addWidget(self.compare_base_indicator)
         layout.addStretch(1)
         layout.addWidget(self.remote_status_label)
@@ -277,8 +300,7 @@ class TopBar(QFrame):
         layout.addWidget(self.fetch_group)
         layout.addWidget(self.pull_button)
         layout.addWidget(self.push_button)
-        layout.addWidget(self.refresh_button)
-        layout.addWidget(self.close_button)
+        layout.addWidget(options)
 
         self._update_action_states()
 
@@ -443,7 +465,7 @@ class TopBar(QFrame):
         в tooltip и не расширяет окно.
         """
         self.remote_status_label.set_status_text(short_text or text)
-        self.remote_status_label.setStyleSheet(f"color: {_OPERATION_COLOR};")
+        toned_style(self.remote_status_label, f"color: {_OPERATION_COLOR};")
         self.remote_status_label.setToolTip(text)
         self.remote_status_label.show()
 
@@ -464,7 +486,7 @@ class TopBar(QFrame):
         if short_text is not None:
             tooltip = f"{text}\n\n{details}" if details else text
         self.remote_status_label.set_status_text(short_text or text)
-        self.remote_status_label.setStyleSheet(
+        toned_style(self.remote_status_label,
             f"color: {_ERROR_COLOR if error else _RESULT_COLOR};"
         )
         self.remote_status_label.setToolTip(tooltip or text)

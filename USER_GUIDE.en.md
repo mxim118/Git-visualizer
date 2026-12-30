@@ -2,7 +2,18 @@
 
 > Russian version: [USER_GUIDE.md](USER_GUIDE.md)
 
-This guide covers **v1.0.0**. Large histories and submodule operations are faster, graph lanes remain stable at merges, and the application has a new icon. The main interface and operations are preserved. The [README](README.en.md#installation) explains installation and running from source.
+## Development branch interface
+
+This source update follows 1.0.0. The published installer uses the previous interface. Git operations and their safety checks are unchanged.
+
+- In **History**, drag the canvas, zoom at the cursor with the wheel or choose Fit graph. The minimap shows the viewport. Branches opens a drawer with local branches, remotes and tags; the magnifying glass opens commit search.
+- Select a node for the commit card. **Commit details** expands the list of files; **Open diff** opens the selected file. Closing the diff returns to the same selection and camera.
+- In **Changes**, select a staged or unstaged file. Read its diff on the right, or use the action next to an eligible hunk to stage that hunk. Write the commit message on the left. Only the index is committed. Moving to History and back preserves the selected file and draft.
+- Choose light or dark in **Settings** and save. No restart is needed.
+
+## Published release
+
+The remainder of this guide covers **v1.0.0**. Large histories and submodule operations are faster, graph lanes remain stable at merges, and the application has a new icon. The main interface and operations are preserved. The [README](README.en.md#installation) explains installation and running from source.
 
 > Note: the application interface is currently in Russian. Interface element names in this
 > guide are English translations of the Russian labels.
@@ -13,7 +24,7 @@ This guide covers **v1.0.0**. Large histories and submodule operations are faste
   separately and available in `PATH`; it is not included in the installer.
   Python is not needed for the ready-made application.
 - Download the installer only from **Assets** of the selected published version on [Releases](https://github.com/mxim118/Git-visualizer/releases).
-  For v1.0.0, select [`GitVisualizer-Setup-1.0.0-x64.exe`](https://github.com/mxim118/Git-visualizer/releases/download/v1.0.0/GitVisualizer-Setup-1.0.0-x64.exe) after publication. Source code and a Git tag are not an installer.
+  For v1.0.0, select [`GitVisualizer-Setup-1.0.0-x64.exe`](https://github.com/mxim118/Git-visualizer/releases/download/v1.0.0/GitVisualizer-Setup-1.0.0-x64.exe). Source code and a Git tag are not an installer.
   Run the installer and choose a language and installation folder. By default,
   it installs for the current user without requiring administrator rights in
   `%LOCALAPPDATA%\Programs\GitVisualizer`.

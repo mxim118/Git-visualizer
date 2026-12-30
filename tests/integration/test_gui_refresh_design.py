@@ -1,0 +1,182 @@
+"""Production window, real isolated Git operations, two palettes and two window sizes."""
+from pathlib import Path
+import time
+
+import pytest
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QFileDialog, QDialog
+from git_visualizer.main import build_main_window
+from git_visualizer.presentation.dialogs.settings_dialog import SettingsDialog
+from git_visualizer.presentation.theme import colors
+
+
+def wait(app, predicate, timeout=40):
+    until = time.monotonic()+timeout
+    while time.monotonic()<until:
+        app.processEvents()
+        if predicate():
+            return
+        QTest.qWait(20)
+    assert predicate(), "timed out waiting for the real UI"
+
+
+def choose_theme(pane,name,qt_app):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
+    def accept():
+        dialog = QApplication.activeModalWidget()
+        assert isinstance(dialog,SettingsDialog)
+        dialog.theme_combo.setCurrentIndex(dialog.theme_combo.findData(name))
+        dialog.accept()
+    QTimer.singleShot(20,accept)
+    pane._open_settings_dialog()
+    qt_app.processEvents()
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_start_and_existing_dialog_surfaces(qt_app, tmp_path, theme):
+    from PySide6.QtGui import QPalette
+    from git_visualizer.presentation.theme import apply_theme
+    from git_visualizer.presentation.widgets.start_screen import StartScreen
+    from git_visualizer.presentation.dialogs.clone_repository_dialog import CloneRepositoryDialog
+    from tests.unit.large_window_samples import make_native_sample
+    apply_theme(theme)
+    start = StartScreen()
+    try:
+        for width in (740,1160):
+            start.resize(width,650)
+            start.show()
+            start.set_recent_repositories(())
+            qt_app.processEvents()
+            assert all(button.isVisible() for button in (start.open_button,start.clone_button,start.create_button))
+            start.set_recent_repositories(["C:/Projects/Atlas"])
+            qt_app.processEvents()
+            assert start.last_project.isVisible() and start.last_project.toolTip()=="C:/Projects/Atlas"
+            assert not start.grab().isNull()
+        for name in ("clone","remote","interactive"):
+            dialog = (CloneRepositoryDialog(start) if name=="clone"
+                      else make_native_sample(name,start,tmp_path))
+            dialog.resize(640,475)
+            dialog.show()
+            qt_app.processEvents()
+            assert dialog.isVisible() and not dialog.grab().isNull()
+            assert dialog.palette().color(QPalette.ColorRole.WindowText).name()==colors()["text"]
+            dialog.close()
+    finally:
+        start.close()
+
+
+@pytest.mark.parametrize("theme",["light","dark"])
+def test_real_history_and_worktree_routes(qt_app, app_settings, make_repo, git, tmp_path, monkeypatch, theme):
+    from PySide6.QtGui import QFont, QFontDatabase
+    import os
+    font = Path(os.environ.get("WINDIR","C:/Windows")) / "Fonts" / "segoeui.ttf"
+    if qt_app.platformName()=="offscreen" and font.exists():
+        token = QFontDatabase.addApplicationFont(str(font))
+        if token >= 0:
+            qt_app.setFont(QFont(QFontDatabase.applicationFontFamilies(token)[0],10))
+    repo = make_repo("atlas", commits=1)
+    git(repo,"config","user.name","Atlas Test")
+    git(repo,"config","user.email","atlas@example.invalid")
+    git(repo,"config","commit.gpgsign","false")
+    (repo/"lines.txt").write_text("".join(f"line {i}\n" for i in range(45)),encoding="utf-8")
+    git(repo,"add","lines.txt");git(repo,"commit","-qm","Searchable base")
+    main = git(repo,"rev-parse","--abbrev-ref","HEAD").strip()
+    start = git(repo,"rev-parse","HEAD").strip()
+    for name in ("feature/search","feature/cache","release/next"):
+        git(repo,"checkout","-qb",name,start)
+        file=repo/(name.split("/")[-1]+".txt")
+        file.write_text(name,encoding="utf-8")
+        git(repo,"add","--",file.name);git(repo,"commit","-qm",name)
+    git(repo,"checkout","-q",main)
+    git(repo,"merge","--no-ff","feature/search","feature/cache","release/next","-m","Merge three lanes")
+    old_head=git(repo,"rev-parse","HEAD").strip()
+    app_settings.set_auto_refresh_enabled(False)
+    app_settings.set_theme(theme)
+    win=build_main_window(app_settings)
+    win.resize(1160,740)
+    win.show()
+    try:
+        monkeypatch.setattr(QFileDialog,"getExistingDirectory",lambda *a,**kw:str(repo))
+        wait(qt_app,lambda:win.start_screen.open_button.isEnabled())
+        win.start_screen.open_button.click()
+        wait(qt_app,lambda:win.tab_count==1 and win.workspace_page.workspace_data and not win.controller.active_task_names())
+        pane,page=win.active_pane,win.workspace_page
+        graph=page.graph_view
+        assert graph.edge_count==len(page.workspace_data.layout.edges)
+        assert len({n.lane for n in page.workspace_data.layout.nodes}) >= 3
+        assert graph.mini_map.isVisible()
+        def shot(name):
+            qt_app.processEvents()
+            out=tmp_path/f"{theme}-{name}.png"
+            assert win.grab().save(str(out))
+            print("UX_IMAGE",out)
+        shot("history")
+        for width in (740,1160):
+            win.resize(width,720); qt_app.processEvents()
+            assert win.width()<=width+12, (width,win.width())
+            before=graph.view_state()
+            page.branch_button.click()
+            assert page.branches_panel.isVisible() and graph.view_state()==before
+            page.branches_panel.filter_edit.setText("cache")
+            assert any(not item.isHidden() and 'cache' in item.text(0)
+                       for item in page.branches_panel._branch_items())
+            page.branches_panel.filter_edit.clear()
+            shot("branches-"+str(width))
+            page.branch_button.click()
+        page.details_panel.search_button.click()
+        search=pane.search_overlay
+        assert search.isVisible()
+        search.query_edit.setText("Searchable base")
+        search.search_button.click()
+        wait(qt_app,lambda:search.result_count==1)
+        search.results_tree.setCurrentItem(search.results_tree.topLevelItem(0))
+        search.show_on_graph_button.click()
+        wait(qt_app,lambda:page.selected_commit_hash==start and page.details_panel.diff_button.isEnabled())
+        initial=graph.view_state()
+        shot("commit")
+        page.details_panel.details_button.click()
+        assert page.details_panel.files_tree.isVisible()
+        page.details_panel.diff_button.click()
+        wait(qt_app,lambda:pane.diff_overlay.isVisible() and pane.diff_overlay.diff_view.editor.toPlainText())
+        pane.diff_overlay.close_button.click()
+        assert page.selected_commit_hash==start and graph.view_state()==initial
+        next_theme="dark" if theme=="light" else "light"
+        choose_theme(pane,next_theme,qt_app)
+        assert app_settings.theme()==next_theme and graph.view_state()==initial and page.selected_commit_hash==start
+        choose_theme(pane,theme,qt_app)
+        assert graph.view_state()==initial
+
+        text=(repo/"lines.txt").read_text(encoding="utf-8")
+        (repo/"lines.txt").write_text(text.replace("line 2\n","changed first\n").replace("line 36\n","changed second\n"),encoding="utf-8")
+        page.changes_button.click()
+        pane.workspace_page.changes_panel.refresh_button.click()
+        panel=page.changes_panel
+        wait(qt_app,lambda:panel.unstaged_files and not pane.controller.active_task_names())
+        panel.unstaged_tree.setCurrentItem(panel.unstaged_tree.topLevelItem(0))
+        wait(qt_app,lambda:pane.hunk_panel.hunk_count==2 and pane.diff_overlay.isVisible() and pane.diff_overlay.inline_hunks.buttons)
+        assert pane.diff_overlay.parentWidget() is panel.preview
+        panel.message_edit.setPlainText("Stage just the first hunk")
+        page.history_button.click()
+        assert graph.view_state()==initial
+        page.changes_button.click()
+        assert panel.message_edit.toPlainText()=="Stage just the first hunk" and panel.selected_file.path=="lines.txt"
+        shot("changes")
+        first=pane.diff_overlay.inline_hunks.buttons[0]
+        assert first.isVisible() and first.property("hunkIndex")==0
+        first.click()
+        wait(qt_app,lambda:panel.staged_files and not pane.controller.active_task_names())
+        staged=git(repo,"diff","--cached","--","lines.txt")
+        assert "changed first" in staged and "changed second" not in staged
+        assert "changed second" in git(repo,"diff","--","lines.txt")
+        panel.commit_button.click()
+        wait(qt_app,lambda:not panel.message_edit.toPlainText() and not pane.controller.active_task_names())
+        assert git(repo,"log","-1","--format=%s").strip()=="Stage just the first hunk"
+        assert old_head==git(repo,"rev-parse","HEAD^").strip()
+        assert git(repo,"diff","--cached").strip()==""
+        assert "changed second" in git(repo,"diff","--","lines.txt")
+    finally:
+        if win.active_pane:
+            win.workspace_page.changes_panel.message_edit.clear()
+        win.close()

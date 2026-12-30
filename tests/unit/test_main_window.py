@@ -3398,13 +3398,14 @@ def test_window_panel_graph_position_and_history_settings_survive_restart(
     first_settings.sync()
     window = MainWindow(first_controller, first_settings)
     try:
-        window.resize(1000, 640)
+        window.resize(750, 540)  # fits the offscreen platform's 800x800 virtual screen on restore
         window.show()
         window.start_screen.open_button.click()
         wait_until(qt_app, lambda: window.workspace_page.workspace_data is not None)
         qt_app.processEvents()
-        window.workspace_page.main_splitter.setSizes([420, 210])
-        window.workspace_page.body_splitter.setSizes([220, 560, 400])
+        window.workspace_page.set_mode('changes')
+        window.workspace_page.changes_panel.columns.setSizes([300, 620])
+        window.workspace_page.set_mode('history')
         window.workspace_page.graph_view.restore_view_state(
             GraphViewState(zoom=0.7, center_x=48.0, center_y=24.0)
         )
@@ -3412,8 +3413,7 @@ def test_window_panel_graph_position_and_history_settings_survive_restart(
 
         expected_size = window.size()
         workspace = window.workspace_page
-        expected_main = workspace.main_splitter.sizes()
-        expected_body = workspace.body_splitter.sizes()
+        expected_columns = workspace.changes_panel.columns.sizes()
         expected_view = workspace.graph_view.view_state()
         assert expected_view is not None
     finally:
@@ -3433,8 +3433,9 @@ def test_window_panel_graph_position_and_history_settings_survive_restart(
         qt_app.processEvents()
 
         assert window.size() == QSize(expected_size)
-        assert window.workspace_page.main_splitter.sizes() == expected_main
-        assert window.workspace_page.body_splitter.sizes() == expected_body
+        window.workspace_page.set_mode('changes')
+        assert window.workspace_page.changes_panel.columns.sizes() == expected_columns
+        window.workspace_page.set_mode('history')
         restored_view = window.workspace_page.graph_view.view_state()
         assert restored_view is not None
         assert abs(restored_view.zoom - expected_view.zoom) < 1e-9

@@ -35,7 +35,7 @@ from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QDialog,
+    QDialog, QLineEdit,
     QHBoxLayout,
     QLabel,
     QMenu,
@@ -113,9 +113,13 @@ class BranchesPanel(QWidget):
     delete_remote_tag_requested = Signal(str)  # имя тега на remote
     show_tag_on_graph_requested = Signal(str)  # полный refs/tags/<name>
 
+    close_requested = Signal()
+    branch_reveal_requested = Signal(str)
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setObjectName("branches_panel")
+        self.setObjectName("branch_drawer")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
 
         self._loaded = False
         self._busy = False
@@ -148,6 +152,8 @@ class BranchesPanel(QWidget):
 
         # Действия над ветками живут в контекстном меню: в панели остались
         # только создание ветки и создание тега.
+        self.reveal_branch_action = QAction("Показать на графе", self)
+        self.reveal_branch_action.triggered.connect(self._reveal_selected_branch)
         self.switch_branch_action = QAction("Переключиться", self)
         self.switch_branch_action.setObjectName("branches_switch_action")
         self.switch_branch_action.triggered.connect(self._request_switch)
@@ -218,7 +224,20 @@ class BranchesPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
-        layout.addWidget(title)
+        close = QPushButton("×", self)
+        close.setToolTip("Скрыть ветки")
+        close.setAccessibleName("Скрыть ветки")
+        close.setFixedWidth(28)
+        close.clicked.connect(self.close_requested)
+        heading = QHBoxLayout()
+        heading.addWidget(title,1)
+        heading.addWidget(close)
+        layout.addLayout(heading)
+        self.filter_edit = QLineEdit(self)
+        self.filter_edit.setPlaceholderText("Найти ветку или тег…")
+        self.filter_edit.setClearButtonEnabled(True)
+        self.filter_edit.textChanged.connect(self._filter_rows)
+        layout.addWidget(self.filter_edit)
         layout.addWidget(self.tree, 1)
         layout.addLayout(buttons)
 
@@ -281,6 +300,7 @@ class BranchesPanel(QWidget):
             (self._remote_item(remote) for remote in remotes),
         )
         self.tree.expandAll()
+        self._filter_rows(self.filter_edit.text())
         if preserve_selection:
             for i in range(self.tree.topLevelItemCount()):
                 group = self.tree.topLevelItem(i)
@@ -777,10 +797,50 @@ class BranchesPanel(QWidget):
             suffix = "Сеть не используется."
         return f"{action.capitalize()} «{tag.name}». {suffix}"
 
+    def _filter_rows(self, text):
+        query = text.strip().casefold()
+        for i in range(self.tree.topLevelItemCount()):
+            group = self.tree.topLevelItem(i)
+            any_visible = False
+            for j in range(group.childCount()):
+                item = group.child(j)
+                visible = not query or query in item.text(0).casefold()
+                item.setHidden(not visible)
+                any_visible |= visible
+            group.setHidden(not any_visible and bool(query))
+            if query and any_visible:
+                group.setExpanded(True)
+
+    def _reveal_selected_branch(self):
+        branch = self.selected_branch
+        if branch is not None and branch.commit_hash:
+            self.branch_reveal_requested.emit(branch.commit_hash)
+
+    def _add_reveal_action(self, menu):
+        if self.selected_branch is not None and self.selected_branch.commit_hash:
+            menu.addAction(self.reveal_branch_action)
+
+    def show_ref_menu(self, ref_name, global_pos):
+        for item in (*self._branch_items(), *self._tag_items()):
+            value = item.data(0, Qt.ItemDataRole.UserRole)
+            if getattr(value, "ref_name", None) != ref_name:
+                continue
+            self.tree.setCurrentItem(item)
+            if isinstance(value, Tag):
+                menu = self._create_tag_context_menu()
+            elif isinstance(value, Branch):
+                menu = self._create_remote_branch_context_menu() if value.is_remote else self._create_local_branch_context_menu()
+            else:
+                return
+            self._exec_menu(menu,global_pos)
+            menu.deleteLater()
+            return
+
     def _create_local_branch_context_menu(self) -> QMenu:
         """Контекстное меню локальной ветки."""
         menu = QMenu(self.tree)
         menu.setObjectName("branches_local_context_menu")
+        self._add_reveal_action(menu)
         menu.addAction(self.switch_branch_action)
         menu.addAction(self.compare_branches_action)
         menu.setToolTipsVisible(True)
@@ -810,6 +870,7 @@ class BranchesPanel(QWidget):
         """Контекстное меню remote-tracking ветки (решение 61)."""
         menu = QMenu(self.tree)
         menu.setObjectName("branches_remote_context_menu")
+        self._add_reveal_action(menu)
         menu.addAction(self.track_branch_action)
         menu.addAction(self.compare_branches_action)
         menu.setToolTipsVisible(True)

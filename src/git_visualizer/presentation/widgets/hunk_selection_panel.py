@@ -13,6 +13,8 @@ hunk живёт здесь отдельным состоянием (решени
 
 from __future__ import annotations
 
+from git_visualizer.presentation.theme import toned_style
+
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QComboBox,
@@ -48,6 +50,7 @@ class HunkSelectionPanel(QWidget):
     индексом выбранного hunk; других сигналов панель не испускает.
     """
 
+    snapshot_changed = Signal()
     hunk_action_requested = Signal(int)
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -95,6 +98,14 @@ class HunkSelectionPanel(QWidget):
         self.clear()
 
     # --- публичное состояние ---
+
+    @property
+    def file_diff(self):
+        return self._file_diff
+
+    @property
+    def staged(self):
+        return self._staged
 
     @property
     def is_supported(self) -> bool:
@@ -162,6 +173,7 @@ class HunkSelectionPanel(QWidget):
                 _ERROR_COLOR,
             )
             self.show()
+            self.snapshot_changed.emit()
             return
 
         self.combo.setEnabled(True)
@@ -169,6 +181,7 @@ class HunkSelectionPanel(QWidget):
         self._set_status(_selection_hint(self.direction), _DEFAULT_COLOR)
         self._update_action()
         self.show()
+        self.snapshot_changed.emit()
 
     def show_unavailable(self, message: str = NO_HUNKS_TEXT) -> None:
         """Показывает, что структурированного diff нет, и выключает действие."""
@@ -183,6 +196,7 @@ class HunkSelectionPanel(QWidget):
         self.action_button.setToolTip(message)
         self._set_status(message, _ERROR_COLOR)
         self.show()
+        self.snapshot_changed.emit()
 
     def clear(self) -> None:
         """Сбрасывает панель и скрывает её (diff закрыт или ещё не загружен)."""
@@ -198,6 +212,7 @@ class HunkSelectionPanel(QWidget):
         self.action_button.setText(partial_action_text(self.direction))
         self._set_status("", _DEFAULT_COLOR)
         self.hide()
+        self.snapshot_changed.emit()
 
     def set_running(self) -> None:
         """Состояние выполнения: повторный запуск заблокирован."""
@@ -205,6 +220,7 @@ class HunkSelectionPanel(QWidget):
         self.combo.setEnabled(False)
         self.action_button.setEnabled(False)
         self._set_status(partial_progress_text(self.direction), _DEFAULT_COLOR)
+        self.snapshot_changed.emit()
 
     def set_error(self, message: str) -> None:
         """Показывает ошибку; действие остаётся выключенным до нового diff."""
@@ -212,6 +228,7 @@ class HunkSelectionPanel(QWidget):
         self.action_button.setEnabled(False)
         self.combo.setEnabled(self._supported)
         self._set_status(message, _ERROR_COLOR)
+        self.snapshot_changed.emit()
 
     def set_success(self, message: str) -> None:
         """Показывает успех после перечитывания status и обоих diff."""
@@ -250,7 +267,7 @@ class HunkSelectionPanel(QWidget):
 
     def _set_status(self, text: str, color: str) -> None:
         self.status_label.setText(text)
-        self.status_label.setStyleSheet(f"color: {color};")
+        toned_style(self.status_label, f"color: {color};")
 
 
 def _hunk_label(index: int, hunk: DiffHunk) -> str:

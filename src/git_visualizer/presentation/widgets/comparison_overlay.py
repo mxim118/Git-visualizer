@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+from git_visualizer.presentation.theme import toned_style
+
 from git_visualizer.presentation.widgets.window_style import (
     style_backdrop, style_card, style_title, card_layout as make_card_layout, fit_overlay,
 )
@@ -91,24 +93,24 @@ class ComparisonOverlay(QWidget):
         self.base_label.setObjectName("comparison_base_label")
         self.base_label.setTextFormat(Qt.TextFormat.PlainText)
         self.base_label.setWordWrap(True)
-        self.base_label.setStyleSheet("color: #334155;")
+        toned_style(self.base_label, "color: #334155;")
 
         self.target_label = QLabel(self.card)
         self.target_label.setObjectName("comparison_target_label")
         self.target_label.setTextFormat(Qt.TextFormat.PlainText)
         self.target_label.setWordWrap(True)
-        self.target_label.setStyleSheet("color: #334155;")
+        toned_style(self.target_label, "color: #334155;")
 
         self.summary_label = QLabel(self.card)
         self.summary_label.setObjectName("comparison_summary")
         self.summary_label.setWordWrap(True)
-        self.summary_label.setStyleSheet("color: #0f172a; font-weight: 600;")
+        toned_style(self.summary_label, "color: #0f172a; font-weight: 600;")
 
         self.status_label = QLabel(self.card)
         self.status_label.setObjectName("comparison_status")
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.status_label.setWordWrap(True)
-        self.status_label.setStyleSheet(f"color: {_INFO_COLOR};")
+        toned_style(self.status_label, f"color: {_INFO_COLOR};")
         self.status_label.hide()
 
         self.files_tree = QTreeWidget(self.card)
@@ -352,7 +354,7 @@ class ComparisonOverlay(QWidget):
         self, message: str, *, error: bool, visible: bool = True
     ) -> None:
         self.status_label.setText(message)
-        self.status_label.setStyleSheet(
+        toned_style(self.status_label,
             f"color: {_ERROR_COLOR if error else _INFO_COLOR};"
         )
         self.status_label.setVisible(visible)

@@ -14,6 +14,8 @@ Application Services.
 
 from __future__ import annotations
 
+from git_visualizer.presentation.theme import toned_style
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
@@ -43,7 +45,7 @@ class CommitOverlay(QWidget):
         super().__init__(parent)
         self.setObjectName("commit_overlay")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setStyleSheet("#commit_overlay { background: rgba(15, 23, 42, 110); }")
+        toned_style(self, "#commit_overlay { background: rgba(15, 23, 42, 110); }")
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         self._staged_count = 0
@@ -54,7 +56,7 @@ class CommitOverlay(QWidget):
 
         self.card = QFrame(self)
         self.card.setObjectName("commit_overlay_card")
-        self.card.setStyleSheet(
+        toned_style(self.card,
             "#commit_overlay_card {"
             "  background: #ffffff;"
             "  border: 1px solid #94a3b8;"
@@ -75,13 +77,13 @@ class CommitOverlay(QWidget):
         )
         self.warning_label.setObjectName("commit_overlay_amend_warning")
         self.warning_label.setWordWrap(True)
-        self.warning_label.setStyleSheet(f"color: {_REASON_COLOR};")
+        toned_style(self.warning_label, f"color: {_REASON_COLOR};")
         self.warning_label.hide()
 
         self.hint_label = QLabel(self.card)
         self.hint_label.setObjectName("commit_overlay_hint")
         self.hint_label.setWordWrap(True)
-        self.hint_label.setStyleSheet(f"color: {_INFO_COLOR};")
+        toned_style(self.hint_label, f"color: {_INFO_COLOR};")
 
         self.message_edit = QPlainTextEdit(self.card)
         self.message_edit.setObjectName("commit_overlay_message")
@@ -246,7 +248,7 @@ class CommitOverlay(QWidget):
                 f"({self._staged_count})."
             )
         self.hint_label.setText(hint)
-        self.hint_label.setStyleSheet(
+        toned_style(self.hint_label,
             f"color: {_INFO_COLOR if enabled else _REASON_COLOR};"
         )
         self.commit_button.setToolTip(

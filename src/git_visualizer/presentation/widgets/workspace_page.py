@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-
-from PySide6.QtCore import QByteArray, QEvent, QObject, Qt, Signal
-from PySide6.QtWidgets import QPushButton, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtCore import QByteArray, QEvent, Qt, Signal
+from PySide6.QtGui import QIcon, QPainter, QPen, QPixmap, QColor
+from PySide6.QtWidgets import (QHBoxLayout, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
+from git_visualizer.presentation.theme import colors
 
 from git_visualizer.domain.models import Commit, FileChange, Repository
 from git_visualizer.presentation.controllers.repository_controller import WorkspaceData
@@ -16,55 +16,11 @@ from git_visualizer.presentation.widgets.graph_view import GraphView
 from git_visualizer.presentation.widgets.history_notice import HistoryNoticeBar
 from git_visualizer.presentation.widgets.top_bar import TopBar
 
-# Ручку вертикального сплиттера можно утянуть за край: верхняя область (граф и
-# боковые панели) или нижняя панель Changes тогда исчезают полностью. Тонкую
-# линию-ручку искать мышью неудобно, поэтому на месте исчезнувшей панели
-# появляется маленькая кнопка возврата.
-_INITIAL_SPLIT_SIZES = (620, 170)
-_RESTORE_BUTTON_HEIGHT = 20
-_RESTORE_BUTTON_MARGIN = 2
-
-_RESTORE_BUTTON_STYLE = (
-    "QPushButton {"
-    "  background: #f8fafc;"
-    "  border: 1px solid #94a3b8;"
-    "  border-radius: 10px;"
-    "  color: #334155;"
-    "  font-size: 11px;"
-    "  padding: 0 10px;"
-    "}"
-    "QPushButton:hover { background: #e2e8f0; border-color: #475569; }"
-    "QPushButton:pressed { background: #cbd5e1; }"
-)
-
-
 class WorkspacePage(QWidget):
-    """Основное окно репозитория с изменяемыми по размеру панелями.
+    """Two persistent repository views. Drawers never participate in canvas sizing.
 
-    Центральная область — ``GraphView``; слева ветки и remote, справа детали
-    коммита со списком файлов, снизу панель Changes. Под графом показывается
-    ``HistoryNoticeBar``, если загружена не вся история (ТЗ FR-HIST-07): она
-    сообщает, сколько коммитов загружено, и догружает следующую страницу по
-    кнопке. Diff выбранного файла коммита
-    открывается большой панелью поверх окна (``DiffOverlay``). Выбор узла сохраняется
-    в ``selected_commit_hash``, обновляет панель деталей и сообщается сигналом
-    ``commit_selected``; выбор файла коммита сохраняется в ``selected_file`` и
-    сообщается сигналом ``file_selected``. Выбор файла в Changes сообщается
-    сигналом ``worktree_file_selected`` вместе с секцией (staged/unstaged), а
-    запросы Stage/Unstage, массовых действий, необратимой отмены изменений и
-    коммита пересылаются из панели
-    Changes. Панель веток сообщает выбранный коммит (для создания от него),
-    открывает отдельное окно создания ветки и передаёт запросы
-    создания/переключения веток сигналами ``branch_create_requested`` и
-    ``branch_switch_requested``, а запросы назначения/снятия upstream —
-    сигналами ``branch_set_upstream_requested`` и
-    ``branch_unset_upstream_requested``. Создание локальной tracking branch из
-    remote-tracking ветки передаётся сигналом ``branch_track_requested``.
-
-    Ручку ``main_splitter`` можно утянуть до края: верхняя область (граф с боковыми
-    панелями) или нижняя панель Changes исчезают. Тогда на месте исчезнувшей панели
-    появляется маленькая кнопка возврата (``body_restore_button`` или
-    ``changes_restore_button``), возвращающая прежние размеры сплиттера.
+    The controller owns data and Git operations; this page only delegates actions
+    and restores the local view state when moving between History and Changes.
     """
 
     reflog_requested = Signal()
@@ -148,56 +104,48 @@ class WorkspacePage(QWidget):
         graph_layout.addWidget(self.graph_view, 1)
         graph_layout.addWidget(self.history_notice)
 
-        self.body_splitter = QSplitter(Qt.Orientation.Horizontal, self)
-        self.body_splitter.setObjectName("body_splitter")
-        # Иначе ручку можно дотянуть до края, и граф сворачивается до нулевой
-        # ширины, исчезая с экрана: панели не должны «съедать» центральную область.
-        self.body_splitter.setChildrenCollapsible(False)
-        self.body_splitter.addWidget(self.branches_panel)
-        self.body_splitter.addWidget(self.graph_area)
-        self.body_splitter.addWidget(self.details_panel)
-        self.body_splitter.setStretchFactor(0, 0)
-        self.body_splitter.setStretchFactor(1, 1)
-        self.body_splitter.setStretchFactor(2, 0)
-        self.body_splitter.setSizes([240, 680, 420])
-
-        self.main_splitter = QSplitter(Qt.Orientation.Vertical, self)
-        self.main_splitter.setObjectName("main_splitter")
-        self.main_splitter.setChildrenCollapsible(True)
-        self.main_splitter.addWidget(self.body_splitter)
-        self.main_splitter.addWidget(self.changes_panel)
-        self.main_splitter.setStretchFactor(0, 1)
-        self.main_splitter.setStretchFactor(1, 0)
-        self.main_splitter.setSizes(list(_INITIAL_SPLIT_SIZES))
-
-        # Размеры до сворачивания: по ним кнопка возврата восстанавливает панели.
-        self._last_split_sizes = list(_INITIAL_SPLIT_SIZES)
-        self._body_collapsed = False
-        self._changes_collapsed = False
-
-        self.body_restore_button = self._make_restore_button(
-            "▾ Граф и панели",
-            "Вернуть граф и боковые панели",
-            self._restore_body,
-            object_name="body_restore_button",
-        )
-        self.changes_restore_button = self._make_restore_button(
-            "▴ Изменения",
-            "Вернуть нижнюю панель «Изменения»",
-            self._restore_changes,
-            object_name="changes_restore_button",
-        )
-
-        self.branches_panel.setMinimumWidth(160)
-        self.graph_view.setMinimumWidth(280)
-        self.details_panel.setMinimumWidth(280)
-        self.changes_panel.setMinimumHeight(90)
-
+        self.graph_area.installEventFilter(self)
+        self.branches_panel.setParent(self.graph_area)
+        self.details_panel.setParent(self.graph_area)
+        self.branches_panel.hide()
+        self.details_panel.hide()
+        self.branches_panel.close_requested.connect(self.branches_panel.hide)
+        self.details_panel.close_requested.connect(self.details_panel.hide)
+        self.details_panel.expansion_changed.connect(self._place_drawers)
+        self.graph_view.ref_menu_requested.connect(self.branches_panel.show_ref_menu)
+        self.history_button = QPushButton("История", self)
+        self.changes_button = QPushButton("Изменения", self)
+        self.branch_button = QPushButton("Ветки ▾", self)
+        self.branch_button.setAccessibleName("Ветки")
+        self.branch_button.clicked.connect(self._toggle_branches)
+        self.history_button.setCheckable(True)
+        self.changes_button.setCheckable(True)
+        self.history_button.clicked.connect(lambda: self.set_mode("history"))
+        self.changes_button.clicked.connect(lambda: self.set_mode("changes"))
+        self.mode_stack = QStackedWidget(self)
+        self.mode_stack.addWidget(self.graph_area)
+        self.mode_stack.addWidget(self.changes_panel)
+        nav_row = QWidget(self)
+        bar = QHBoxLayout(nav_row)
+        bar.setContentsMargins(8,3,8,3)
+        bar.setSpacing(6)
+        for button in (self.branch_button,self.history_button,self.changes_button):
+            bar.addWidget(button)
+        bar.addStretch()
+        search = self.details_panel.search_button
+        search.setText("")
+        search.setAccessibleName("Поиск коммитов")
+        search.setFixedSize(32,28)
+        bar.addWidget(search)
+        self.refresh_appearance()
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
+        layout.setContentsMargins(0,0,0,0)
+        layout.setSpacing(1)
         layout.addWidget(self.top_bar)
-        layout.addWidget(self.main_splitter, 1)
+        nav_row.setMinimumHeight(max(28, self.history_button.sizeHint().height()) + 6)
+        layout.addWidget(nav_row)
+        layout.addWidget(self.mode_stack,1)
+        self.set_mode("history")
 
         self.top_bar.refresh_requested.connect(self.refresh_requested)
         self.top_bar.close_repository_requested.connect(
@@ -326,14 +274,6 @@ class WorkspacePage(QWidget):
         self.history_notice.load_more_requested.connect(
             self.older_history_requested.emit
         )
-        # Сворачивание меняет размеры панелей: при перетаскивании ручки, при
-        # изменении размеров окна и программном setSizes. Уведомителем служит
-        # resize любого из трех виджетов, поэтому свернутая в ноль панель тоже
-        # замечается — за нее «цепляется» соседняя, видимая.
-        self.main_splitter.splitterMoved.connect(self._on_splitter_moved)
-        for watched in (self.main_splitter, self.body_splitter, self.changes_panel):
-            watched.installEventFilter(self)
-
         self.clear()
 
     def set_repository(self, repository: Repository) -> None:
@@ -413,6 +353,9 @@ class WorkspacePage(QWidget):
         self._selected_commit_hash = None
         self._selected_file = None
         self._history_loading = False
+        self.set_mode('history')
+        self.details_panel.hide()
+        self.branches_panel.hide()
         self.top_bar.clear()
         self.graph_view.clear()
         self.history_notice.hide()
@@ -420,6 +363,7 @@ class WorkspacePage(QWidget):
         self.details_panel.clear()
         self.details_panel.set_search_enabled(False)
         self.changes_panel.clear()
+        self.changes_panel.message_edit.clear()
 
     @property
     def selected_commit_hash(self) -> str | None:
@@ -437,27 +381,12 @@ class WorkspacePage(QWidget):
 
     def panel_state(self) -> tuple[QByteArray, QByteArray]:
         """Состояние сплиттеров для ``QSettings``: ``(main, body)``."""
-        return self.main_splitter.saveState(), self.body_splitter.saveState()
+        return QByteArray(b"ux-v1"), QByteArray(b"ux-v1:") + self.changes_panel.columns.saveState()
 
-    def restore_panel_state(
-        self,
-        *,
-        main_state: QByteArray | None,
-        body_state: QByteArray | None,
-    ) -> bool:
-        """Восстанавливает деление панелей, сохранённое в прошлом запуске.
-
-        Qt до первого показа окна ещё не знает фактических размеров, поэтому
-        ``restoreState`` применяет сохранённые размеры при первой раскладке.
-        Некорректное или пустое состояние игнорируется: панели остаются на
-        начальных размерах.
-        """
-        restored = False
-        if body_state is not None:
-            restored = self.body_splitter.restoreState(body_state) or restored
-        if main_state is not None:
-            restored = self.main_splitter.restoreState(main_state) or restored
-        return restored
+    def restore_panel_state(self, *, main_state, body_state):
+        if main_state == QByteArray(b"ux-v1") and body_state and body_state.startsWith(b"ux-v1:"):
+            return self.changes_panel.columns.restoreState(body_state.mid(6))
+        return False
 
     def clear_file_selection(self) -> None:
         """Снимает выбор файла коммита (закрытие панели diff или смена коммита)."""
@@ -483,6 +412,10 @@ class WorkspacePage(QWidget):
             self.details_panel.clear()
         else:
             self.details_panel.show_commit(commit)
+        self.details_panel.setVisible(commit is not None)
+        if commit is not None:
+            self._place_drawers()
+            self.details_panel.raise_()
         self.commit_selected.emit(commit_hash)
 
     def _on_tag_selected(self, full_ref: str) -> None:
@@ -548,121 +481,56 @@ class WorkspacePage(QWidget):
 
     # --- кнопки возврата свернутых панелей ---
 
-    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 (Qt API)
-        """Реагирует на изменение размеров и положения сплиттера и его панелей."""
-        # Move нужен наравне с Resize: «вытесненная» за край панель меняет
-        # положение при прежней высоте, и момент вытеснения может не дать resize.
-        if event.type() in (QEvent.Type.Resize, QEvent.Type.Move):
-            self._update_collapse_state()
-        return super().eventFilter(watched, event)
+    def set_mode(self, mode):
+        history = mode == "history"
+        was_history = self.mode_stack.currentIndex() == 0
+        if not history and was_history:
+            self._history_view = self.graph_view.capture_camera()
+        self.mode_stack.setCurrentIndex(0 if history else 1)
+        self.history_button.setChecked(history)
+        self.changes_button.setChecked(not history)
+        self.branch_button.setVisible(history)
+        self.details_panel.search_button.setVisible(history)
+        if history and not was_history and getattr(self,'_history_view',None):
+            self.layout().activate()
+            self.graph_view.restore_camera(self._history_view)
+        if history:
+            self._history_view = None
 
-    def _make_restore_button(
-        self,
-        text: str,
-        tooltip: str,
-        slot: Callable[[], None],
-        *,
-        object_name: str,
-    ) -> QPushButton:
-        button = QPushButton(text, self)
-        button.setObjectName(object_name)
-        button.setFixedHeight(_RESTORE_BUTTON_HEIGHT)
-        button.setStyleSheet(_RESTORE_BUTTON_STYLE)
-        button.setToolTip(tooltip)
-        button.setCursor(Qt.CursorShape.PointingHandCursor)
-        # Кнопка — подсказка поверх панелей: фокус ей не нужен.
-        button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        button.clicked.connect(slot)
-        button.hide()
-        return button
+    def _toggle_branches(self):
+        opened = self.branches_panel.isHidden()
+        if opened and self.graph_area.width() < 760:
+            self.details_panel.hide()
+        self.branches_panel.setVisible(opened)
+        self._place_drawers()
+        if opened:
+            self.branches_panel.raise_()
+            self.branches_panel.filter_edit.setFocus()
 
-    def _on_splitter_moved(self, _position: int, _index: int) -> None:
-        """Ручку перетащили — проверяем, не исчезла ли панель."""
-        self._update_collapse_state()
-
-    def _update_collapse_state(self) -> None:
-        """Панель свернута в ноль — на ее месте показывается кнопка возврата."""
-        self._body_collapsed = self._is_pane_collapsed(self.body_splitter)
-        self._changes_collapsed = self._is_pane_collapsed(self.changes_panel)
-        if not self._body_collapsed and not self._changes_collapsed:
-            self._remember_split_sizes()
-        self._sync_restore_buttons()
-
-    @staticmethod
-    def _is_pane_collapsed(pane: QWidget) -> bool:
-        """Панели нет на экране: нулевая высота, скрыта сплиттером или вынесена
-        целиком за пределы его области. Последнее — как Qt прячет панель с явным
-        минимумом размеров, когда ручку утянули в противоположный край: высота
-        остается равной минимуму, флаг видимости не сбрасывается, но геометрия
-        уходит за границу сплиттера и обрезается родителем."""
-        if pane.height() <= 0 or not pane.isVisibleTo(pane.parentWidget()):
-            return True
-        splitter = pane.parentWidget()
-        if splitter is None:
-            return False
-        return pane.geometry().intersected(splitter.rect()).height() <= 0
-
-    def _remember_split_sizes(self) -> None:
-        """Запоминает устоявшееся деление по фактическим высотам панелей: обе
-        целиком внутри области сплиттера и вместе занимают всю его высоту.
-        Промежуточные состояния перетаскивания и «вытесненная» панель с минимумом
-        (сумма фактических высот больше области) не годятся для восстановления."""
-        splitter = self.main_splitter
-        heights = [self.body_splitter.height(), self.changes_panel.height()]
-        if not all(heights):
+    def _place_drawers(self):
+        r = self.graph_area.rect().adjusted(7,7,-7,-7)
+        if r.width() <= 0 or r.height() <= 0:
             return
-        available = splitter.height() - splitter.handleWidth() * (len(heights) - 1)
-        both_inside = all(
-            splitter.rect().contains(pane.geometry())
-            for pane in (self.body_splitter, self.changes_panel)
-        )
-        if both_inside and available > 0 and sum(heights) == available:
-            self._last_split_sizes = heights
+        self.branches_panel.setGeometry(r.left(), r.top(), min(286,r.width()), max(1,r.height()-52))
+        expanded = self.details_panel.expanded
+        width = min(r.width(), 354 if expanded else 256)
+        height = min(r.height(), r.height()-6 if expanded else self.details_panel.sizeHint().height())
+        self.details_panel.setGeometry(r.right()-width+1,r.top(),width,max(1,height))
+        if r.width() < 745 and not self.details_panel.isHidden() and not self.branches_panel.isHidden():
+            self.branches_panel.hide()
 
-    def _restore_body(self) -> None:
-        """Возвращает верхнюю область: граф и боковые панели."""
-        self._restore_panes()
+    def eventFilter(self, watched, event):  # noqa: N802
+        if watched is self.graph_area and event.type() == QEvent.Type.Resize:
+            self._place_drawers()
+        return super().eventFilter(watched,event)
 
-    def _restore_changes(self) -> None:
-        """Возвращает нижнюю панель «Изменения»."""
-        self._restore_panes()
-
-    def _restore_panes(self) -> None:
-        sizes = list(self._last_split_sizes)
-        if not sizes or any(size <= 0 for size in sizes):
-            sizes = list(_INITIAL_SPLIT_SIZES)
-        self.main_splitter.setSizes(sizes)
-        self._update_collapse_state()
-
-    def _sync_restore_buttons(self) -> None:
-        self._sync_restore_button(
-            self.body_restore_button, self._body_collapsed, at_bottom=False
-        )
-        self._sync_restore_button(
-            self.changes_restore_button, self._changes_collapsed, at_bottom=True
-        )
-
-    def _sync_restore_button(
-        self, button: QPushButton, visible: bool, *, at_bottom: bool
-    ) -> None:
-        if not visible:
-            if not button.isHidden():
-                button.hide()
-            return
-        self._place_restore_button(button, at_bottom=at_bottom)
-        if button.isHidden():
-            button.show()
-        button.raise_()
-
-    def _place_restore_button(self, button: QPushButton, *, at_bottom: bool) -> None:
-        """Ставит кнопку по центру у верхнего или нижнего края сплиттера."""
-        area = self.main_splitter.geometry()
-        if area.height() <= 0:
-            return
-        button.adjustSize()
-        x = area.center().x() - button.width() // 2
-        if at_bottom:
-            y = area.top() + area.height() - button.height() - _RESTORE_BUTTON_MARGIN
-        else:
-            y = area.top() + _RESTORE_BUTTON_MARGIN
-        button.move(max(0, x), max(0, y))
+    def refresh_appearance(self):
+        pm = QPixmap(20,20)
+        pm.fill(Qt.GlobalColor.transparent)
+        qp = QPainter(pm)
+        qp.setRenderHint(QPainter.RenderHint.Antialiasing)
+        qp.setPen(QPen(QColor(colors()["text"]), 1.8))
+        qp.drawEllipse(3,3,10,10)
+        qp.drawLine(12,12,17,17)
+        qp.end()
+        self.details_panel.search_button.setIcon(QIcon(pm))

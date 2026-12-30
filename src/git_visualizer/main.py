@@ -77,11 +77,14 @@ def build_repository_controller(*, runner: GitRunner | None = None,
 
 def build_main_window(settings: AppSettings | None = None) -> TabbedMainWindow:
     """One pool and shared Git process runner for all repository contexts."""
+    from git_visualizer.presentation.theme import apply_theme
+    settings = settings or AppSettings.from_default()
+    apply_theme(settings.theme())
     tasks = TaskRunner()
     git = GitRunner()
     window = TabbedMainWindow(
         lambda: build_repository_controller(runner=git, task_runner=tasks.scope()),
-        settings or AppSettings.from_default(), tasks, journal=git.journal,
+        settings, tasks, journal=git.journal,
     )
     tasks.setParent(window)
     return window

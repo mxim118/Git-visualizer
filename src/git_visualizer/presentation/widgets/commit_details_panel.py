@@ -9,13 +9,15 @@ Presentation после фоновой загрузки. Diff здесь не п
 
 from __future__ import annotations
 
+from git_visualizer.presentation.theme import toned_style
+
 import html
 from collections.abc import Sequence
 from datetime import datetime
 
 from PySide6.QtCore import QEvent, QPoint, Qt, Signal
 from PySide6.QtWidgets import (
-    QHeaderView,
+    QHeaderView, QHBoxLayout,
     QLabel,
     QMenu,
     QPushButton,
@@ -47,6 +49,8 @@ _FILES_NOT_LOADED_TEXT = "Файлы не загружены"
 class CommitDetailsPanel(QWidget):
     """Сведения о коммите и изменённые файлы; выбор файла сообщается сигналом."""
 
+    close_requested = Signal()
+    expansion_changed = Signal()
     file_selected = Signal(object)  # FileChange
     search_commits_requested = Signal()  # открыть окно поиска коммитов
     file_history_requested = Signal(object)  # FileChange: история одного файла
@@ -54,7 +58,9 @@ class CommitDetailsPanel(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setObjectName("commit_details_panel")
+        self.setObjectName("commit_drawer")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.expanded = False
 
         self._current_commit: Commit | None = None
         self._files: tuple[FileChange, ...] = ()
@@ -67,7 +73,7 @@ class CommitDetailsPanel(QWidget):
         self._context_menu_previous: QTreeWidgetItem | None = None
         self._has_context_menu_previous = False
 
-        title = QLabel("Детали коммита")
+        title = QLabel("Коммит")
         title.setObjectName("commit_details_title")
         title.setStyleSheet("font-weight: 600;")
 
@@ -93,7 +99,7 @@ class CommitDetailsPanel(QWidget):
 
         self.files_status_label = QLabel(_FILES_NOT_LOADED_TEXT)
         self.files_status_label.setObjectName("commit_files_status")
-        self.files_status_label.setStyleSheet("color: #64748b;")
+        toned_style(self.files_status_label, "color: #64748b;")
         self.files_status_label.setWordWrap(True)
 
         self.files_tree = QTreeWidget(self)
@@ -118,26 +124,66 @@ class CommitDetailsPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
-        layout.addWidget(self.search_button)
-        layout.addWidget(title)
-        layout.addWidget(self.metadata_view, 1)
-        layout.addWidget(files_title)
+        heading = QHBoxLayout()
+        heading.addWidget(title,1)
+        close = QPushButton("×",self)
+        close.setAccessibleName("Скрыть карточку коммита")
+        close.setToolTip("Скрыть карточку коммита")
+        close.setFixedWidth(28)
+        close.clicked.connect(self.close_requested)
+        heading.addWidget(close)
+        layout.addLayout(heading)
+        self.subject = QLabel(self)
+        self.subject.setTextFormat(Qt.TextFormat.PlainText)
+        self.subject.setWordWrap(True)
+        self.subject.setStyleSheet("font-weight:600;")
+        self.summary = QLabel(self)
+        self.summary.setTextFormat(Qt.TextFormat.PlainText)
+        self.summary.setWordWrap(True)
+        layout.addWidget(self.subject)
+        layout.addWidget(self.summary)
         layout.addWidget(self.files_status_label)
-        layout.addWidget(self.files_tree, 2)
+        self.details_button = QPushButton("Детали коммита",self)
+        self.details_button.setCheckable(True)
+        self.details_button.toggled.connect(self.set_expanded)
+        self.diff_button = QPushButton("Открыть diff", self)
+        self.diff_button.clicked.connect(self._open_selected_diff)
+        layout.addSpacing(4)
+        layout.addWidget(self.details_button)
+        layout.addWidget(self.diff_button)
+        layout.addWidget(self.metadata_view,1)
+        layout.addWidget(files_title)
+        layout.addWidget(self.files_tree,2)
+        self._expanded_widgets = (self.metadata_view, files_title, self.files_tree)
+        self.set_expanded(False)
 
         self.clear()
 
     # --- публичный интерфейс ---
 
+    def set_expanded(self, value):
+        self.expanded = bool(value)
+        for widget in self._expanded_widgets:
+            widget.setVisible(self.expanded)
+        self.expansion_changed.emit()
+
+    def _open_selected_diff(self):
+        if self._files:
+            self._request_file_diff(self._selected_file or self._files[0])
+
     def show_commit(self, commit: Commit) -> None:
         """Показывает данные коммита и начинает состояние загрузки файлов."""
         self._current_commit = commit
+        self.subject.setText(self.fontMetrics().elidedText(commit.subject, Qt.TextElideMode.ElideRight, 420))
+        self.subject.setToolTip("<p>" + html.escape(commit.subject) + "</p>")
+        self.summary.setText(f"{commit.short_hash}  ·  {commit.author_name}")
         self._placeholder_text = ""
         self.metadata_view.setHtml(_metadata_html(commit))
         self.set_files_loading()
 
     def set_files_loading(self) -> None:
         self._files = ()
+        self.diff_button.setEnabled(False)
         self._selected_file = None
         self._replace_files_placeholder("Загрузка файлов…")
         self.files_status_label.setText("Загрузка файлов…")
@@ -145,6 +191,7 @@ class CommitDetailsPanel(QWidget):
     def set_files(self, files: Sequence[FileChange]) -> None:
         """Заполняет список файлов; выбор файла сообщается сигналом."""
         self._files = tuple(files)
+        self.diff_button.setEnabled(bool(self._files))
         self._selected_file = None
         self._replace_files_placeholder(None)
 
@@ -165,6 +212,7 @@ class CommitDetailsPanel(QWidget):
 
     def set_files_error(self, message: str) -> None:
         self._files = ()
+        self.diff_button.setEnabled(False)
         self._selected_file = None
         self._replace_files_placeholder(message)
         self.files_status_label.setText(message)
@@ -181,6 +229,7 @@ class CommitDetailsPanel(QWidget):
         """Пустое состояние для репозитория без коммитов."""
         self._current_commit = None
         self._files = ()
+        self.diff_button.setEnabled(False)
         self._selected_file = None
         self._placeholder_text = _EMPTY_REPOSITORY_TEXT
         self.metadata_view.setHtml(
@@ -193,6 +242,7 @@ class CommitDetailsPanel(QWidget):
         """Сбрасывает панель: коммит не выбран."""
         self._current_commit = None
         self._files = ()
+        self.diff_button.setEnabled(False)
         self._selected_file = None
         self._placeholder_text = _PLACEHOLDER_TEXT
         self.metadata_view.setHtml(

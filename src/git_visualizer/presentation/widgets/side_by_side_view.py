@@ -1,5 +1,8 @@
 """Virtualized paired rows; Presentation renders the worker result only."""
+
+from git_visualizer.presentation.theme import toned_style
 import html
+from git_visualizer.presentation.theme import colors
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
 from PySide6.QtGui import QColor, QFontDatabase, QFontMetrics
@@ -53,9 +56,9 @@ class _SideModel(QAbstractTableModel):
             if role == Qt.ItemDataRole.DisplayRole:
                 return row.hunk if index.column() == 1 else ""
             if role == Qt.ItemDataRole.BackgroundRole:
-                return QColor("#eff6ff")
+                return QColor(colors()["hunk"])
             if role == Qt.ItemDataRole.ForegroundRole:
-                return QColor("#1d4ed8")
+                return QColor(colors()["hunk_text"])
         elif cell is not None:
             if role == Qt.ItemDataRole.DisplayRole:
                 return cell.number if index.column() == 0 else _display(cell)
@@ -63,16 +66,16 @@ class _SideModel(QAbstractTableModel):
                 return Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
             if role == Qt.ItemDataRole.BackgroundRole:
                 if cell.kind is DiffLineType.ADDITION:
-                    return QColor("#dcfce7")
+                    return QColor(colors()["add"])
                 if cell.kind is DiffLineType.DELETION:
-                    return QColor("#fee2e2")
+                    return QColor(colors()["delete"])
             if role == Qt.ItemDataRole.ForegroundRole:
                 if cell.kind is DiffLineType.ADDITION:
-                    return QColor("#14532d")
+                    return QColor(colors()["add_text"])
                 if cell.kind is DiffLineType.DELETION:
-                    return QColor("#7f1d1d")
+                    return QColor(colors()["delete_text"])
         elif role == Qt.ItemDataRole.BackgroundRole:
-            return QColor("#f1f5f9")
+            return QColor(colors()["raised"])
         return None
 
 
@@ -92,7 +95,7 @@ class SideBySideView(QWidget):
             label.setTextFormat(Qt.TextFormat.PlainText)
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             # Same header height for both sides, even with very long path names.
-            label.setStyleSheet("font-weight: 600; color: #334155")
+            toned_style(label, "font-weight: 600; color: #334155")
             label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             table = QTableView()
             table.setObjectName("side_by_side_left" if left else "side_by_side_right")

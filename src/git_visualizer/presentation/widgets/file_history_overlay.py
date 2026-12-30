@@ -12,6 +12,8 @@
 
 from __future__ import annotations
 
+from git_visualizer.presentation.theme import toned_style
+
 from git_visualizer.presentation.widgets.window_style import (
     style_backdrop, style_card, style_title, card_layout as make_card_layout, fit_overlay,
 )
@@ -97,17 +99,17 @@ class FileHistoryOverlay(QWidget):
         self.path_label = QLabel(self.card)
         self.path_label.setObjectName("file_history_path")
         self.path_label.setWordWrap(True)
-        self.path_label.setStyleSheet("color: #334155;")
+        toned_style(self.path_label, "color: #334155;")
 
         self.start_label = QLabel(self.card)
         self.start_label.setObjectName("file_history_start")
         self.start_label.setWordWrap(True)
-        self.start_label.setStyleSheet("color: #334155;")
+        toned_style(self.start_label, "color: #334155;")
 
         self.status_label = QLabel(self.card)
         self.status_label.setObjectName("file_history_status")
         self.status_label.setWordWrap(True)
-        self.status_label.setStyleSheet(f"color: {_INFO_COLOR};")
+        toned_style(self.status_label, f"color: {_INFO_COLOR};")
         self.status_label.hide()
 
         self.entries_tree = QTreeWidget(self.card)
@@ -331,7 +333,7 @@ class FileHistoryOverlay(QWidget):
         self, message: str, *, error: bool, visible: bool = True
     ) -> None:
         self.status_label.setText(message)
-        self.status_label.setStyleSheet(
+        toned_style(self.status_label,
             f"color: {_ERROR_COLOR if error else _INFO_COLOR};"
         )
         self.status_label.setVisible(visible)

@@ -9,6 +9,8 @@ Application при подтверждении.
 
 from __future__ import annotations
 
+from git_visualizer.presentation.theme import toned_style
+
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
@@ -61,7 +63,7 @@ class RenameBranchDialog(QDialog):
         self.hint_label = QLabel(self)
         self.hint_label.setObjectName("rename_branch_hint")
         self.hint_label.setWordWrap(True)
-        self.hint_label.setStyleSheet(f"color: {_INFO_COLOR};")
+        toned_style(self.hint_label, f"color: {_INFO_COLOR};")
         self.hint_label.setText(
             f"Ветка «{branch.name}» будет переименована. Upstream и HEAD "
             "сохраняются по правилам Git; remote-ветка не переименовывается. "

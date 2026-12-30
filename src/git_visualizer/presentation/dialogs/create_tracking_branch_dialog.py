@@ -9,6 +9,8 @@ Remote-tracking ветка и предложенное короткое имя �
 
 from __future__ import annotations
 
+from git_visualizer.presentation.theme import toned_style
+
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
@@ -64,7 +66,7 @@ class CreateTrackingBranchDialog(QDialog):
         self.hint_label = QLabel(self)
         self.hint_label.setObjectName("create_tracking_branch_hint")
         self.hint_label.setWordWrap(True)
-        self.hint_label.setStyleSheet(f"color: {_INFO_COLOR};")
+        toned_style(self.hint_label, f"color: {_INFO_COLOR};")
         self.hint_label.setText(
             f"Ветка будет создана от «{remote_branch.name}» и сразу станет "
             "текущей; эта remote-tracking ветка станет её upstream. Сеть не "

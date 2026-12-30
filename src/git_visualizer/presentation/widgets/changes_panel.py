@@ -32,6 +32,8 @@ Stash — вкладка внутри этой же панели (решение
 
 from __future__ import annotations
 
+from git_visualizer.presentation.theme import toned_style
+
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -42,7 +44,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
-    QLabel,
+    QLabel, QPlainTextEdit, QToolButton, QMenu,
     QPushButton,
     QSplitter,
     QTabWidget,
@@ -114,9 +116,8 @@ class ChangesPanel(QWidget):
     ``unstage_all_requested()`` — массовые действия; ``discard_requested(...)`` —
     отменить все незакоммиченные изменения выделенных файлов; ``commit_requested()``
     — открыть окно сообщения коммита.
-    Кнопка Commit доступна только при наличии staged-файлов; сообщение вводится в
-    отдельном окне главного окна, поэтому сама панель его не хранит. Git отсюда
-    не запускается.
+    Черновик хранится рядом со списками файлов. Кнопка доступна только при
+    наличии изменений в индексе; операции Git выполняет контроллер.
     """
 
     file_selected = Signal(object, bool)  # ChangedFile, staged
@@ -143,6 +144,7 @@ class ChangesPanel(QWidget):
         super().__init__(parent)
         self.setObjectName("changes_panel")
 
+        self._restoring_file = False
         self._changes: tuple[ChangedFile, ...] = ()
         self._unstaged_files: tuple[ChangedFile, ...] = ()
         self._staged_files: tuple[ChangedFile, ...] = ()
@@ -159,7 +161,7 @@ class ChangesPanel(QWidget):
 
         self.status_label = QLabel(_NOT_LOADED_TEXT)
         self.status_label.setObjectName("changes_status")
-        self.status_label.setStyleSheet("color: #64748b;")
+        toned_style(self.status_label, "color: #64748b;")
         self.status_label.setWordWrap(True)
 
         self.refresh_button = QPushButton("Обновить", self)
@@ -180,7 +182,12 @@ class ChangesPanel(QWidget):
         self.discard_button.setToolTip(_DISCARD_TOOLTIP)
         self.discard_button.clicked.connect(self._write_request(self._request_discard_selected))
 
-        self.commit_button = QPushButton("Commit", self)
+        self.message_edit = QPlainTextEdit(self)
+        self.message_edit.setPlaceholderText("Сообщение коммита")
+        self.message_edit.setAccessibleName("Сообщение коммита")
+        self.message_edit.setMaximumHeight(78)
+        self.commit_button = QPushButton("Создать коммит", self)
+        self.commit_button.setProperty("primary", True)
         self.commit_button.setObjectName("changes_commit_button")
         self.commit_button.clicked.connect(self._write_request(self._request_commit))
 
@@ -193,10 +200,22 @@ class ChangesPanel(QWidget):
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(8)
         header.addWidget(self.status_label, 1)
-        header.addWidget(self.discard_button)
-        header.addWidget(self.diff_button)
-        header.addWidget(self.commit_button)
-        header.addWidget(self.refresh_button)
+        overflow = self.more_actions = QToolButton(self)
+        overflow.setText("⋯")
+        overflow.setAccessibleName("Другие действия с изменениями")
+        overflow.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(overflow)
+        listed = (self.diff_button, self.discard_button, self.refresh_button)
+        items = [menu.addAction(label, button.click) for button, label in
+                 zip(listed, ("Открыть diff", "Отменить изменения…", "Обновить список"))]
+        def sync_menu():
+            for button, action in zip(listed, items):
+                action.setEnabled(button.isEnabled())
+        menu.aboutToShow.connect(sync_menu)
+        overflow.setMenu(menu)
+        header.addWidget(overflow)
+        for button in listed:
+            button.hide()
 
         (
             self.unstaged_group,
@@ -250,7 +269,7 @@ class ChangesPanel(QWidget):
             self._on_staged_selection_changed
         )
 
-        self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self.splitter = QSplitter(Qt.Orientation.Vertical, self)
         self.splitter.setObjectName("changes_splitter")
         self.splitter.setChildrenCollapsible(False)
         self.splitter.addWidget(self.unstaged_group)
@@ -264,15 +283,38 @@ class ChangesPanel(QWidget):
         changes_layout = QVBoxLayout(self.changes_page)
         changes_layout.setContentsMargins(0, 0, 0, 0)
         changes_layout.setSpacing(6)
-        changes_layout.addLayout(header)
-        changes_layout.addWidget(self.splitter, 1)
+        left = QWidget(self.changes_page)
+        left_layout = QVBoxLayout(left)
+        left_layout.setContentsMargins(0,0,0,0)
+        left_layout.addLayout(header)
+        left_layout.addWidget(self.splitter,1)
+        label = QLabel("Сообщение коммита", left)
+        label.setBuddy(self.message_edit)
+        left_layout.addWidget(label)
+        left_layout.addWidget(self.message_edit)
+        left_layout.addWidget(self.commit_button)
+        self.preview = QWidget(self.changes_page)
+        right_layout = QVBoxLayout(self.preview)
+        right_layout.setContentsMargins(0,0,0,0)
+        self.preview_hint = QLabel("Выберите файл, чтобы увидеть изменения.", self.preview)
+        self.preview_hint.setWordWrap(True)
+        self.preview_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        right_layout.addWidget(self.preview_hint)
+        self.columns = QSplitter(Qt.Orientation.Horizontal,self.changes_page)
+        self.columns.setChildrenCollapsible(False)
+        self.columns.addWidget(left)
+        self.columns.addWidget(self.preview)
+        self.columns.setStretchFactor(0,0)
+        self.columns.setStretchFactor(1,1)
+        self.columns.setSizes([280,760])
+        changes_layout.addWidget(self.columns,1)
 
         self.stash_panel = StashPanel(self)
         self.tabs = QTabWidget(self)
         self.tabs.setObjectName("changes_tabs")
         self.tabs.setCornerWidget(self.operation_button, Qt.Corner.TopRightCorner)
         self.operation_button.hide()
-        self.tabs.addTab(self.changes_page, "Изменения")
+        self.tabs.addTab(self.changes_page, "Файлы")
         self._stash_tab_index = self.tabs.addTab(self.stash_panel, "Stash")
         self.tabs.currentChanged.connect(self._on_tab_changed)
 
@@ -414,8 +456,12 @@ class ChangesPanel(QWidget):
         tree = self.staged_tree if staged else self.unstaged_tree
         for index, change in enumerate(files):
             if change.path == path:
-                tree.clearSelection()
-                tree.setCurrentItem(tree.topLevelItem(index))
+                self._restoring_file = True
+                try:
+                    tree.clearSelection()
+                    tree.setCurrentItem(tree.topLevelItem(index))
+                finally:
+                    self._restoring_file = False
                 return True
         return False
 
@@ -585,7 +631,7 @@ class ChangesPanel(QWidget):
 
         hint = QLabel(hint_text)
         hint.setObjectName(f"{object_name}_hint")
-        hint.setStyleSheet("color: #94a3b8;")
+        toned_style(hint, "color: #94a3b8;")
 
         tree = QTreeWidget()
         tree.setObjectName(f"{object_name}_tree")
@@ -615,7 +661,9 @@ class ChangesPanel(QWidget):
         layout = QVBoxLayout(group)
         layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(2)
-        layout.addWidget(hint)
+        group.setToolTip(hint.text())
+        hint.setParent(group)
+        hint.hide()
         layout.addWidget(tree, 1)
         layout.addLayout(actions)
         return group, tree, primary, bulk
@@ -659,11 +707,11 @@ class ChangesPanel(QWidget):
 
     def _update_group_titles(self, *, loaded: bool) -> None:
         if loaded:
-            self.unstaged_group.setTitle(f"Unstaged ({len(self._unstaged_files)})")
-            self.staged_group.setTitle(f"Staged ({len(self._staged_files)})")
+            self.unstaged_group.setTitle(f"Вне индекса ({len(self._unstaged_files)})")
+            self.staged_group.setTitle(f"В индексе ({len(self._staged_files)})")
         else:
-            self.unstaged_group.setTitle("Unstaged")
-            self.staged_group.setTitle("Staged")
+            self.unstaged_group.setTitle("Вне индекса")
+            self.staged_group.setTitle("В индексе")
 
     def _update_action_buttons(self) -> None:
         """Доступность действий: выбрана подходящая секция и нет операции."""
@@ -720,7 +768,7 @@ class ChangesPanel(QWidget):
             return _OPERATION_BLOCKED_HINT
         if not any(change.is_staged for change in self._changes):
             return "Нет staged-изменений: добавьте файлы в индекс."
-        return "Открыть окно создания коммита (только staged changes)."
+        return "Создать коммит только из изменений в индексе."
 
     def _request_commit(self) -> None:
         if not self.commit_button.isEnabled():
