@@ -192,10 +192,12 @@ class TopBar(QFrame):
 
         self.app_title_label = QLabel("Git Visualizer")
         self.app_title_label.setObjectName("app_title_label")
+        self.app_title_label.setProperty("typographyRole", "heading")
         self.app_title_label.setStyleSheet("font-size: 16px; font-weight: 600;")
 
         self.repository_name_label = _CompactLabel(_PLACEHOLDER, max_width=205, min_width=40)
         self.repository_name_label.setObjectName("repository_name_label")
+        self.repository_name_label.setProperty("typographyRole", "heading")
         self.repository_name_label.setStyleSheet("font-weight: 600;")
 
         self.branch_label = _CompactLabel("Ветка: —", max_width=205, min_width=56)
@@ -295,6 +297,7 @@ class TopBar(QFrame):
         indicator_layout.setSpacing(4)
         self.compare_base_label = QLabel(self.compare_base_indicator)
         self.compare_base_label.setObjectName("compare_base_label")
+        self.compare_base_label.setProperty("typographyRole", "hash")
         toned_style(self.compare_base_label,
             "color: #92400e; background: #fef3c7; border-radius: 4px;"
             " padding: 1px 4px; font-size: 12px;"

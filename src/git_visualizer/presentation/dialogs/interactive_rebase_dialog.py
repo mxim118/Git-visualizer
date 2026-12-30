@@ -1,4 +1,5 @@
 """Review an explicit grouped replay plan; all Git work stays in the controller."""
+from git_visualizer.presentation.typography import mono_font
 from PySide6.QtCore import Qt, Signal, QSignalBlocker
 from PySide6.QtWidgets import (
     QDialog, QLabel, QMessageBox, QPushButton, QTableWidget,
@@ -77,7 +78,7 @@ class InteractiveRebaseDialog(QDialog):
         self.table.setColumnWidth(0, 95)
         self.table.setColumnWidth(1, 60)
         self.table.setColumnWidth(2, 205)
-        self.table.setColumnWidth(3, 280)
+        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         layout.addWidget(self.table)
         self.up, self.down = QPushButton("Выше"), QPushButton("Ниже")
         self.toggle = QPushButton("Оставить / исключить")
@@ -181,6 +182,8 @@ class InteractiveRebaseDialog(QDialog):
                         action += " (нельзя)"
                 for j, text in enumerate((str(number), str(number_group), action, entry.oid, row.subject)):
                     item = QTableWidgetItem(text)
+                    if j == 3:
+                        item.setFont(mono_font(item.font()))
                     item.setToolTip(text)
                     self.table.setItem(i, j, item)
             if self.steps:

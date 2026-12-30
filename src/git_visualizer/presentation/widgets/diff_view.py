@@ -168,6 +168,7 @@ class DiffView(QWidget):
         self.header_label = QLabel()
         self.header_label.setObjectName("diff_header")
         self.header_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.header_label.setProperty("typographyRole", "heading")
         self.header_label.setStyleSheet("font-size: 15px; font-weight: 600;")
         self.header_label.setWordWrap(True)
 

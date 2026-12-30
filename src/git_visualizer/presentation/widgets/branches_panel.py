@@ -29,12 +29,14 @@ Ahead/Behind в списке не отображаются: они показы�
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from functools import lru_cache
 
-from git_visualizer.presentation.widgets.action_menu import ActionMenu
-from PySide6.QtCore import QPoint, QPointF, Qt, Signal
-from PySide6.QtGui import QAction, QColor, QPen, QPainter
+from git_visualizer.presentation.widgets.action_menu import ActionMenu, paint_icon
+from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QAction, QColor, QIcon, QPen, QPainter, QPixmap
 from git_visualizer.presentation.theme import colors
+from git_visualizer.presentation.typography import mono_font
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog, QLineEdit,
@@ -67,6 +69,23 @@ _EMPTY_TAGS_TEXT = "Тегов нет"
 _REMOTE_TREE_TOOLTIP = (
     "Remote-tracking ветка: создайте локальную tracking branch в контекстном меню."
 )
+
+
+@lru_cache(maxsize=32)
+def _branch_icon(color: str, current: bool) -> QIcon:
+    pm = QPixmap(32,32)
+    pm.setDevicePixelRatio(2)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    if current:
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(color))
+        p.drawEllipse(QPointF(8,8),4,4)
+    else:
+        paint_icon(p,"graph",QRectF(1,1,14,14),color)
+    p.end()
+    return QIcon(pm)
 
 
 class _BranchesTree(QTreeWidget):
@@ -153,9 +172,11 @@ class BranchesPanel(QWidget):
         self._tags: tuple[Tag, ...] = ()
         self._remotes: tuple[Remote, ...] = ()
         self._tags_group: QTreeWidgetItem | None = None
+        self._graph_lane_colors: dict[str, str] = {}
 
         title = QLabel("Ветки и remote")
         title.setObjectName("branches_panel_title")
+        title.setProperty("typographyRole", "heading")
         title.setStyleSheet("font-weight: 600;")
 
         self.tree = _BranchesTree(self)
@@ -164,6 +185,7 @@ class BranchesPanel(QWidget):
         self.tree.setRootIsDecorated(True)
         self.tree.setSelectionMode(QTreeWidget.SelectionMode.SingleSelection)
         self.tree.setUniformRowHeights(True)
+        self.tree.setIconSize(QSize(16,16))
         self.tree.setMouseTracking(True)
         self.tree.currentItemChanged.connect(self._on_current_item_changed)
         self.tree.itemDoubleClicked.connect(self._on_item_double_clicked)
@@ -278,7 +300,7 @@ class BranchesPanel(QWidget):
         branches: Iterable[Branch],
         remotes: Iterable[Remote] = (),
         tags: Iterable[Tag] = (),
-        *, preserve_selection: bool = False,
+        *, preserve_selection: bool = False, lane_colors: Mapping[str,str] | None = None,
     ) -> None:
         """Заполняет панель; текущая ветка выделена, upstream — в подсказке.
 
@@ -300,6 +322,7 @@ class BranchesPanel(QWidget):
         self._branches = branches
         self._tags = tags
         self._remotes = remotes
+        self._graph_lane_colors = dict(lane_colors or {})
         self._loaded = True
 
         self._add_group(
@@ -407,6 +430,7 @@ class BranchesPanel(QWidget):
         self._tags = ()
         self._remotes = ()
         self._tags_group = None
+        self._graph_lane_colors.clear()
         self._update_actions()
 
     @property
@@ -435,9 +459,7 @@ class BranchesPanel(QWidget):
         empty_text: str = _EMPTY_ITEM_TEXT,
     ) -> QTreeWidgetItem:
         group = QTreeWidgetItem([title])
-        font = group.font(0)
-        font.setBold(True)
-        group.setFont(0, font)
+        group.setFont(0, mono_font(group.font(0)))
         # Группа — только заголовок, не ветка: выбор на ней действий не включает.
         group.setFlags(Qt.ItemFlag.ItemIsEnabled)
         self.tree.addTopLevelItem(group)
@@ -473,7 +495,27 @@ class BranchesPanel(QWidget):
         if branch.is_remote:
             tooltip += f"\n{_REMOTE_TREE_TOOLTIP}"
         item.setToolTip(0, tooltip)
+        self._update_branch_icon(item, branch)
         return item
+
+    def _update_branch_icon(self, item, branch):
+        actual = self._graph_lane_colors.get(branch.commit_hash)
+        item.setIcon(0, _branch_icon(actual or colors()["muted"], branch.is_current))
+        item.setData(0, Qt.ItemDataRole.AccessibleDescriptionRole,
+                     "Цвет дорожки на графе" if actual else "Вершина вне загруженного графа")
+
+    def set_graph_lane_colors(self, lane_colors: Mapping[str,str]):
+        if self._graph_lane_colors != lane_colors:
+            self._graph_lane_colors = dict(lane_colors)
+            self.refresh_appearance()
+
+    def refresh_appearance(self):
+        # Update existing icons without re-creating rows or losing selection.
+        for item in self._branch_items():
+            branch = item.data(0, Qt.ItemDataRole.UserRole)
+            if isinstance(branch, Branch):
+                self._update_branch_icon(item, branch)
+        self.tree.viewport().update()
 
     @staticmethod
     def _tag_item(tag: Tag) -> QTreeWidgetItem:

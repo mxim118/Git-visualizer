@@ -48,6 +48,7 @@ class UpstreamDialog(QDialog):
         self._unset = False
 
         title = QLabel(f"Локальная ветка: {branch.name}", self)
+        title.setProperty("typographyRole", "heading")
         title.setStyleSheet("font-weight: 600;")
 
         current = branch.upstream or "не настроен"

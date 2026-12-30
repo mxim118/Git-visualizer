@@ -14,6 +14,7 @@ from git_visualizer.presentation.theme import toned_style
 
 from collections.abc import Sequence
 
+from git_visualizer.presentation.typography import mono_font
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -344,6 +345,7 @@ class StashPanel(QWidget):
                     ]
                 )
                 item.setToolTip(1, entry.message)
+                item.setFont(3, mono_font(item.font(3)))
                 item.setToolTip(3, entry.commit_hash)
                 item.setData(0, Qt.ItemDataRole.UserRole, index)
                 self.tree.addTopLevelItem(item)

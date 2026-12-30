@@ -46,6 +46,7 @@ class RemoteEditDialog(QDialog):
             "Изменить remote" if self._editing else "Новый remote", self
         )
         title.setObjectName("remote_edit_title")
+        title.setProperty("typographyRole", "heading")
         title.setStyleSheet("font-size: 16px; font-weight: 600;")
 
         hint = QLabel(

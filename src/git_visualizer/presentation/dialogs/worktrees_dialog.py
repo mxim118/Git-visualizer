@@ -1,4 +1,5 @@
 """Native, owner-bound view for the bounded shared worktree registry."""
+from git_visualizer.presentation.typography import mono_font
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QDialog, QFormLayout, QHBoxLayout,
@@ -173,6 +174,8 @@ class WorktreesDialog(QDialog):
                       "; ".join(kinds))
             for col, value in enumerate(values):
                 item = QTableWidgetItem(value)
+                if col == 2:
+                    item.setFont(mono_font(item.font()))
                 item.setToolTip(entry.oid if col == 2 and entry.oid else value)
                 self.table.setItem(i, col, item)
         self.page_label.setText(f"{self.page + 1} / {max(1, (len(entries) + PAGE - 1) // PAGE)}")

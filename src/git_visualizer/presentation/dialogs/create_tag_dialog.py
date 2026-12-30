@@ -46,6 +46,7 @@ class CreateTagDialog(QDialog):
 
         title = QLabel("Новый тег", self)
         title.setObjectName("create_tag_title")
+        title.setProperty("typographyRole", "heading")
         title.setStyleSheet("font-size: 16px; font-weight: 600;")
 
         target = QLabel(

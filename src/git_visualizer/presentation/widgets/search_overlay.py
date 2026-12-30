@@ -23,6 +23,7 @@ from git_visualizer.presentation.widgets.window_style import (
 from collections.abc import Sequence
 import html
 
+from git_visualizer.presentation.typography import mono_font
 from PySide6.QtCore import QDate, QEvent, Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
@@ -497,6 +498,7 @@ class SearchOverlay(QWidget):
                 preview,
             ]
         )
+        item.setFont(0, mono_font(item.font(0)))
         item.setData(0, Qt.ItemDataRole.UserRole, commit.hash)
         item.setToolTip(0, commit.hash)
         item.setToolTip(_SUBJECT_COLUMN, '<pre>' + html.escape(commit.subject) + '</pre>')

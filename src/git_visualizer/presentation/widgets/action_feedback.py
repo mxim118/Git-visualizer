@@ -19,6 +19,7 @@ class ActionFeedback(QFrame):
         )
         self.heading = QLabel(self)
         self.heading.setTextFormat(Qt.TextFormat.PlainText)
+        self.heading.setProperty("typographyRole", "heading")
         self.heading.setStyleSheet("font-weight:600")
         self.body = QLabel(self)
         self.body.setWordWrap(True)

@@ -44,6 +44,7 @@ class CreateTrackingBranchDialog(QDialog):
 
         title = QLabel("Новая локальная tracking branch", self)
         title.setObjectName("create_tracking_branch_title")
+        title.setProperty("typographyRole", "heading")
         title.setStyleSheet("font-size: 16px; font-weight: 600;")
 
         self.remote_label = QLabel(

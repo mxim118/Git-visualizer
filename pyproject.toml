@@ -27,7 +27,7 @@ git-visualizer = "git_visualizer.main:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-git_visualizer = ["assets/GitVisualizer.ico"]
+git_visualizer = ["assets/GitVisualizer.ico", "assets/fonts/*.ttf", "assets/fonts/OFL.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

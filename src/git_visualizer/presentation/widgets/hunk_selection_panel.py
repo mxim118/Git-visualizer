@@ -64,6 +64,7 @@ class HunkSelectionPanel(QWidget):
 
         self.title_label = QLabel("Hunk")
         self.title_label.setObjectName("hunk_selection_title")
+        self.title_label.setProperty("typographyRole", "heading")
         self.title_label.setStyleSheet("font-weight: 600;")
 
         self.combo = QComboBox(self)

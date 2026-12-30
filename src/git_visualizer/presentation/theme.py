@@ -2,6 +2,7 @@
 import re
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QApplication
+from git_visualizer.presentation.typography import mono_family
 
 LIGHT = dict(canvas="#f7f7ff", surface="#ffffff", raised="#f1f0fa", text="#19182b",
              muted="#55536d", line="#cac7de", accent="#5744c8", hover="#e9e5ff",
@@ -57,7 +58,7 @@ def apply_theme(name):
     if app.property("gitVisualTheme") == name:
         return
     app.setProperty("gitVisualTheme", name)
-    c = colors()
+    c = {**colors(), "mono_family": mono_family(), "body_family": app.font().family()}
     palette = QPalette()
     for role, token in (
         ("Window","canvas"), ("WindowText","text"), ("Base","surface"), ("AlternateBase","raised"),
@@ -73,12 +74,16 @@ def apply_theme(name):
         QMainWindow, QDialog, #start_screen, #workspace_page { background: %(canvas)s; color: %(text)s; }
         QToolTip, QMenu { background: %(surface)s; color: %(text)s; border: 1px solid %(line)s; padding: 4px; }
         QMenu::item { padding: 5px 18px; } QMenu::item:selected { background: %(selected)s; }
-        QMenu[gitActionMenu="true"] { background: %(surface)s; border: 1px solid %(line)s; border-radius: 8px; padding: 5px; }
+        QMenu[gitActionMenu="true"] { background: %(surface)s; border: 1px solid %(line)s; border-radius: 8px; padding: 5px; font-family: "%(body_family)s"; font-weight: 400; }
         QMenu[gitActionMenu="true"]::item { padding: 5px 24px 5px 12px; min-height: 18px; border-radius: 5px; }
         QMenu[gitActionMenu="true"]::separator { height: 7px; margin: 0 6px; background: transparent; }
         QMenu::item:disabled, QPushButton:disabled, QToolButton:disabled { color: %(disabled)s; }
         QPushButton, QToolButton, QComboBox, QSpinBox { background: %(surface)s; color: %(text)s;
             border: 1px solid %(line)s; border-radius: 5px; padding: 4px 8px; }
+        QPushButton, QToolButton { font-family: "%(mono_family)s"; font-weight: 500; }
+        QLabel[typographyRole="heading"], QLabel[typographyRole="hash"] {
+            font-family: "%(mono_family)s"; font-weight: 600; }
+        QTabBar#repository_tabs { font-family: "%(mono_family)s"; font-weight: 500; }
         QPushButton:hover, QToolButton:hover { background: %(hover)s; }
         QPushButton:checked, QToolButton:checked, QTabBar::tab:selected { background: %(selected)s; color: %(text)s; }
         QPushButton:default, QPushButton[primary="true"] { border-color: %(accent)s; font-weight: 600; }

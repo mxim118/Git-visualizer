@@ -16,6 +16,7 @@ from collections.abc import Sequence
 from datetime import datetime
 
 from git_visualizer.presentation.widgets.action_menu import ActionMenu
+from git_visualizer.presentation.typography import mono_span
 from PySide6.QtCore import QEvent, QPoint, Qt, Signal
 from PySide6.QtWidgets import (
     QHeaderView, QHBoxLayout,
@@ -76,6 +77,7 @@ class CommitDetailsPanel(QWidget):
 
         title = QLabel("Коммит")
         title.setObjectName("commit_details_title")
+        title.setProperty("typographyRole", "heading")
         title.setStyleSheet("font-weight: 600;")
 
         # Поиск коммитов — в правой панели, в её верхней части. Панель только
@@ -96,6 +98,7 @@ class CommitDetailsPanel(QWidget):
 
         files_title = QLabel("Изменённые файлы")
         files_title.setObjectName("commit_files_title")
+        files_title.setProperty("typographyRole", "heading")
         files_title.setStyleSheet("font-weight: 600;")
 
         self.files_status_label = QLabel(_FILES_NOT_LOADED_TEXT)
@@ -137,9 +140,10 @@ class CommitDetailsPanel(QWidget):
         self.subject = QLabel(self)
         self.subject.setTextFormat(Qt.TextFormat.PlainText)
         self.subject.setWordWrap(True)
+        self.subject.setProperty("typographyRole", "heading")
         self.subject.setStyleSheet("font-weight:600;")
         self.summary = QLabel(self)
-        self.summary.setTextFormat(Qt.TextFormat.PlainText)
+        self.summary.setTextFormat(Qt.TextFormat.RichText)
         self.summary.setWordWrap(True)
         layout.addWidget(self.subject)
         layout.addWidget(self.summary)
@@ -175,9 +179,9 @@ class CommitDetailsPanel(QWidget):
     def show_commit(self, commit: Commit) -> None:
         """Показывает данные коммита и начинает состояние загрузки файлов."""
         self._current_commit = commit
-        self.subject.setText(self.fontMetrics().elidedText(commit.subject, Qt.TextElideMode.ElideRight, 420))
+        self.subject.setText(self.subject.fontMetrics().elidedText(commit.subject, Qt.TextElideMode.ElideRight, 420))
         self.subject.setToolTip("<p>" + html.escape(commit.subject) + "</p>")
-        self.summary.setText(f"{commit.short_hash}  ·  {commit.author_name}")
+        self.summary.setText(f"{mono_span(commit.short_hash)} &nbsp;·&nbsp; {html.escape(commit.author_name)}")
         self._placeholder_text = ""
         self.metadata_view.setHtml(_metadata_html(commit))
         self.set_files_loading()
@@ -475,11 +479,11 @@ def _metadata_html(commit: Commit) -> str:
     message = html.escape(_full_message(commit)).replace("\n", "<br>")
     comparison = html.escape(_comparison_note(commit))
     return (
-        f"<p><b>Сообщение</b></p><p>{message}</p>"
+        f"<p>{mono_span('Сообщение')}</p><p>{message}</p>"
         f"<p style='color: #475569;'>{comparison}</p>"
         "<p>"
-        f"<b>Короткий hash:</b> <code>{html.escape(commit.short_hash)}</code><br>"
-        f"<b>Полный hash:</b> {html.escape(commit.hash)}</p>"
+        f"<b>Короткий hash:</b> {mono_span(commit.short_hash)}<br>"
+        f"<b>Полный hash:</b> {mono_span(commit.hash)}</p>"
         "<p>"
         f"<b>Автор:</b> {html.escape(commit.author_name)} "
         f"&lt;{html.escape(commit.author_email)}&gt;<br>"

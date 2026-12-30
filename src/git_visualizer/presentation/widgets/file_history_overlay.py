@@ -18,6 +18,7 @@ from git_visualizer.presentation.widgets.window_style import (
     style_backdrop, style_card, style_title, card_layout as make_card_layout, fit_overlay,
 )
 
+from git_visualizer.presentation.typography import mono_font
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
@@ -323,6 +324,7 @@ class FileHistoryOverlay(QWidget):
         )
         index = self.entries_tree.topLevelItemCount()
         item.setData(_DATE_COLUMN, Qt.ItemDataRole.UserRole, index)
+        item.setFont(_COMMIT_COLUMN, mono_font(item.font(_COMMIT_COLUMN)))
         item.setToolTip(_COMMIT_COLUMN, entry.commit.hash)
         item.setToolTip(_PATH_COLUMN, entry.path)
         if entry.change_type is None:

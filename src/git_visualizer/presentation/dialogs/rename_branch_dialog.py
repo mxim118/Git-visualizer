@@ -43,6 +43,7 @@ class RenameBranchDialog(QDialog):
 
         title = QLabel("Переименование локальной ветки", self)
         title.setObjectName("rename_branch_title")
+        title.setProperty("typographyRole", "heading")
         title.setStyleSheet("font-size: 16px; font-weight: 600;")
 
         self.old_name_label = QLabel(f"Текущее имя: {branch.name}", self)

@@ -335,9 +335,12 @@ class WorkspacePage(QWidget):
             )
             if selected_commit is not None:
                 self.graph_view.select_commit(self._selected_commit_hash)
+        lane_colors = self.graph_view.ref_lane_colors(branch.commit_hash for branch in data.branches)
         if not local_refresh or previous is None or (previous.branches, previous.remotes, previous.tags) != (data.branches, data.remotes, data.tags):
             self.branches_panel.set_branches(data.branches, data.remotes, data.tags,
-                                            preserve_selection=local_refresh)
+                                            preserve_selection=local_refresh, lane_colors=lane_colors)
+        else:
+            self.branches_panel.set_graph_lane_colors(lane_colors)
         self.branches_panel.set_selected_commit(selected_commit)
         self.details_panel.set_search_enabled(True)
 

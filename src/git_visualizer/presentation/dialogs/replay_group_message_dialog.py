@@ -33,6 +33,7 @@ class GroupMessageDialog(QDialog):
         footer = ResponsiveActions((self.use_original, self.use_proposal, self.confirm, self.cancel))
         layout = large_dialog_layout(self, scrollable=True, footer=footer)
         heading = QLabel("Итоговое сообщение группы: " + " → ".join(step.oid[:10] for step in group.steps))
+        heading.setProperty("typographyRole", "heading")
         heading.setToolTip("\n".join(step.oid for step in group.steps))
         heading.setTextFormat(Qt.TextFormat.PlainText)
         heading.setWordWrap(True)

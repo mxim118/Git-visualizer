@@ -45,6 +45,7 @@ def style_backdrop(overlay):
 
 
 def style_title(label):
+    label.setProperty("typographyRole", "heading")
     label.setStyleSheet(TITLE_STYLE)
 
 

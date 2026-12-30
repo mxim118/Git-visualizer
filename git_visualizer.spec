@@ -22,6 +22,8 @@ from PyInstaller.utils.win32.versioninfo import (
 ROOT = Path(SPECPATH)
 SRC = ROOT / "src"
 ICON = SRC / "git_visualizer" / "assets" / "GitVisualizer.ico"
+FONT_DIR = ICON.parent / "fonts"
+FONT_NAMES = ("JetBrainsMono-Regular.ttf", "JetBrainsMono-Medium.ttf", "JetBrainsMono-SemiBold.ttf", "OFL.txt")
 with (ROOT / "pyproject.toml").open("rb") as file:
     VERSION = tomllib.load(file)["project"]["version"]
 VERSION_TUPLE = (*map(int, VERSION.split(".")), 0)
@@ -44,7 +46,8 @@ a = Analysis(
     [str(SRC / "git_visualizer" / "main.py")],
     pathex=[str(SRC)],
     binaries=[],
-    datas=[(str(ICON), "git_visualizer/assets")],
+    datas=[(str(ICON), "git_visualizer/assets"),
+           *((str(FONT_DIR / name), "git_visualizer/assets/fonts") for name in FONT_NAMES)],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

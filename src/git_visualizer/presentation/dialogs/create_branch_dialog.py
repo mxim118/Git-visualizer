@@ -43,6 +43,7 @@ class CreateBranchDialog(QDialog):
 
         title = QLabel("Новая ветка", self)
         title.setObjectName("create_branch_title")
+        title.setProperty("typographyRole", "heading")
         title.setStyleSheet("font-size: 16px; font-weight: 600;")
 
         self.name_edit = QLineEdit(self)

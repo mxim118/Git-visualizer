@@ -62,6 +62,7 @@ class GitOperationDialog(QDialog):
         self._busy = False
 
         self.operation_title_label = QLabel(self)
+        self.operation_title_label.setProperty("typographyRole", "heading")
         self.operation_details_label = QLabel(self)
         self.operation_title_label.setTextFormat(Qt.TextFormat.PlainText)
         self.operation_title_label.setWordWrap(True)

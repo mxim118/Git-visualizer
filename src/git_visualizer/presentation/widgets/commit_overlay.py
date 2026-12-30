@@ -68,6 +68,7 @@ class CommitOverlay(QWidget):
 
         self.title_label = QLabel("Новый коммит", self.card)
         self.title_label.setObjectName("commit_overlay_title")
+        self.title_label.setProperty("typographyRole", "heading")
         self.title_label.setStyleSheet("font-weight: 600; font-size: 14px;")
 
         self.warning_label = QLabel(

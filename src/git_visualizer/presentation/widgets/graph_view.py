@@ -10,9 +10,10 @@ from bisect import bisect_left, bisect_right
 import html
 from math import ceil, floor
 from git_visualizer.presentation.theme import colors
+from git_visualizer.presentation.typography import mono_font, mono_span
 from git_visualizer.presentation.widgets.action_menu import ActionMenu
 from git_visualizer.presentation.widgets.graph_map import GraphMap
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from time import perf_counter
 
@@ -176,6 +177,8 @@ class GraphView(QGraphicsView):
         self._scene = QGraphicsScene(self)
         self.setScene(self._scene)
         self._node_items: dict[str, _CommitNodeItem] = {}
+        self._caption_font = mono_font(points=8)
+        self._caption_metrics = QFontMetricsF(self._caption_font)
         self._nearby_refs: list[_OverviewRefGroup] = []
         self._ref_ys = []
         self._current_ref: _OverviewRefGroup | None = None
@@ -338,6 +341,16 @@ class GraphView(QGraphicsView):
 
     # --- публичный интерфейс ---
 
+    def ref_lane_colors(self, heads: Iterable[str | None]) -> dict[str, str]:
+        """Use exactly the scene's lane color for loaded or queued graph nodes."""
+        result = {}
+        for oid in set(heads) - {None}:
+            item = self._node_items.get(oid)
+            node = item.node if item is not None else self._build_nodes_by_hash.get(oid)
+            if node is not None:
+                result[oid] = self._lane_color(node.lane).name()
+        return result
+
     def set_graph(
         self,
         layout: GraphLayout,
@@ -452,7 +465,7 @@ class GraphView(QGraphicsView):
         )
         item.setPos(node.x, node.y)
         self._scene.addItem(item)
-        item.set_caption(commit.subject if commit else "", bool(labels))
+        item.set_caption(commit.subject if commit else "", bool(labels), self._caption_font, self._caption_metrics)
         self._node_items[node.commit_hash] = item
         self._graph_rect = self._graph_rect.united(item.sceneBoundingRect())
         self._add_overview_node(node)
@@ -1753,7 +1766,7 @@ class GraphView(QGraphicsView):
     @staticmethod
     def _tooltip(node: GraphNode, commit: Commit | None) -> str:
         short_hash = commit.short_hash if commit is not None else node.commit_hash[:7]
-        parts = [f"<b>{html.escape(short_hash)}</b>"]
+        parts = [mono_span(short_hash)]
         if commit is not None:
             if commit.author_name:
                 parts.append(html.escape(commit.author_name))
@@ -1763,7 +1776,7 @@ class GraphView(QGraphicsView):
                 html.escape(commit.committed_at.strftime("%d.%m.%Y %H:%M %z"))
             )
         else:
-            parts.append(html.escape(node.commit_hash))
+            parts.append(mono_span(node.commit_hash))
         return "<br>".join(parts)
 
     @staticmethod
@@ -1810,8 +1823,9 @@ class _CommitNodeItem(QGraphicsItem):
         self.setZValue(2.0)
         self.setToolTip(tooltip)
 
-    def set_caption(self, subject, has_ref):
-        self.caption = QFontMetricsF(QFont()).elidedText(subject, Qt.TextElideMode.ElideRight, 116)
+    def set_caption(self, subject, has_ref, font, metrics):
+        self._caption_font = font
+        self.caption = metrics.elidedText(subject, Qt.TextElideMode.ElideRight, 116)
         self.has_ref = has_ref
 
     def set_compare_base(self, is_compare_base: bool) -> None:
@@ -1844,9 +1858,7 @@ class _CommitNodeItem(QGraphicsItem):
     ) -> None:
         if getattr(self,"caption","") and QStyleOptionGraphicsItem.levelOfDetailFromTransform(painter.worldTransform()) >= 0.9:
             painter.setPen(QColor(colors()["text"]))
-            font = QFont()
-            font.setPointSizeF(8)
-            painter.setFont(font)
+            painter.setFont(self._caption_font)
             painter.drawText(QRectF(12,-10,124,20), Qt.AlignmentFlag.AlignVCenter, self.caption)
         if self.isSelected():
             painter.setPen(QPen(QColor(colors()["accent"]), 3.2))

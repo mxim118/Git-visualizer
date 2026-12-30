@@ -5,6 +5,7 @@ from git_visualizer.presentation.widgets.window_style import ResponsiveActions, 
 
 from git_visualizer.presentation.widgets.action_feedback import show_action_feedback
 
+from git_visualizer.presentation.typography import mono_font
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
@@ -43,6 +44,7 @@ class ReflogDialog(QDialog):
         self.table.setUniformRowHeights(True)
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.table.header().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         layout.addWidget(self.table)
         self.status = QLabel()
@@ -111,6 +113,7 @@ class ReflogDialog(QDialog):
             selector = f"HEAD@{{{n}}}"
             timestamp = entry.timestamp.isoformat(sep=" ") if entry.timestamp else entry.selector
             row = QTreeWidgetItem([selector, entry.oid[:12], timestamp, entry.subject])
+            row.setFont(1, mono_font(row.font(1)))
             row.setData(1, Qt.ItemDataRole.UserRole, entry.oid)
             row.setToolTip(1, entry.oid)
             self.table.addTopLevelItem(row)
