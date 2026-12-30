@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from git_visualizer.presentation.theme import toned_style
+from git_visualizer.presentation.theme import colors, toned_style
 
 from collections.abc import Iterable
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QCheckBox, QMenu, QToolButton,
     QComboBox,
@@ -15,6 +16,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QSizePolicy,
+    QStyle, QStyleOptionButton,
     QWidget,
 )
 
@@ -85,6 +87,48 @@ class _ElidedStatusLabel(QLabel):
             super().setText(elided)
 
 
+class _FetchTagsCheckBox(QCheckBox):
+    """Keep the real checkbox, but avoid the OS's glaring white indicator in dark mode."""
+
+    def paintEvent(self, event):
+        c = colors()
+        opt = QStyleOptionButton()
+        self.initStyleOption(opt)
+        style = self.style()
+        indicator = QRectF(style.subElementRect(QStyle.SubElement.SE_CheckBoxIndicator, opt, self))
+        label = style.subElementRect(QStyle.SubElement.SE_CheckBoxContents, opt, self)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(indicator.center().x() - 6, indicator.center().y() - 6, 12, 12)
+        p.setPen(QPen(QColor(c["line" if self.isEnabled() else "disabled"]), 1))
+        p.setBrush(QColor(c["selected" if self.isChecked() else "canvas"]))
+        p.drawRoundedRect(r, 3, 3)
+        if self.isChecked():
+            p.setPen(QPen(QColor(c["accent" if self.isEnabled() else "disabled"]), 1.6,
+                          Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawLine(r.topLeft() + QPointF(3, 6), r.topLeft() + QPointF(5.3, 8.5))
+            p.drawLine(r.topLeft() + QPointF(5.3, 8.5), r.topLeft() + QPointF(9, 3.4))
+        p.setPen(QColor(c["disabled" if not self.isEnabled() else "accent" if self.hasFocus() else "text"]))
+        p.drawText(label, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.text())
+        p.end()
+
+
+class _RemoteCombo(QComboBox):
+    """Theme-aware dropdown glyph, including the disabled and empty states."""
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(QColor(colors()["muted" if self.isEnabled() else "disabled"]), 1.3,
+                      Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        x = self.width() - 9
+        y = self.height() / 2
+        p.drawLine(QPointF(x - 3.5, y - 1.5), QPointF(x, y + 2))
+        p.drawLine(QPointF(x, y + 2), QPointF(x + 3.5, y - 1.5))
+        p.end()
+
+
 class TopBar(QFrame):
     """Панель с названием приложения, именем репозитория, веткой и кнопками.
 
@@ -111,7 +155,7 @@ class TopBar(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("top_bar")
-        self.setFrameShape(QFrame.Shape.StyledPanel)
+        self.setFrameShape(QFrame.Shape.NoFrame)
 
         self._has_repository = False
         self._busy = False
@@ -144,7 +188,7 @@ class TopBar(QFrame):
         self.remote_label.setObjectName("remote_choice_label")
         toned_style(self.remote_label, "color: #334155;")
 
-        self.remote_combo = QComboBox(self)
+        self.remote_combo = _RemoteCombo(self)
         self.remote_combo.setObjectName("remote_combo")
         self.remote_combo.setToolTip("Remote для Fetch и первого Push")
         self.remote_combo.setMinimumContentsLength(10)
@@ -175,7 +219,7 @@ class TopBar(QFrame):
 
         # Явная опция существующего Fetch (FR-TAG-06): обычный Fetch по умолчанию
         # выполняется без --tags. Отдельной кнопки/второго Fetch нет.
-        self.fetch_tags_checkbox = QCheckBox("Теги", self)
+        self.fetch_tags_checkbox = _FetchTagsCheckBox("Теги", self)
         self.fetch_tags_checkbox.setObjectName("fetch_tags_checkbox")
         self.fetch_tags_checkbox.setToolTip(
             "Получить все теги выбранного remote (git fetch <remote> --tags). "
@@ -184,18 +228,10 @@ class TopBar(QFrame):
         self.fetch_tags_checkbox.setEnabled(False)
         self.fetch_tags_checkbox.toggled.connect(self._update_action_states)
 
-        # Чекбокс «Теги» относится именно к Fetch: общая рамка не даёт принять
-        # его за опцию соседних Pull/Push. Внутри рамки — опция и кнопка Fetch.
+        # Опция и Fetch остаются одной подгруппой, без отдельной контрастной рамки.
         self.fetch_group = QFrame(self)
         self.fetch_group.setObjectName("fetch_group")
-        self.fetch_group.setFrameShape(QFrame.Shape.StyledPanel)
-        toned_style(self.fetch_group,
-            "QFrame#fetch_group {"
-            "  background: #f8fafc;"
-            "  border: 1px solid #94a3b8;"
-            "  border-radius: 6px;"
-            "}"
-        )
+        self.fetch_group.setFrameShape(QFrame.Shape.NoFrame)
         fetch_group_layout = QHBoxLayout(self.fetch_group)
         fetch_group_layout.setContentsMargins(8, 2, 8, 2)
         fetch_group_layout.setSpacing(8)

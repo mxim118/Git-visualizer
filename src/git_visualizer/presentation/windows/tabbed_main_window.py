@@ -31,6 +31,7 @@ from git_visualizer.presentation.error_texts import user_message
 from git_visualizer.presentation.windows.main_window import MainWindow as RepositoryPane
 from git_visualizer.presentation.windows.action_registry import ActionRegistry
 from git_visualizer.presentation.widgets.window_chrome import WindowChrome, enable_native_frame, native_frame_event
+from git_visualizer.presentation.widgets.repository_tab_bar import RepositoryTabBar
 from git_visualizer.presentation.workers.task_runner import TaskRunner
 from git_visualizer.presentation.workers.auto_refresh import LocalRefreshCoordinator
 from git_visualizer.presentation.workers.auto_fetch import AutoFetchCoordinator
@@ -92,23 +93,17 @@ class TabbedMainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         self.tab_row = QWidget(central)
+        self.tab_row.setObjectName("repository_tab_row")
         row = QHBoxLayout(self.tab_row)
-        row.setContentsMargins(4, 2, 4, 1)
+        row.setContentsMargins(4, 0, 4, 0)
         row.setSpacing(3)
-        self.tab_bar = QTabBar(self.tab_row)
-        self.tab_bar.setObjectName("repository_tabs")
-        self.tab_bar.setAccessibleName("Вкладки репозиториев")
-        self.tab_bar.setTabsClosable(True)
-        self.tab_bar.setMovable(False)
-        self.tab_bar.setExpanding(False)
-        self.tab_bar.setUsesScrollButtons(True)
-        self.tab_bar.setElideMode(Qt.TextElideMode.ElideRight)
-        self.tab_bar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.tab_bar = RepositoryTabBar(self.tab_row)
+        self.tab_bar.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.plus_button = QPushButton("+", self.tab_row)
         self.plus_button.setObjectName("add_repository_tab")
         self.plus_button.setAccessibleName("Открыть репозиторий")
         self.plus_button.setToolTip("Открыть репозиторий")
-        self.plus_button.setFixedWidth(34)
+        self.plus_button.setFixedSize(34, 30)
         self.actions_button=QToolButton(self.tab_row)
         self.actions_button.setObjectName("global_actions_button")
         self.actions_button.setText("⋯")
@@ -118,8 +113,9 @@ class TabbedMainWindow(QMainWindow):
         self.actions_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.actions_button.setStyleSheet("QToolButton {font-size: 19px; padding: 2px;} QToolButton::menu-indicator {image:none;width:0;}")
         row.addWidget(self.actions_button)
-        row.addWidget(self.tab_bar, 1)
+        row.addWidget(self.tab_bar)
         row.addWidget(self.plus_button)
+        row.addStretch(1)
         self._tab_chrome = WindowChrome(self,self.tab_row)
         row.addWidget(self._tab_chrome)
         layout.addWidget(self.tab_row)

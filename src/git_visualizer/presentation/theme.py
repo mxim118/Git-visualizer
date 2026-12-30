@@ -86,6 +86,34 @@ def apply_theme(name):
             margin-top: 9px; padding-top: 8px; } QGroupBox::title { subcontrol-origin: margin; left: 8px; }
         QTabWidget::pane { border: 0; } QTabBar::tab { background: %(raised)s; color: %(text)s;
             padding: 5px 10px; margin-right: 2px; }
+        /* Compact browser chrome: themed surfaces, no outlined buttons or base rule. */
+        QWidget#repository_tab_row { background: %(raised)s; border: none; }
+        QTabBar#repository_tabs { background: %(raised)s; border: none; }
+        QTabBar#repository_tabs::tab { border: none; margin: 0; padding: 0 8px; }
+        QTabBar#repository_tabs QToolButton { background: %(raised)s; border: none; padding: 0; }
+        QTabBar#repository_tabs QToolButton:hover { background: %(hover)s; }
+        QPushButton#add_repository_tab, QToolButton#global_actions_button,
+        #top_bar QPushButton, #top_bar QToolButton, #workspace_navigation QPushButton {
+            background: transparent; color: %(text)s; border: none; border-radius: 5px; }
+        QPushButton#add_repository_tab { font-size: 23px; color: %(muted)s; padding: 0; }
+        #top_bar, #workspace_navigation { background: %(canvas)s; border: none; }
+        #top_bar QFrame#fetch_group, #top_bar QComboBox {
+            background: %(raised)s; border: none; border-radius: 5px; }
+        #top_bar QComboBox::drop-down { border: none; width: 18px; }
+        #top_bar QComboBox::down-arrow { image: none; width: 0; height: 0; }
+        QPushButton#add_repository_tab:hover, QToolButton#global_actions_button:hover,
+        #top_bar QPushButton:hover, #top_bar QToolButton:hover, #top_bar QComboBox:hover,
+        #workspace_navigation QPushButton:hover { background: %(hover)s; }
+        QPushButton#add_repository_tab:pressed, QToolButton#global_actions_button:pressed,
+        #top_bar QPushButton:pressed, #top_bar QToolButton:pressed,
+        #workspace_navigation QPushButton:pressed, #workspace_navigation QPushButton:checked {
+            background: %(selected)s; color: %(text)s; }
+        QPushButton#add_repository_tab:focus, QToolButton#global_actions_button:focus,
+        #top_bar QPushButton:focus, #top_bar QToolButton:focus, #top_bar QComboBox:focus,
+        #workspace_navigation QPushButton:focus { background: %(hover)s; color: %(accent)s; border: none; }
+        QPushButton#add_repository_tab:disabled, QToolButton#global_actions_button:disabled,
+        #top_bar QPushButton:disabled, #top_bar QToolButton:disabled, #top_bar QComboBox:disabled,
+        #workspace_navigation QPushButton:disabled { color: %(disabled)s; }
         #start_screen_card, #branch_drawer, #commit_drawer, #graph_tools, #mini_map {
             background: %(surface)s; border: 1px solid %(line)s; border-radius: 8px; }
         #last_project { background: %(raised)s; border: 1px solid %(line)s; padding: 12px;
