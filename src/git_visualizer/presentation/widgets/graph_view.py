@@ -6,9 +6,9 @@
 
 from __future__ import annotations
 
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 import html
-from math import floor
+from math import ceil, floor
 from git_visualizer.presentation.theme import colors
 from git_visualizer.presentation.widgets.graph_map import GraphMap
 from collections.abc import Mapping, Sequence
@@ -121,6 +121,17 @@ class _LabelSpec:
     is_tag: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class _OverviewRefGroup:
+    """All actual ref labels at a single commit; positions are never relocated."""
+
+    y: float
+    x: float
+    commit_hash: str
+    labels: tuple[_LabelSpec, ...]
+    fill: QColor
+
+
 @dataclass(frozen=True, kw_only=True)
 class GraphViewState:
     """Положение графа в окне: масштаб и центр видимой области в координатах сцены.
@@ -164,9 +175,14 @@ class GraphView(QGraphicsView):
         self._scene = QGraphicsScene(self)
         self.setScene(self._scene)
         self._node_items: dict[str, _CommitNodeItem] = {}
-        self._nearby_refs = []
+        self._nearby_refs: list[_OverviewRefGroup] = []
         self._ref_ys = []
-        self._current_ref = None
+        self._current_ref: _OverviewRefGroup | None = None
+        self._overview_refs_key = None
+        self._overview_ref_boxes = []
+        self._overview_ref_text = {}
+        self._overview_ref_pixmap = None
+        self._overview_ref_pixmap_key = None
         self._edge_items: list[_GraphEdgeItem] = []
         self._label_items: list[_RefLabelItem] = []
         self._content_rect = QRectF()
@@ -442,10 +458,11 @@ class GraphView(QGraphicsView):
         if is_head:
             self._overview_head = QPointF(node.x, node.y)
         if labels:
-            label = next((label for label in labels if label.is_current), labels[0])
-            entry = (node.y, node.x, label.text, self._lane_color(node.lane))
+            ordered = tuple(sorted(labels, key=lambda label: not label.is_current))
+            entry = _OverviewRefGroup(node.y, node.x, node.commit_hash, ordered,
+                                      self._lane_color(node.lane).lighter(168))
             self._nearby_refs.append(entry)
-            if label.is_current:
+            if ordered[0].is_current:
                 self._current_ref = entry
         self._add_ref_labels(item, labels, self._lane_color(node.lane))
 
@@ -511,8 +528,8 @@ class GraphView(QGraphicsView):
         """Завершает сборку: считает границы, вписывает граф и сообщает готовность."""
         self._build_timer.stop()
         self._building = False
-        self._nearby_refs.sort(key=lambda item: item[0])
-        self._ref_ys = [item[0] for item in self._nearby_refs]
+        self._nearby_refs.sort(key=lambda item: item.y)
+        self._ref_ys = [item.y for item in self._nearby_refs]
         self._content_rect = self._scene.itemsBoundingRect()
         self.fit_graph_action.setEnabled(True)
 
@@ -1102,41 +1119,184 @@ class GraphView(QGraphicsView):
         )
         painter.end()
 
+    def _layout_overview_refs(self, metrics, font_key):
+        """Pack only viewport refs, at their real node rows, into screen-space lanes.
+
+        A y-sorted index gives both viewport bounds in logarithmic time. The
+        occupancy index is local to a screen-height band, so a dense cluster
+        near the top cannot exhaust an unrelated row's label budget. Cache
+        unchanged camera layouts and text measurements; do not visit commits
+        without refs or build any extra graphics items.
+        """
+        viewport = self.viewport()
+        width, height = viewport.width(), viewport.height()
+        transform = self.viewportTransform()
+        sx, sy = transform.m11(), transform.m22()
+        dx, dy = transform.dx(), transform.dy()
+        key = (width, height, sx, sy, dx, dy, font_key)
+        if key == self._overview_refs_key:
+            return self._overview_ref_boxes
+        self._overview_refs_key = key
+        boxes = []
+        self._overview_ref_boxes = boxes
+        if not self._ref_ys or sx <= 0 or sy <= 0:
+            return boxes
+
+        first = bisect_left(self._ref_ys, -dy / sy)
+        last = bisect_right(self._ref_ys, (height - dy) / sy)
+        # Each reserved rectangle has only a few 22px bands. Screen buckets
+        # keep intersection work independent of the number of earlier rows.
+        band_height = 22
+        occupied = {}
+        blocked_anchors = set()
+
+        def room(x, top, bottom):
+            left, right = x - 6, x + 6
+            left_limit, right_limit = 0, width
+            for band in range(floor(top / band_height), floor(bottom / band_height) + 1):
+                for l, t, r, b in occupied.get(band, ()):
+                    if b <= top or t >= bottom:
+                        continue
+                    if l < left and r > left_limit:
+                        left_limit = min(left, r)
+                    if r > right and l < right_limit:
+                        right_limit = max(right, l)
+            return left, right, left_limit, right_limit
+
+        def reserve(box):
+            l, t, r, b = box.left()-4, box.top()-2, box.right()+4, box.bottom()+2
+            for band in range(floor(t / band_height), floor(b / band_height) + 1):
+                occupied.setdefault(band, []).append((l, t, r, b))
+
+        def pack(group):
+            # Zoom is uniform and translation-only; integer pixel coordinates
+            # match mapFromScene without allocating a QPoint for every ref.
+            x, y = round(group.x*sx + dx), round(group.y*sy + dy)
+            if not (0 <= x < width and 9 <= y <= height-9):
+                return
+            anchor = (x, y)
+            if anchor in blocked_anchors:
+                return
+            top, bottom = y-9, y+9
+            left, right, left_limit, right_limit = room(x, top, bottom)
+            # Multiple actual refs at one node can share its row, to either
+            # side, provided the available space permits readable labels.
+            for label in group.labels:
+                left_room, right_room = left-left_limit, right_limit-right
+                if max(left_room, right_room) < 16:
+                    blocked_anchors.add(anchor)
+                    break
+                cache_key = (font_key, label.text)
+                measured = self._overview_ref_text.get(cache_key)
+                if measured is None:
+                    title = metrics.elidedText(label.text, Qt.TextElideMode.ElideRight, 100)
+                    measured = (title, metrics.horizontalAdvance(title)+10)
+                    self._overview_ref_text[cache_key] = measured
+                title, w = measured
+                if w <= right_room:
+                    use_right = True
+                elif w <= left_room:
+                    use_right = False
+                else:
+                    # An edge of the viewport or a nearby lane may permit a
+                    # shorter but still useful label. Never overlap or move y.
+                    use_right = right_room >= left_room
+                    available = right_room if use_right else left_room
+                    if available < 46:
+                        continue
+                    title = metrics.elidedText(label.text, Qt.TextElideMode.ElideRight, int(available-10))
+                    w = metrics.horizontalAdvance(title)+10
+                    if w > available:
+                        continue
+                if use_right:
+                    box = QRectF(right, top, w, 18)
+                    right += w+4
+                else:
+                    box = QRectF(left-w, top, w, 18)
+                    left -= w+4
+                boxes.append((group, label, title, box))
+                reserve(box)
+
+        # The current ref keeps priority at its actual position, rather than
+        # promoting it to an artificial position at the top of the viewport.
+        current = self._current_ref
+        if current is not None:
+            pack(current)
+        for i in range(first, last):
+            group = self._nearby_refs[i]
+            if group is not current:
+                pack(group)
+        return boxes
+
     def _draw_overview_refs(self):
-        """Draw a few actual refs at screen-pixel size even at maximum zoom-out."""
+        """Draw readable refs at screen-pixel size throughout the visible graph."""
         if not self._ref_ys:
             return
-        rect = self.viewport().rect()
-        scene = self.mapToScene(rect).boundingRect()
-        start = bisect_left(self._ref_ys, scene.top())
-        refs = self._nearby_refs[start:start + 64]
-        if self._current_ref:
-            refs = [self._current_ref, *refs]
         painter = QPainter(self.viewport())
         try:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             font = self.font()
-            font.setPointSizeF(8)
+            font.setPointSizeF(LABEL_FONT_SIZE)
             painter.setFont(font)
-            occupied = []
-            for y, x, name, lane in refs:
-                if not scene.contains(x, y):
-                    continue
-                at = self.mapFromScene(QPointF(x, y))
-                title = painter.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, 100)
-                box = QRectF(at.x()+6, at.y()-9, painter.fontMetrics().horizontalAdvance(title)+10, 18)
-                if not QRectF(rect).contains(box) or any(box.intersects(old) for old in occupied):
-                    continue
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(lane.lighter(168))
-                painter.drawRoundedRect(box, 4, 4)
-                painter.setPen(QColor("#161529"))
-                painter.drawText(box, Qt.AlignmentFlag.AlignCenter, title)
-                occupied.append(box.adjusted(-4,-2,4,2))
-                if len(occupied) == 5:
-                    break
+            metrics = painter.fontMetrics()
+            font_key = (font.key(), metrics.height(), self.logicalDpiX(), self.logicalDpiY())
+            boxes = self._layout_overview_refs(metrics, font_key)
+            if not boxes:
+                self._overview_ref_pixmap = None
+                self._overview_ref_pixmap_key = None
+                return
+            # Repeated paints of an unchanged view are a single blit, even
+            # when the screen holds many labels. Allocate only their bounds.
+            dpr = self.viewport().devicePixelRatioF()
+            key = (self._overview_refs_key, dpr)
+            if key != self._overview_ref_pixmap_key:
+                self._overview_ref_pixmap_key = key
+                self._overview_ref_pixmap = None
+                bounds = QRectF(boxes[0][3])
+                for _, _, _, box in boxes[1:]:
+                    bounds = bounds.united(box)
+                bounds = bounds.adjusted(-1, -1, 1, 1).toAlignedRect()
+                pixmap = QPixmap(ceil(bounds.width()*dpr), ceil(bounds.height()*dpr))
+                pixmap.setDevicePixelRatio(dpr)
+                pixmap.fill(Qt.GlobalColor.transparent)
+                if (pixmap.isNull() or pixmap.logicalDpiX() != self.logicalDpiX()
+                        or pixmap.logicalDpiY() != self.logicalDpiY()):
+                    # On another DPI screen the actual viewport metrics win.
+                    self._paint_overview_ref_boxes(painter, boxes)
+                    return
+                cache_painter = QPainter(pixmap)
+                try:
+                    cache_painter.setFont(font)
+                    cache_painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                    cache_painter.translate(-bounds.left(), -bounds.top())
+                    self._paint_overview_ref_boxes(cache_painter, boxes)
+                finally:
+                    cache_painter.end()
+                self._overview_ref_pixmap = (bounds.topLeft(), pixmap)
+            if self._overview_ref_pixmap is None:
+                self._paint_overview_ref_boxes(painter, boxes)
+                return
+            origin, pixmap = self._overview_ref_pixmap
+            painter.drawPixmap(origin, pixmap)
         finally:
             painter.end()
+
+    @staticmethod
+    def _paint_overview_ref_boxes(painter, boxes):
+        for group, _, title, box in boxes:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(group.fill)
+            painter.drawRoundedRect(box, 4, 4)
+            painter.setPen(QColor("#161529"))
+            painter.drawText(box, Qt.AlignmentFlag.AlignCenter, title)
+
+    def scrollContentsBy(self, dx, dy):  # noqa: N802 (Qt API)
+        super().scrollContentsBy(dx, dy)
+        if (getattr(self, "_ref_ys", None) and not self._building
+                and self.zoom_factor < LABEL_MIN_ZOOM):
+            # The screen-size overlay is repacked on pan. Invalidate the
+            # previous screen labels rather than leaving pixels from blitting.
+            self.viewport().update()
 
     # --- внутренняя реализация ---
 
@@ -1161,6 +1321,11 @@ class GraphView(QGraphicsView):
         self._nearby_refs.clear()
         self._ref_ys.clear()
         self._current_ref = None
+        self._overview_refs_key = None
+        self._overview_ref_boxes = []
+        self._overview_ref_text.clear()
+        self._overview_ref_pixmap = None
+        self._overview_ref_pixmap_key = None
         self._pressed_tag = None
         self._node_items.clear()
         self._edge_items.clear()
