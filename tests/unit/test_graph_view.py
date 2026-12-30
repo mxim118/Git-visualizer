@@ -280,23 +280,28 @@ def test_click_on_second_tag_of_same_commit_reports_that_exact_tag(qt_app) -> No
     view.close()
 
 
-def test_click_on_non_tag_ref_label_still_selects_commit(qt_app) -> None:
+def test_click_on_branch_ref_traces_real_first_parent_without_selecting_commit(qt_app) -> None:
     view = show_view(make_layout(), ref_labels=make_ref_labels())
     tags: list[str] = []
     commits: list[str] = []
     view.tag_selected.connect(tags.append)
     view.commit_selected.connect(commits.append)
     branch_label = find_label_item(view, "refs/heads/feature/login")
+    view.select_commit(MERGE)
+    point = label_center(view, branch_label)
 
-    QTest.mouseClick(
-        view.viewport(),
-        Qt.MouseButton.LeftButton,
-        pos=label_center(view, branch_label),
-    )
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=point)
 
     assert tags == []
-    assert commits == [FEATURE]
-    assert view.selected_commit_hash == FEATURE
+    assert commits == []
+    assert view.selected_commit_hash == MERGE
+    assert view.branch_focus_target.ref == "refs/heads/feature/login"
+    assert view._trace.nodes == {FEATURE, ROOT}
+    assert view._trace.edges == {(FEATURE, ROOT)}
+
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    assert view.branch_focus_target is None
+    assert view.selected_commit_hash == MERGE
     view.close()
 
 
@@ -628,7 +633,10 @@ def _empty_point(view: GraphView) -> QPoint:
     for y in range(rect.top() + 4, rect.bottom(), 16):
         for x in range(rect.left() + 4, rect.right(), 16):
             point = QPoint(x, y)
-            if view._node_at(point) is None and view._tag_label_at(point) is None:
+            scene_point = view.mapToScene(point)
+            if (view._node_at(point) is None and view._ref_at(point) is None
+                    and view._edge_picker.pick(scene_point.x(),scene_point.y(),
+                                               5.0/view.zoom_factor) is None):
                 return point
     raise AssertionError("в окне графа нет пустой точки")
 

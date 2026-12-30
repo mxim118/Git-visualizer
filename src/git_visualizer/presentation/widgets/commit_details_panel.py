@@ -15,17 +15,18 @@ import html
 from collections.abc import Sequence
 from datetime import datetime
 
-from git_visualizer.presentation.widgets.action_menu import ActionMenu
+from git_visualizer.presentation.widgets.action_menu import ActionMenu, command_icon
 from git_visualizer.presentation.typography import mono_span
 from PySide6.QtCore import QEvent, QPoint, Qt, Signal
 from PySide6.QtWidgets import (
-    QHeaderView, QHBoxLayout,
+    QApplication, QHeaderView, QHBoxLayout, QAbstractItemView,
     QLabel,
     QMenu,
     QPushButton,
     QTextBrowser,
     QTreeWidget,
     QTreeWidgetItem,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -112,6 +113,7 @@ class CommitDetailsPanel(QWidget):
         self.files_tree.setRootIsDecorated(False)
         self.files_tree.setUniformRowHeights(True)
         self.files_tree.setAlternatingRowColors(True)
+        self.files_tree.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.files_tree.setMinimumHeight(80)
         header = self.files_tree.header()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
@@ -146,7 +148,28 @@ class CommitDetailsPanel(QWidget):
         self.summary.setTextFormat(Qt.TextFormat.RichText)
         self.summary.setWordWrap(True)
         layout.addWidget(self.subject)
-        layout.addWidget(self.summary)
+        summary_row = QHBoxLayout()
+        summary_row.setSpacing(4)
+        summary_row.addWidget(self.summary,1)
+        self.copy_sha_button = QToolButton(self)
+        self.copy_sha_button.setObjectName("commit_copy_sha")
+        self.copy_sha_button.setAccessibleName("Копировать SHA")
+        self.copy_sha_button.setToolTip("Копировать короткий или полный SHA коммита")
+        self.copy_sha_button.setFixedSize(30,26)
+        self.copy_sha_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.copy_sha_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.copy_sha_button.setIcon(command_icon("copy"))
+        copy_menu = ActionMenu(self.copy_sha_button)
+        self._copy_short = copy_menu.command("Копировать короткий SHA", lambda: self._copy_hash(True), glyph="copy")
+        self._copy_full = copy_menu.command("Копировать полный SHA", lambda: self._copy_hash(False), glyph="copy")
+        self._copy_short.setObjectName("copy_short_sha_action")
+        self._copy_full.setObjectName("copy_full_sha_action")
+        self._copy_source = None
+        copy_menu.aboutToShow.connect(self._prepare_copy)
+        self.copy_sha_button.setMenu(copy_menu)
+        self.copy_sha_button.setEnabled(False)
+        summary_row.addWidget(self.copy_sha_button)
+        layout.addLayout(summary_row)
         layout.addWidget(self.files_status_label)
         self.details_button = QPushButton("Детали коммита",self)
         self.details_button.setCheckable(True)
@@ -179,12 +202,28 @@ class CommitDetailsPanel(QWidget):
     def show_commit(self, commit: Commit) -> None:
         """Показывает данные коммита и начинает состояние загрузки файлов."""
         self._current_commit = commit
+        self.copy_sha_button.setEnabled(True)
         self.subject.setText(self.subject.fontMetrics().elidedText(commit.subject, Qt.TextElideMode.ElideRight, 420))
         self.subject.setToolTip("<p>" + html.escape(commit.subject) + "</p>")
         self.summary.setText(f"{mono_span(commit.short_hash)} &nbsp;·&nbsp; {html.escape(commit.author_name)}")
         self._placeholder_text = ""
         self.metadata_view.setHtml(_metadata_html(commit))
         self.set_files_loading()
+
+    def refresh_appearance(self):
+        self.copy_sha_button.setIcon(command_icon("copy"))
+
+    def _prepare_copy(self):
+        self._copy_source = self._current_commit
+        for action in (self._copy_short,self._copy_full):
+            action.setEnabled(self._copy_source is not None)
+
+    def _copy_hash(self,short):
+        # Pin the displayed commit when opening the menu. A refresh or a
+        # selection change cannot silently copy the hash of another commit.
+        commit = self._copy_source
+        if commit is not None and commit == self._current_commit:
+            QApplication.clipboard().setText(commit.short_hash if short else commit.hash)
 
     def set_files_loading(self) -> None:
         self._files = ()
@@ -233,6 +272,8 @@ class CommitDetailsPanel(QWidget):
     def show_empty_repository(self) -> None:
         """Пустое состояние для репозитория без коммитов."""
         self._current_commit = None
+        self._copy_source = None
+        self.copy_sha_button.setEnabled(False)
         self._files = ()
         self.diff_button.setEnabled(False)
         self._selected_file = None
@@ -246,6 +287,8 @@ class CommitDetailsPanel(QWidget):
     def clear(self) -> None:
         """Сбрасывает панель: коммит не выбран."""
         self._current_commit = None
+        self._copy_source = None
+        self.copy_sha_button.setEnabled(False)
         self._files = ()
         self.diff_button.setEnabled(False)
         self._selected_file = None

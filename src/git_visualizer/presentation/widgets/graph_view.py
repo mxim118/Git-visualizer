@@ -13,6 +13,7 @@ from git_visualizer.presentation.theme import colors
 from git_visualizer.presentation.typography import mono_font, mono_span
 from git_visualizer.presentation.widgets.action_menu import ActionMenu
 from git_visualizer.presentation.widgets.graph_map import GraphMap
+from git_visualizer.presentation.widgets.graph_focus import EdgePicker, FocusState, FocusTarget, TraceIndex
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from time import perf_counter
@@ -24,12 +25,12 @@ from PySide6.QtGui import (
     QColor,
     QCursor,
     QFont,
-    QFontMetricsF,
+    QFontMetrics, QFontMetricsF,
     QKeySequence,
     QPainter,
     QPainterPath,
     QPen,
-    QPolygonF, QPixmap,
+    QPolygonF, QPixmap, QRadialGradient,
     QTransform,
 )
 from PySide6.QtWidgets import (
@@ -97,6 +98,8 @@ OVERVIEW_EXIT_ZOOM = OVERVIEW_MAX_ZOOM * 1.5
 OVERVIEW_MARKER_RADIUS_PX = 4.5
 # Допуск попадания мышью по узлу в обзорном режиме, в пикселях окна.
 OVERVIEW_PICK_RADIUS_PX = 10.0
+EDGE_PICK_RADIUS_PX = 5.0
+TRACE_DIM_OPACITY = .44
 # Ниже этого масштаба подписи ref неразборчивы, но их отрисовка (самый
 # дорогой примитив) остаётся, поэтому они скрываются.
 LABEL_MIN_ZOOM = 0.45
@@ -188,6 +191,15 @@ class GraphView(QGraphicsView):
         self._overview_ref_pixmap = None
         self._overview_ref_pixmap_key = None
         self._edge_items: list[_GraphEdgeItem] = []
+        self._edge_items_by_key = {}
+        self._ref_items = {}
+        self._focus_target: FocusTarget | None = None
+        self._trace = FocusState()
+        self._trace_index = TraceIndex()
+        self._edge_picker = EdgePicker()
+        self._pick_nodes = []
+        self._pick_ys = []
+        self._pressed_trace = None
         self._label_items: list[_RefLabelItem] = []
         self._content_rect = QRectF()
         self._graph_rect = QRectF()
@@ -377,8 +389,11 @@ class GraphView(QGraphicsView):
             текущей ветки лучше передавать ``RefLabel``.
         :param fit: вписать историю в окно после загрузки.
         """
+        focus_view = self.view_state() if self._focus_target is not None else None
         self._reset_scene()
+        self._pending_view_state = focus_view
         if not layout.nodes:
+            self._pending_view_state = None
             self._show_empty_state()
             self.graph_ready.emit()
             return
@@ -447,13 +462,20 @@ class GraphView(QGraphicsView):
         for index, edge in enumerate(child_edges):
             parent = self._build_nodes_by_hash[edge.parent_hash]
             lane_color = self._lane_color(parent.lane)
-            edge_item = _GraphEdgeItem(edge, lane_color, dashed=index > 0)
+            edge_item = _GraphEdgeItem(edge, lane_color, dashed=index > 0, focus=self._trace)
             self._scene.addItem(edge_item)
             self._edge_items.append(edge_item)
+            self._edge_items_by_key[edge_item.key] = edge_item
+            self._edge_picker.add(edge)
             self._add_overview_edge(edge, parent.lane)
 
         labels = self._build_labels.get(node.commit_hash, ())
         commit = self._build_commits.get(node.commit_hash)
+        first_parent = (commit.parent_hashes[0] if commit.parent_hashes else None) if commit is not None else (
+            child_edges[0].parent_hash if child_edges else None)
+        self._trace_index.add(node.commit_hash, first_parent, child_edges, (
+            label.full_name for label in labels if self._is_branch_ref(label.full_name)))
+        self._pick_nodes.append(node)
         is_merge = bool(commit is not None and commit.is_merge) or len(child_edges) > 1
         is_head = "HEAD" in node.refs or any(label.is_current for label in labels)
         item = _CommitNodeItem(
@@ -464,6 +486,7 @@ class GraphView(QGraphicsView):
             is_compare_base=node.commit_hash == self._compare_base_hash,
             commit=commit,
             tooltip=self._tooltip(node, commit),
+            focus=self._trace,
         )
         item.setPos(node.x, node.y)
         self._scene.addItem(item)
@@ -524,7 +547,7 @@ class GraphView(QGraphicsView):
         # В сцену элемент попадает только в обзорном режиме: в обычном он бы
         # напрасно участвовал в обходе сцены на каждом кадре.
         item.setVisible(False)
-        item.sync(self.zoom_factor, self._selected_position())
+        item.sync(self.zoom_factor, self._selected_position(), self._selected_lane_color())
         self._overview_item = item
         self._sync_overview_compare_base()
 
@@ -546,6 +569,10 @@ class GraphView(QGraphicsView):
         self._building = False
         self._nearby_refs.sort(key=lambda item: item.y)
         self._ref_ys = [item.y for item in self._nearby_refs]
+        self._pick_nodes.sort(key=lambda node:node.y)
+        self._pick_ys = [node.y for node in self._pick_nodes]
+        self._edge_picker.finish()
+        self._apply_trace()
         self._content_rect = self._scene.itemsBoundingRect()
         self.fit_graph_action.setEnabled(True)
 
@@ -587,6 +614,7 @@ class GraphView(QGraphicsView):
 
     def clear(self) -> None:
         """Очищает сцену и показывает пустое состояние."""
+        self._focus_target = None
         self._compare_base_hash = None
         self._amend_head = None
         self._amend_enabled = False
@@ -1003,29 +1031,45 @@ class GraphView(QGraphicsView):
 
     def mousePressEvent(self, event) -> None:  # noqa: N802 (Qt API)
         if event.button() == Qt.MouseButton.LeftButton:
-            # Метка тега — самостоятельная цель клика: она не должна ни
-            # выбирать коммит через родительский узел, ни начинать
-            # панорамирование. Остальные метки refs сохраняют прежнее
-            # поведение (клик выбирает их коммит).
-            tag_label = self._tag_label_at(event.position().toPoint())
-            self._pressed_tag = tag_label
-            if tag_label is not None:
-                self._pending_empty_click = False
-                self._pan_moved = False
-                self._start_pan(event)
-                return
-            item = self._node_at(event.position().toPoint())
-            if item is not None:
-                self._select_commit(item, emit=True)
-                self._pending_empty_click = False
-            else:
-                # Клик по пустому месту снимет выбор при отпускании, если не
-                # превратился в перетаскивание графа.
-                self._pending_empty_click = True
+            position = event.position().toPoint()
+            self._pressed_tag = None
+            self._pressed_trace = None
+            self._pending_empty_click = False
             self._pan_moved = False
+            ref = self._ref_at(position)
+            if ref is not None and ref[0].is_tag:
+                self._pressed_tag = self._ref_items.get(ref[0].full_name)
+            elif ref is not None and self._is_branch_ref(ref[0].full_name):
+                self._pressed_trace = FocusTarget(ref=ref[0].full_name)
+            elif ref is not None:
+                # Detached HEAD remains a commit target.
+                item = self._node_items.get(ref[1])
+                if item is not None:
+                    self._select_commit(item, emit=True)
+            else:
+                # Actual nodes win over traces. In overview the legacy large
+                # pick tolerance is a fallback: a visible line between small
+                # nodes must remain an independently clickable target.
+                item = (self._overview_node_at(position, radius=max(1.,NODE_RADIUS*self.zoom_factor+.7))
+                        if self._overview_active else self._commit_item_at(position))
+                edge = None
+                if item is None and not self._building:
+                    point = self.mapToScene(position)
+                    edge = self._edge_picker.pick(point.x(),point.y(),
+                                                  EDGE_PICK_RADIUS_PX/max(self.zoom_factor,MIN_ZOOM))
+                if item is None and edge is None and self._overview_active:
+                    item = self._overview_node_at(position)
+                if item is not None:
+                    self._select_commit(item, emit=True)
+                elif edge is not None:
+                    self._pressed_trace = FocusTarget(edge=edge)
+                else:
+                    self._pending_empty_click = True
             self._start_pan(event)
             return
         if event.button() == Qt.MouseButton.MiddleButton:
+            self._pressed_tag = None
+            self._pressed_trace = None
             self._pending_empty_click = False
             self._pan_moved = False
             self._start_pan(event)
@@ -1046,25 +1090,36 @@ class GraphView(QGraphicsView):
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802 (Qt API)
         if self._panning and event.button() in (
-            Qt.MouseButton.LeftButton,
-            Qt.MouseButton.MiddleButton,
+            Qt.MouseButton.LeftButton, Qt.MouseButton.MiddleButton,
         ):
+            clicked = not self._pan_moved and event.button() == Qt.MouseButton.LeftButton
+            empty_click = self._pending_empty_click and clicked
+            tag, trace = self._pressed_tag, self._pressed_trace
             self._panning = False
-            empty_click = self._pending_empty_click and not self._pan_moved
             self._pending_empty_click = False
             self._pan_moved = False
-            self.viewport().setCursor(QCursor(Qt.CursorShape.OpenHandCursor))
-            tag = getattr(self, "_pressed_tag", None)
             self._pressed_tag = None
-            if tag is not None and not self._pan_moved and event.button() == Qt.MouseButton.LeftButton:
+            self._pressed_trace = None
+            self.viewport().setCursor(QCursor(Qt.CursorShape.OpenHandCursor))
+            if clicked and tag is not None and isValid(tag):
                 self._select_tag_label(tag)
-            if empty_click:
-                # Выбор снимается только щелчком по пустому месту, а не
-                # перетаскиванием: иначе панорамирование теряло бы коммит.
-                self._clear_selection()
+            elif clicked and trace is not None:
+                self._toggle_trace(trace)
+            elif empty_click:
+                if self._focus_target is not None:
+                    self.clear_branch_focus()
+                else:
+                    self._clear_selection()
             event.accept()
             return
         super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event):  # noqa: N802 (Qt API)
+        if event.key() == Qt.Key.Key_Escape and self._focus_target is not None:
+            self.clear_branch_focus()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def build_background_menu(self) -> QMenu:
         menu = ActionMenu(self)
@@ -1073,9 +1128,9 @@ class GraphView(QGraphicsView):
 
     def contextMenuEvent(self, event) -> None:  # noqa: N802 (Qt API)
         """Контекстное меню узла коммита."""
-        label = self.itemAt(event.pos())
-        if isinstance(label, _RefLabelItem) and label.label.full_name.startswith(("refs/heads/", "refs/remotes/", "refs/tags/")):
-            self.ref_menu_requested.emit(label.label.full_name, event.globalPos())
+        ref = self._ref_at(event.pos())
+        if ref is not None and ref[0].full_name.startswith(("refs/heads/", "refs/remotes/", "refs/tags/")):
+            self.ref_menu_requested.emit(ref[0].full_name, event.globalPos())
             event.accept()
             return
         item = self._node_at(event.pos())
@@ -1265,7 +1320,7 @@ class GraphView(QGraphicsView):
             # Repeated paints of an unchanged view are a single blit, even
             # when the screen holds many labels. Allocate only their bounds.
             dpr = self.viewport().devicePixelRatioF()
-            key = (self._overview_refs_key, dpr)
+            key = (self._overview_refs_key, dpr, self._trace.revision)
             if key != self._overview_ref_pixmap_key:
                 self._overview_ref_pixmap_key = key
                 self._overview_ref_pixmap = None
@@ -1298,13 +1353,13 @@ class GraphView(QGraphicsView):
         finally:
             painter.end()
 
-    @staticmethod
-    def _paint_overview_ref_boxes(painter, boxes):
-        for group, _, title, box in boxes:
+    def _paint_overview_ref_boxes(self, painter, boxes):
+        for group, label, title, box in boxes:
+            dim = self._trace.active and group.commit_hash not in self._trace.nodes
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(group.fill)
+            painter.setBrush(_dim_ref_color(group.fill) if dim else group.fill)
             painter.drawRoundedRect(box, 4, 4)
-            painter.setPen(QColor("#161529"))
+            painter.setPen(QColor(colors()["muted"]) if dim else QColor("#161529"))
             painter.drawText(box, Qt.AlignmentFlag.AlignCenter, title)
 
     def scrollContentsBy(self, dx, dy):  # noqa: N802 (Qt API)
@@ -1344,6 +1399,14 @@ class GraphView(QGraphicsView):
         self._overview_ref_pixmap = None
         self._overview_ref_pixmap_key = None
         self._pressed_tag = None
+        self._pressed_trace = None
+        self._trace.replace()
+        self._trace_index = TraceIndex()
+        self._edge_picker = EdgePicker()
+        self._pick_nodes.clear()
+        self._pick_ys.clear()
+        self._edge_items_by_key.clear()
+        self._ref_items.clear()
         self._node_items.clear()
         self._edge_items.clear()
         self._label_items.clear()
@@ -1497,8 +1560,9 @@ class GraphView(QGraphicsView):
         if self._overview_active == active:
             if active and self._overview_item is not None:
                 self._overview_item.sync(
-                    self.zoom_factor, self._selected_position()
+                    self.zoom_factor, self._selected_position(), self._selected_lane_color()
                 )
+                self._sync_overview_trace()
             return
         self._overview_active = active
         self._set_detail_visible(not active)
@@ -1511,7 +1575,9 @@ class GraphView(QGraphicsView):
             elif not active and item.scene() is self._scene:
                 self._scene.removeItem(item)
             item.setVisible(active)
-            item.sync(self.zoom_factor, self._selected_position())
+            item.sync(self.zoom_factor, self._selected_position(), self._selected_lane_color())
+            if active:
+                self._sync_overview_trace()
         self.viewport().update()
 
     def _set_detail_visible(self, visible: bool) -> None:
@@ -1558,6 +1624,68 @@ class GraphView(QGraphicsView):
         item = self._node_items.get(self._selected_hash)
         return None if item is None else item.scenePos()
 
+    # --- focus of an actual branch spine, independent of commit selection ---
+
+    @staticmethod
+    def _is_branch_ref(full_ref):
+        return full_ref.startswith(("refs/heads/","refs/remotes/"))
+
+    @property
+    def branch_focus_target(self):
+        return self._focus_target
+
+    def clear_branch_focus(self):
+        if self._focus_target is not None:
+            self._focus_target = None
+            self._apply_trace()
+
+    def _toggle_trace(self,target):
+        if target == self._focus_target or (target.edge is not None and target.edge in self._trace.edges):
+            self.clear_branch_focus()
+            return
+        self._focus_target = target
+        self._apply_trace()
+
+    def _apply_trace(self):
+        if self._building:
+            self._trace.replace()
+        else:
+            nodes,edges = self._trace_index.trace(self._focus_target)
+            self._trace.replace(nodes,edges)
+        self._overview_ref_pixmap_key = None
+        if self._overview_active:
+            self._sync_overview_trace()
+        self.viewport().update()
+
+    def _sync_overview_trace(self):
+        item = self._overview_item
+        if item is None or item.focus_revision == self._trace.revision:
+            return
+        active = self._trace.active and (
+            len(self._trace.nodes)<len(self._node_items) or len(self._trace.edges)<len(self._edge_items))
+        edges, nodes = {}, {}
+        if active:
+            # Build the bright aggregate only when the focus/LOD changes,
+            # never in a paint or mouse-move handler.
+            for key in self._trace.edges:
+                edge = self._edge_items_by_key[key]
+                lane = self._node_items[key[1]].node.lane % len(_LANE_COLORS)
+                path = edges.get(lane)
+                if path is None:
+                    path = edges[lane] = QPainterPath()
+                path.addPath(edge.path())
+            for oid in self._trace.nodes:
+                node = self._node_items[oid].node
+                lane = node.lane % len(_LANE_COLORS)
+                nodes.setdefault(lane,[]).append(QPointF(node.x,node.y))
+        item.set_trace(self._trace.revision, active,
+                       [(self._lane_color(lane),path) for lane,path in sorted(edges.items())],
+                       [(self._lane_color(lane),QPolygonF(points)) for lane,points in sorted(nodes.items())])
+
+    def _selected_lane_color(self):
+        item = self._node_items.get(self._selected_hash)
+        return self._lane_color(item.node.lane) if item is not None else None
+
     # --- выбор и попадание мышью ---
 
     def _select_commit(self, item: _CommitNodeItem, *, emit: bool) -> None:
@@ -1566,7 +1694,7 @@ class GraphView(QGraphicsView):
         self._selected_hash = item.commit_hash
         self._pending_selection = None
         if self._overview_item is not None:
-            self._overview_item.set_selection(item.scenePos())
+            self._overview_item.set_selection(item.scenePos(), self._lane_color(item.node.lane))
         if emit:
             self.commit_selected.emit(item.commit_hash)
 
@@ -1582,14 +1710,25 @@ class GraphView(QGraphicsView):
         self.highlight_tag(item.label.full_name)
         self.tag_selected.emit(item.label.full_name)
 
-    def _tag_label_at(self, position: QPoint) -> _RefLabelItem | None:
-        """Метка тега под точкой окна; по остальным меткам возвращает ``None``."""
+    def _ref_at(self, position):
+        if self.zoom_factor < LABEL_MIN_ZOOM and not self._building and self._ref_ys:
+            font = self.font()
+            font.setPointSizeF(LABEL_FONT_SIZE)
+            metrics = QFontMetrics(font,self.viewport())
+            key = (font.key(),metrics.height(),self.logicalDpiX(),self.logicalDpiY())
+            for group,label,_,box in self._layout_overview_refs(metrics,key):
+                if box.contains(QPointF(position)):
+                    return label,group.commit_hash
         item = self.itemAt(position)
         while item is not None:
             if isinstance(item, _RefLabelItem):
-                return item if item.label.is_tag else None
+                return item.label,item.commit_hash
             item = item.parentItem()
         return None
+
+    def _tag_label_at(self, position: QPoint) -> _RefLabelItem | None:
+        ref = self._ref_at(position)
+        return self._ref_items.get(ref[0].full_name) if ref is not None and ref[0].is_tag else None
 
     def _node_at(self, position: QPoint) -> _CommitNodeItem | None:
         """Узел под точкой окна с учётом текущего режима отрисовки."""
@@ -1597,25 +1736,21 @@ class GraphView(QGraphicsView):
             return self._overview_node_at(position)
         return self._commit_item_at(position)
 
-    def _overview_node_at(self, position: QPoint) -> _CommitNodeItem | None:
-        """Ближайший узел в пределах допуска.
-
-        В обзорном режиме узлы субпиксельные, поэтому попадание по точной фигуре
-        невозможно: выбирается ближайший к клику коммит, если он ближе допуска.
-        """
+    def _overview_node_at(self, position: QPoint, *, radius=OVERVIEW_PICK_RADIUS_PX) -> _CommitNodeItem | None:
+        # A sorted row index keeps nearest-node picking local even with very
+        # large histories; the tolerance is specified in screen pixels.
         point = self.mapToScene(position)
-        scale = max(self.zoom_factor, MIN_ZOOM)
-        limit = OVERVIEW_PICK_RADIUS_PX / scale
-        best: _CommitNodeItem | None = None
-        best_distance = limit * limit
-        for item in self._node_items.values():
-            position_scene = item.scenePos()
-            dx = position_scene.x() - point.x()
-            dy = position_scene.y() - point.y()
-            distance = dx * dx + dy * dy
+        limit = radius/max(self.zoom_factor,MIN_ZOOM)
+        first = bisect_left(self._pick_ys,point.y()-limit)
+        last = bisect_right(self._pick_ys,point.y()+limit)
+        best = None
+        best_distance = limit*limit
+        for node in self._pick_nodes[first:last]:
+            dx,dy = node.x-point.x(),node.y-point.y()
+            distance = dx*dx+dy*dy
             if distance <= best_distance:
                 best_distance = distance
-                best = item
+                best = self._node_items[node.commit_hash]
         return best
 
     def _commit_item_at(self, position: QPoint) -> _CommitNodeItem | None:
@@ -1627,6 +1762,7 @@ class GraphView(QGraphicsView):
         return None
 
     def _start_pan(self, event) -> None:
+        self.setFocus(Qt.FocusReason.MouseFocusReason)
         self._panning = True
         self._pan_start = event.position().toPoint()
         self.viewport().setCursor(QCursor(Qt.CursorShape.ClosedHandCursor))
@@ -1676,7 +1812,10 @@ class GraphView(QGraphicsView):
     ) -> None:
         if not labels:
             return
-        label_items = [_RefLabelItem(label, lane_color) for label in labels]
+        label_items = [_RefLabelItem(label, lane_color, focus=self._trace,
+                                     commit_hash=node_item.commit_hash) for label in labels]
+        for label_item in label_items:
+            self._ref_items[label_item.label.full_name] = label_item
         # Keep the primary ref above its own commit; stacking badges above
         # one another used to cover an earlier commit on the same lane.
         x = -label_items[0].boundingRect().width() / 2
@@ -1786,6 +1925,31 @@ class GraphView(QGraphicsView):
         return QColor(_LANE_COLORS[lane % len(_LANE_COLORS)])
 
 
+def _selection_glow(painter, center, radius, color):
+    """A small lane-colored radial halo; only a selected commit draws one."""
+    dark = colors()["canvas"] == "#10101b"
+    glow = QColor(color).lighter(130) if dark else QColor(color)
+    gradient = QRadialGradient(center,radius)
+    for position,alpha in ((0.,0),(.38,145),(.57,98),(.78,30),(1.,0)):
+        tint = QColor(glow)
+        tint.setAlpha(alpha if dark else round(alpha*.85))
+        gradient.setColorAt(position,tint)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(gradient)
+    painter.drawEllipse(center,radius,radius)
+
+
+def _dim_ref_color(color, amount=.18):
+    """Muted lane tint with readable text, rather than fading both together."""
+    surface = QColor(colors()["canvas"])
+    return QColor.fromRgbF(
+        surface.redF()*(1-amount)+color.redF()*amount,
+        surface.greenF()*(1-amount)+color.greenF()*amount,
+        surface.blueF()*(1-amount)+color.blueF()*amount,
+    )
+
+
 class _CommitNodeItem(QGraphicsItem):
     """Узел коммита: круг с признаками merge/текущего HEAD и выделением."""
 
@@ -1799,8 +1963,10 @@ class _CommitNodeItem(QGraphicsItem):
         is_compare_base: bool = False,
         commit: Commit | None,
         tooltip: str,
+        focus: FocusState | None = None,
     ) -> None:
         super().__init__()
+        self._focus = focus if focus is not None else FocusState()
         self.node = node
         self.commit_hash = node.commit_hash
         self.commit = commit
@@ -1810,6 +1976,7 @@ class _CommitNodeItem(QGraphicsItem):
         self._radius = NODE_RADIUS + (MERGE_RADIUS_BONUS if is_merge else 0.0)
         # Перья и кисти не меняются за время жизни элемента: создавать их на
         # каждый кадр дорого, когда элементов тысячи.
+        self._selection_pen = QPen(QColor("#ffffff"),1.4)
         self._compare_base_pen = QPen(
             QColor(COMPARE_BASE_COLOR), COMPARE_BASE_RING_WIDTH
         )
@@ -1857,14 +2024,17 @@ class _CommitNodeItem(QGraphicsItem):
         option: QStyleOptionGraphicsItem,
         widget: QWidget | None = None,
     ) -> None:
+        selected = self.isSelected()
+        opacity = painter.opacity()
+        dim = self._focus.active and self.commit_hash not in self._focus.nodes and not selected
         if getattr(self,"caption","") and QStyleOptionGraphicsItem.levelOfDetailFromTransform(painter.worldTransform()) >= 0.9:
-            painter.setPen(QColor(colors()["text"]))
+            painter.setPen(QColor(colors()["muted" if dim else "text"]))
             painter.setFont(self._caption_font)
             painter.drawText(QRectF(12,-10,124,20), Qt.AlignmentFlag.AlignVCenter, self.caption)
-        if self.isSelected():
-            painter.setPen(QPen(QColor(colors()["accent"]), 3.2))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawEllipse(QPointF(0.0, 0.0), self._radius + 4.5, self._radius + 4.5)
+        if dim:
+            painter.setOpacity(opacity*TRACE_DIM_OPACITY)
+        if selected:
+            _selection_glow(painter,QPointF(),self._radius+8.5,self._body_brush.color())
 
         if self._is_compare_base:
             # Кольцо A снаружи кольца выделения: обычный выбор и метка A видны
@@ -1876,7 +2046,7 @@ class _CommitNodeItem(QGraphicsItem):
                 QPointF(0.0, 0.0), self._radius + offset, self._radius + offset
             )
 
-        if self._is_head:
+        if self._is_head and not selected:
             painter.setPen(self._head_pen)
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawEllipse(QPointF(0.0, 0.0), self._radius + 2.5, self._radius + 2.5)
@@ -1889,6 +2059,11 @@ class _CommitNodeItem(QGraphicsItem):
             painter.setBrush(self._merge_brush)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.drawEllipse(QPointF(0.0, 0.0), 2.8, 2.8)
+        if selected:
+            painter.setPen(self._selection_pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(QPointF(),self._radius+1.4,self._radius+1.4)
+        painter.setOpacity(opacity)
 
     def itemChange(self, change, value):  # noqa: N802 (Qt API)
         if change == QGraphicsItem.GraphicsItemChange.ItemSelectedHasChanged:
@@ -1910,8 +2085,11 @@ def _trace_edge(path, edge):
 class _GraphEdgeItem(QGraphicsPathItem):
     """Ребро к родителю; вторые и следующие рёбра merge рисуются штриховой линией."""
 
-    def __init__(self, edge: GraphEdge, color: QColor, *, dashed: bool) -> None:
+    def __init__(self, edge: GraphEdge, color: QColor, *, dashed: bool,
+                 focus: FocusState | None = None) -> None:
         super().__init__()
+        self.key = (edge.child_hash,edge.parent_hash)
+        self._focus = focus if focus is not None else FocusState()
         path = QPainterPath()
         first_x, first_y = edge.points[0]
         path.moveTo(QPointF(first_x, first_y))
@@ -1929,13 +2107,23 @@ class _GraphEdgeItem(QGraphicsPathItem):
         self.setZValue(0.0)
         self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
 
+    def paint(self,painter,option,widget=None):
+        opacity = painter.opacity()
+        if self._focus.active and self.key not in self._focus.edges:
+            painter.setOpacity(opacity*TRACE_DIM_OPACITY)
+        super().paint(painter,option,widget)
+        painter.setOpacity(opacity)
+
 
 class _RefLabelItem(QGraphicsItem):
     """Компактная подпись ref; текущая ветка отличается заливкой и текстом HEAD →."""
 
-    def __init__(self, label: _LabelSpec, lane_color: QColor) -> None:
+    def __init__(self, label: _LabelSpec, lane_color: QColor, *,
+                 focus: FocusState | None = None, commit_hash: str = "") -> None:
         super().__init__()
         self.label = label
+        self.commit_hash = commit_hash
+        self._focus = focus if focus is not None else FocusState()
 
         font = QFont()
         font.setPointSizeF(LABEL_FONT_SIZE)
@@ -2011,11 +2199,19 @@ class _RefLabelItem(QGraphicsItem):
     ) -> None:
         # Кисть и перо выставляются явно: drawPath и заливает, и обводит путь,
         # поэтому от унаследованной кисти не должно зависеть ничего.
-        painter.setBrush(self._fill)
-        painter.setPen(self._highlight_pen if self._highlighted else self._border)
+        dim = self._focus.active and self.commit_hash not in self._focus.nodes and not self._highlighted
+        if dim:
+            painter.setBrush(_dim_ref_color(self._fill.color()))
+            pen = QPen(self._border)
+            if pen.style() != Qt.PenStyle.NoPen:
+                pen.setColor(_dim_ref_color(pen.color(),.40))
+            painter.setPen(pen)
+        else:
+            painter.setBrush(self._fill)
+            painter.setPen(self._highlight_pen if self._highlighted else self._border)
         painter.drawPath(self._path)
         painter.setFont(self._font)
-        painter.setPen(self._text_color)
+        painter.setPen(QColor(colors()["muted"]) if dim else self._text_color)
         painter.drawText(
             self._text_rect,
             int(Qt.AlignmentFlag.AlignCenter),
@@ -2054,12 +2250,17 @@ class _GraphOverviewItem(QGraphicsItem):
         ]
         self._head_position = head_position
         self._selection_position: QPointF | None = None
+        self._selection_color = QColor(colors()["accent"])
+        self.focus_revision = -1
+        self._trace_active = False
+        self._trace_edges = []
+        self._trace_nodes = []
         self._compare_base_position: QPointF | None = None
         self._zoom = 1.0
 
         self._head_pen = QPen(QColor("#ffffff"), 2.0)
         self._head_pen.setCosmetic(True)
-        self._selection_pen = QPen(QColor(colors()["accent"]), 2.0)
+        self._selection_pen = QPen(QColor("#ffffff"),1.3)
         self._selection_pen.setCosmetic(True)
         self._compare_base_pen = QPen(QColor(COMPARE_BASE_COLOR), 2.0)
         self._compare_base_pen.setCosmetic(True)
@@ -2082,9 +2283,11 @@ class _GraphOverviewItem(QGraphicsItem):
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         return pen
 
-    def sync(self, zoom: float, selection: QPointF | None) -> None:
+    def sync(self, zoom: float, selection: QPointF | None, color: QColor | None = None) -> None:
         """Передаёт текущий масштаб: от него зависит размер маркеров."""
         self._selection_position = selection
+        if color is not None:
+            self._selection_color = QColor(color)
         zoom = max(zoom, MIN_ZOOM)
         if zoom != self._zoom:
             # Радиус маркеров задан в пикселях окна, поэтому его проекция в
@@ -2094,11 +2297,19 @@ class _GraphOverviewItem(QGraphicsItem):
         self.update()
 
     def refresh_appearance(self) -> None:
-        self._selection_pen.setColor(QColor(colors()["accent"]))
         self.update()
 
-    def set_selection(self, position: QPointF | None) -> None:
+    def set_trace(self,revision,active,edges,nodes):
+        self.focus_revision = revision
+        self._trace_active = active
+        self._trace_edges = [(self._edge_pen(color),path) for color,path in edges]
+        self._trace_nodes = [(self._dot_pen(color),points) for color,points in nodes]
+        self.update()
+
+    def set_selection(self, position: QPointF | None, color: QColor | None = None) -> None:
         self._selection_position = position
+        if color is not None:
+            self._selection_color = QColor(color)
         self.update()
 
     def set_compare_base(self, position: QPointF | None) -> None:
@@ -2119,12 +2330,23 @@ class _GraphOverviewItem(QGraphicsItem):
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         painter.setBrush(Qt.BrushStyle.NoBrush)
+        opacity = painter.opacity()
+        if self._trace_active:
+            painter.setOpacity(opacity*TRACE_DIM_OPACITY)
         for pen, path in self._edges:
             painter.setPen(pen)
             painter.drawPath(path)
         for pen, points in self._nodes:
             painter.setPen(pen)
             painter.drawPoints(points)
+        painter.setOpacity(opacity)
+        if self._trace_active:
+            for pen,path in self._trace_edges:
+                painter.setPen(pen)
+                painter.drawPath(path)
+            for pen,points in self._trace_nodes:
+                painter.setPen(pen)
+                painter.drawPoints(points)
 
         radius = OVERVIEW_MARKER_RADIUS_PX / max(self._zoom, MIN_ZOOM)
         painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -2139,6 +2361,11 @@ class _GraphOverviewItem(QGraphicsItem):
                 self._compare_base_position, compare_radius, compare_radius
             )
         if self._selection_position is not None:
+            _selection_glow(painter,self._selection_position,radius*2,self._selection_color)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(self._selection_color)
+            painter.drawEllipse(self._selection_position,radius*.7,radius*.7)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(self._selection_pen)
-            painter.drawEllipse(self._selection_position, radius, radius)
+            painter.drawEllipse(self._selection_position,radius,radius)
         painter.restore()

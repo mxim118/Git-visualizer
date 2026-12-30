@@ -170,6 +170,15 @@ def apply_theme(name, accent=None):
         QScrollBar::up-arrow, QScrollBar::down-arrow, QScrollBar::left-arrow, QScrollBar::right-arrow {
             image: none; width: 0; height: 0; }
         QAbstractScrollArea::corner { background: %(scroll_track)s; border: none; }
+        QTreeView::item:selected, QListView::item:selected, QTableView::item:selected {
+            background: %(selected)s; border: none; }
+        QTreeView::item:selected:focus, QListView::item:selected:focus, QTableView::item:selected:focus {
+            background: %(selected)s; border: none; }
+        #commit_files_tree { outline: none; }
+        #commit_files_tree:focus { border-color: %(line)s; }
+        #commit_files_tree::item:selected, #commit_files_tree::item:selected:hover {
+            background: %(selected)s; border: none; border-radius: 0; }
+        #commit_files_tree::item:selected:focus { background: %(selected)s; }
         QLineEdit { padding: 4px; } QHeaderView::section { background: %(raised)s; color: %(muted)s;
             border: none; padding: 4px; } QGroupBox { border: 1px solid %(line)s; border-radius: 6px;
             margin-top: 9px; padding-top: 8px; } QGroupBox::title { subcontrol-origin: margin; left: 8px; }
@@ -210,6 +219,14 @@ def apply_theme(name, accent=None):
         QLabel#history_notice_label { color: %(muted)s; font-size: 11px; }
         #start_screen_card, #branch_drawer, #commit_drawer, #graph_tools, #mini_map {
             background: %(surface)s; border: 1px solid %(line)s; border-radius: 8px; }
+        #graph_tools QToolButton, QToolButton#commit_copy_sha { background: transparent;
+            border: none; border-radius: 4px; padding: 3px 6px; }
+        #graph_tools QToolButton:enabled:hover, #graph_tools QToolButton:enabled:focus,
+        QToolButton#commit_copy_sha:enabled:hover, QToolButton#commit_copy_sha:enabled:focus {
+            background: %(hover)s; }
+        #graph_tools QToolButton:enabled:pressed, QToolButton#commit_copy_sha:enabled:pressed {
+            background: %(selected)s; }
+        QToolButton#commit_copy_sha::menu-indicator { image:none; width:0; }
         /* Branch overlay: no native blue selection or high-contrast focus frame. */
         QPushButton#branch_overlay_button, #branch_drawer QPushButton {
             background: %(raised)s; color: %(text)s; border: none; border-radius: 5px; }
