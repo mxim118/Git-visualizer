@@ -5,65 +5,98 @@ import os
 import ctypes
 from ctypes import wintypes
 
-from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtCore import QPoint, QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QHBoxLayout, QToolButton, QWidget
 
 from git_visualizer.presentation.theme import colors
 
 
-class WindowChrome(QWidget):
-    def __init__(self, host, parent):
+class _ChromeButton(QToolButton):
+    """Flat system-style hit area with a DPI-independent vector glyph."""
+
+    def __init__(self,host,name,description,callback,parent):
         super().__init__(parent)
-        self.host = host
+        self.host=host
+        self.kind=name
+        self.setObjectName("window_"+name)
+        self.setAccessibleName(description)
+        self.setToolTip(description)
+        # Standard caption-sized rectangle, not a row of tiny framed icons.
+        self.setFixedSize(48,32)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+        self.clicked.connect(callback)
+
+    def enterEvent(self,event):
+        super().enterEvent(event)
+        self.update()
+
+    def leaveEvent(self,event):
+        super().leaveEvent(event)
+        self.update()
+
+    def paintEvent(self,event):
+        c=colors()
+        p=QPainter(self)
+        try:
+            active=self.isEnabled() and (self.underMouse() or self.isDown())
+            pressed=self.isDown() and self.isEnabled()
+            if active or self.hasFocus():
+                if self.kind=="close" and active:
+                    bg="#a62620" if pressed else "#c42b1c"
+                else:
+                    bg=c["selected"] if pressed else c["hover"]
+                p.fillRect(self.rect(),QColor(bg))
+            fg="#ffffff" if active and self.kind=="close" else c["text" if self.isEnabled() else "disabled"]
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.setPen(QPen(QColor(fg),1.25,Qt.PenStyle.SolidLine,Qt.PenCapStyle.FlatCap))
+            p.translate(self.width()/2,self.height()/2)
+            if self.kind=="minimize":
+                p.drawLine(QPointF(-6,4),QPointF(6,4))
+            elif self.kind=="maximize":
+                if self.host.isMaximized():
+                    # Only the visible edges of the back square, no colored
+                    # fill or doubled strokes where the two windows overlap.
+                    p.drawLine(QPointF(-2,-7),QPointF(7,-7))
+                    p.drawLine(QPointF(7,-7),QPointF(7,2))
+                    p.drawLine(QPointF(-2,-7),QPointF(-2,-3))
+                    p.drawLine(QPointF(3,2),QPointF(7,2))
+                    p.drawRect(QRectF(-6,-3,9,9))
+                else:
+                    p.drawRect(QRectF(-5.5,-5.5,11,11))
+            else:
+                p.drawLine(QPointF(-5.5,-5.5),QPointF(5.5,5.5))
+                p.drawLine(QPointF(5.5,-5.5),QPointF(-5.5,5.5))
+        finally:
+            p.end()
+
+
+class WindowChrome(QWidget):
+    def __init__(self,host,parent):
+        super().__init__(parent)
+        self.host=host
         self.setObjectName("window_controls")
-        layout = QHBoxLayout(self)
+        layout=QHBoxLayout(self)
         layout.setContentsMargins(0,0,0,0)
-        layout.setSpacing(2)
-        self.buttons = []
-        for name, description, callback in (
+        layout.setSpacing(0)
+        self.buttons=[]
+        for name,description,callback in (
                 ("minimize","Свернуть окно",host.showMinimized),
                 ("maximize","Развернуть окно",host.toggle_maximized),
                 ("close","Закрыть окно",host.close)):
-            button = QToolButton(self)
-            button.setObjectName("window_"+name)
-            button.setAccessibleName(description)
-            button.setToolTip(description)
-            button.setFixedSize(34,28)
-            button.clicked.connect(callback)
+            button=_ChromeButton(host,name,description,callback,self)
             layout.addWidget(button)
             self.buttons.append(button)
         self.setFixedSize(layout.sizeHint())
         self.refresh_appearance()
 
     def refresh_appearance(self):
-        c=colors()
-        for i,button in enumerate(self.buttons):
-            pix=QPixmap(20,20)
-            pix.fill(Qt.GlobalColor.transparent)
-            p=QPainter(pix)
-            p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            p.setPen(QPen(QColor(c["text"]),1.35))
-            if i==0:
-                p.drawLine(QPointF(5,13),QPointF(15,13))
-            elif i==1:
-                if self.host.isMaximized():
-                    p.drawRect(QRectF(8,5,7,7))
-                    p.fillRect(QRectF(4,8,7,7),QColor(c["canvas"]))
-                    p.drawRect(QRectF(4,8,7,7))
-                else:
-                    p.drawRect(QRectF(5,5,10,10))
-            else:
-                p.drawLine(QPointF(5,5),QPointF(15,15))
-                p.drawLine(QPointF(15,5),QPointF(5,15))
-            p.end()
-            button.setIcon(QIcon(pix))
-            button.setIconSize(QSize(20,20))
-            hover=c["delete"] if i==2 else c["hover"]
-            button.setStyleSheet("QToolButton {background: transparent; border: 0; padding: 2px;} QToolButton:hover {background:%s; border-radius:4px;} QToolButton:focus {border:1px solid %s;}"%(hover,c["accent"]))
         action="Восстановить окно" if self.host.isMaximized() else "Развернуть окно"
         self.buttons[1].setToolTip(action)
         self.buttons[1].setAccessibleName(action)
+        for button in self.buttons:
+            button.update()
 
 
 class _MonitorInfo(ctypes.Structure):

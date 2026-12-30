@@ -1,6 +1,7 @@
 """Repository launcher. Path rows display settings data; Git stays in controllers."""
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections.abc import Sequence
 from math import cos, sin, pi, ceil
 from pathlib import PureWindowsPath
@@ -334,16 +335,15 @@ class _StartGraph(QWidget):
         length=path.length()
         count=max(1,round(length/2))
         points=[path.pointAtPercent(path.percentAtLength(length*i/count)) for i in range(count+1)]
-        return length,points
+        return [point.x() for point in points],points
 
     @staticmethod
-    def _point(route,distance):
-        length,points=route
-        if length<=0:
-            return points[0]
-        index=min(len(points)-2,max(0,int(distance/length*(len(points)-1))))
-        u=min(1.,max(0.,distance/length*(len(points)-1)-index))
-        return points[index]*(1-u)+points[index+1]*u
+    def _point(route,x):
+        xs,points=route
+        index=min(len(points)-2,max(0,bisect_right(xs,x)-1))
+        gap=xs[index+1]-xs[index]
+        u=min(1.,max(0.,(x-xs[index])/gap)) if gap>0 else 0.
+        return QPointF(x,points[index].y()*(1-u)+points[index+1].y()*u)
 
     def _ensure_cache(self):
         card=self.parentWidget()
@@ -396,30 +396,32 @@ class _StartGraph(QWidget):
     def _frame(self):
         if not self._loading or not self._clock.isValid() or not self._routes:
             return []
-        period=max(route[0] for route in self._routes)+46
-        travelled=self._clock.nsecsElapsed()/1e9*126
+        left=self._routes[0][0][0]
+        right=self._routes[0][0][-1]
+        phase=(self._clock.nsecsElapsed()%2_300_000_000)/2_300_000_000
+        # One horizontal wavefront, shared by every branch. The blank part
+        # of the cycle is longer than the entire tail: a completed pulse
+        # becomes completely invisible before another starts at the left.
+        period=right-left+66
+        front=left+phase*period-16
         particles=[]
         seen=set()
-        # Two unobtrusive pulses overlap in time. Shared portions before
-        # the fork are drawn only once instead of doubling their brightness.
-        for offset in (0.,period/2):
-            distance=(travelled+offset)%period-16
+        for i in range(6,-1,-1):
+            x=front-i*5.
             for route in self._routes:
-                length=route[0]
-                for i in range(6,-1,-1):
-                    d=distance-i*5.
-                    if not 0<=d<=length:
-                        continue
-                    point=self._point(route,d)
-                    marker=(round(point.x()*2),round(point.y()*2),i,offset)
-                    if marker in seen:
-                        continue
-                    seen.add(marker)
-                    fade=_smoothstep(min(d/23,(length-d)/23))
-                    if i:
-                        fade*=.43*((7-i)/7)**1.5
-                    if fade>.003:
-                        particles.append((point,self._tail if i else self._head,fade))
+                xs=route[0]
+                if not xs[0]<=x<=xs[-1]:
+                    continue
+                point=self._point(route,x)
+                marker=(round(x*2),round(point.y()*2),i)
+                if marker in seen:
+                    continue
+                seen.add(marker)
+                fade=_smoothstep(min((x-xs[0])/23,(xs[-1]-x)/23))
+                if i:
+                    fade*=.43*((7-i)/7)**1.5
+                if fade>.003:
+                    particles.append((point,self._tail if i else self._head,fade))
         return particles
 
     @staticmethod
@@ -672,11 +674,14 @@ class StartScreen(QWidget):
             button.setEnabled(enabled)
         self.recent_list.setEnabled(enabled)
         self.favorite_list.setEnabled(enabled)
-        self._busy_label.setVisible(not enabled)
-        self._graph.set_loading(not enabled)
         self._sync_menu()
         self._update_actions(False)
         self._update_actions(True)
+
+    def set_opening(self, opening):
+        """Progress belongs only to an actual repository opening, not a row probe."""
+        self._busy_label.setVisible(opening)
+        self._graph.set_loading(opening)
 
     def _update_layout(self):
         self._last_box.setVisible(self._has_recent)
@@ -797,7 +802,7 @@ class StartScreen(QWidget):
                 item = QListWidgetItem(_repository_label(path))
                 item.setData(_ROLE,path)
                 item.setData(_STAR_ROLE,self._favorites_by_path.get(normalize_path_key(path)))
-                item.setToolTip(_display(path))
+                item.setData(Qt.ItemDataRole.AccessibleDescriptionRole,_display(path))
                 self.recent_list.addItem(item)
                 if path == selected:
                     self.recent_list.setCurrentItem(item)
@@ -828,7 +833,9 @@ class StartScreen(QWidget):
                 item.setData(_ROLE,entry)
                 item.setData(_STAR_ROLE,entry)
                 item.setData(_WARN_ROLE,bool(reason))
-                item.setToolTip(path+"\n"+reason if reason else path)
+                item.setData(Qt.ItemDataRole.AccessibleDescriptionRole,path)
+                if reason:
+                    item.setToolTip(reason)
                 self.favorite_list.addItem(item)
                 if entry == selected:
                     self.favorite_list.setCurrentItem(item)

@@ -1426,6 +1426,7 @@ class MainWindow(QMainWindow):
 
     def _on_clone_failed(self, failure: TaskFailure) -> None:
         self.start_screen.set_open_enabled(True)
+        self.start_screen.set_opening(False)
         self.statusBar().showMessage("Не удалось клонировать репозиторий.")
         if self._clone_dialog is not None:
             self._clone_dialog.clone_failed(failure.exception)
@@ -1997,6 +1998,7 @@ class MainWindow(QMainWindow):
         self._stop_initial_workspace_wait()
         self.stack.setCurrentWidget(self.workspace_page)
         self.start_screen.set_open_enabled(True)
+        self.start_screen.set_opening(False)
         self.initial_workspace_ready.emit()
 
     def _on_repository_opening(self, path: str) -> None:
@@ -2046,6 +2048,7 @@ class MainWindow(QMainWindow):
         self.workspace_page.clear()
         self.stack.setCurrentWidget(self.start_screen)
         self.start_screen.set_open_enabled(False)
+        self.start_screen.set_opening(True)
         self.statusBar().showMessage(f"Открытие репозитория: {path}…")
 
     def _on_repository_opened(self, repository: Repository) -> None:
@@ -2066,11 +2069,13 @@ class MainWindow(QMainWindow):
             self.stack.layout().setStackingMode(QStackedLayout.StackingMode.StackAll)
             self.start_screen.raise_()
             self.start_screen.set_open_enabled(False)
+            self.start_screen.set_opening(True)
             if self._tab_host is not None:
                 self._tab_host._sync_open_controls()
         else:
             self.stack.setCurrentWidget(self.workspace_page)
             self.start_screen.set_open_enabled(True)
+            self.start_screen.set_opening(False)
         # Недавние обновляются первыми: это заодно чистит положения графов,
         # выпавших из списка, после чего читаем положение текущего репозитория.
         self._remember_recent_repository(self._current_repository_path)
@@ -2095,6 +2100,7 @@ class MainWindow(QMainWindow):
         """Подтверждает непустую/отсутствующую папку либо показывает отказ."""
         self.stack.setCurrentWidget(self.start_screen)
         self.start_screen.set_open_enabled(True)
+        self.start_screen.set_opening(False)
         error = failure.exception
         if isinstance(error, InitConfirmationRequiredError):
             self.statusBar().showMessage("Ожидание подтверждения создания репозитория…")
@@ -2140,6 +2146,7 @@ class MainWindow(QMainWindow):
     def _on_open_failed(self, failure: TaskFailure) -> None:
         self.stack.setCurrentWidget(self.start_screen)
         self.start_screen.set_open_enabled(True)
+        self.start_screen.set_opening(False)
         self._operation_state = None
         self.operation_dialog.set_snapshot(None, ())
         self.statusBar().showMessage("Не удалось открыть репозиторий.")
@@ -2200,6 +2207,7 @@ class MainWindow(QMainWindow):
         self.workspace_page.clear()
         self.stack.setCurrentWidget(self.start_screen)
         self.start_screen.set_open_enabled(True)
+        self.start_screen.set_opening(False)
         self.setWindowTitle(_WINDOW_TITLE)
         self.statusBar().showMessage("Репозиторий закрыт.")
 
@@ -2391,12 +2399,14 @@ class MainWindow(QMainWindow):
             self._controller.close_repository()
             if self._controller.repository is None:
                 self.start_screen.set_open_enabled(True)
+                self.start_screen.set_opening(False)
                 self.initial_workspace_failed.emit()
             else:
                 # A finishing Init/Clone write cannot be cancelled by closing
                 # its view. Keep the existing retryable workspace/error path.
                 self.stack.setCurrentWidget(self.workspace_page)
                 self.start_screen.set_open_enabled(True)
+                self.start_screen.set_opening(False)
                 self.initial_workspace_ready.emit()
         self._show_error("Не удалось загрузить историю", failure.exception)
 

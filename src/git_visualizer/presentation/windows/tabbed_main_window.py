@@ -72,6 +72,7 @@ class TabbedMainWindow(QMainWindow):
         self._retired: list[RepositoryPane] = []
         self._pending_closes: set[RepositoryPane] = set()
         self._pending_open = False
+        self._pending_repository_open = False
         self._deferred_first_drop = None
         self._drop_progress: DropProgress | None = None
         self._drop_feedback = ""
@@ -154,7 +155,7 @@ class TabbedMainWindow(QMainWindow):
 
     def _position_start_chrome(self):
         if hasattr(self,"_start_chrome") and self.centralWidget() is not None:
-            self._start_chrome.move(max(8,self.centralWidget().width()-self._start_chrome.width()-8),5)
+            self._start_chrome.move(max(4,self.centralWidget().width()-self._start_chrome.width()-4),0)
             self._start_chrome.raise_()
 
     def resizeEvent(self,event):
@@ -682,6 +683,7 @@ class TabbedMainWindow(QMainWindow):
         # being opened from Recents or the normal folder picker instead.
         favorite = favorite or self._settings.favorite_for_path(path)
         self._pending_open = True
+        self._pending_repository_open = True
         self._sync_open_controls()
         self._active.statusBar().showMessage(f"Проверка репозитория: {path}…")
 
@@ -705,11 +707,17 @@ class TabbedMainWindow(QMainWindow):
                 return
             # Keep the pre-existing picker/Init-offer lifecycle intact.
             if drop is None:
-                self._finish_open()
                 if failed:
+                    self._finish_open()
                     self._candidate_failed(result, favorite=favorite)
                 else:
-                    self._candidate_ready(result, favorite=favorite)
+                    # Keep one continuous pending animation across the
+                    # probe -> adopted repository -> first graph transition.
+                    # Clearing pending before adoption restarted the pulse.
+                    try:
+                        self._candidate_ready(result, favorite=favorite)
+                    finally:
+                        self._finish_open()
                 return
             try:
                 if failed:
@@ -737,11 +745,17 @@ class TabbedMainWindow(QMainWindow):
         enabled = not (self._waiting_for_first_workspace() or self._pending_open or self.drop_in_progress or self._closing_requested)
         self.plus_button.setEnabled(enabled)
         if self._start_pane and not self._closing_requested:
-            self._start_pane.start_screen.set_open_enabled(enabled)
+            start=self._start_pane.start_screen
+            start.set_open_enabled(enabled)
+            # Favorite identity checks can reserve the same probe without
+            # looking like an opening or showing any routine progress text.
+            start.set_opening(self._active is self._start_pane and
+                              (self._pending_repository_open or self._waiting_for_first_workspace()))
         self.action_registry.sync()
 
     def _finish_open(self) -> None:
         self._pending_open = False
+        self._pending_repository_open = False
         self._sync_open_controls()
 
     def _candidate_ready(self, result: OpenedRepository, *, favorite: FavoriteRepository | None = None):
