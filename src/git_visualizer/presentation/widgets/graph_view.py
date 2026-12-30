@@ -314,6 +314,8 @@ class GraphView(QGraphicsView):
 
     def refresh_appearance(self):
         self.setBackgroundBrush(QBrush(QColor(colors()["canvas"])))
+        if self._overview_item is not None:
+            self._overview_item.refresh_appearance()
         self.viewport().update()
         self.mini_map.update()
 
@@ -1808,7 +1810,6 @@ class _CommitNodeItem(QGraphicsItem):
         self._radius = NODE_RADIUS + (MERGE_RADIUS_BONUS if is_merge else 0.0)
         # Перья и кисти не меняются за время жизни элемента: создавать их на
         # каждый кадр дорого, когда элементов тысячи.
-        self._selection_pen = QPen(QColor("#8777ee"), 2.0)
         self._compare_base_pen = QPen(
             QColor(COMPARE_BASE_COLOR), COMPARE_BASE_RING_WIDTH
         )
@@ -2058,7 +2059,7 @@ class _GraphOverviewItem(QGraphicsItem):
 
         self._head_pen = QPen(QColor("#ffffff"), 2.0)
         self._head_pen.setCosmetic(True)
-        self._selection_pen = QPen(QColor("#8777ee"), 2.0)
+        self._selection_pen = QPen(QColor(colors()["accent"]), 2.0)
         self._selection_pen.setCosmetic(True)
         self._compare_base_pen = QPen(QColor(COMPARE_BASE_COLOR), 2.0)
         self._compare_base_pen.setCosmetic(True)
@@ -2090,6 +2091,10 @@ class _GraphOverviewItem(QGraphicsItem):
             # координатах сцены меняется вместе с масштабом.
             self.prepareGeometryChange()
             self._zoom = zoom
+        self.update()
+
+    def refresh_appearance(self) -> None:
+        self._selection_pen.setColor(QColor(colors()["accent"]))
         self.update()
 
     def set_selection(self, position: QPointF | None) -> None:

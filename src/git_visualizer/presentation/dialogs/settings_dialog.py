@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QPalette
+from PySide6.QtCore import QPointF, QSize, Qt
+from PySide6.QtGui import QColor, QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -14,13 +14,13 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
-    QSpinBox,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from git_visualizer.domain.models.auto_fetch import FETCH_INTERVALS, DEFAULT_FETCH_INTERVAL
+from git_visualizer.presentation.accent import ACCENTS, DEFAULT_ACCENT, accent_color, normalize_accent
 from git_visualizer.presentation.settings import (
     HISTORY_LIMIT_STEP,
     MAX_HISTORY_LIMIT,
@@ -28,7 +28,21 @@ from git_visualizer.presentation.settings import (
 )
 from git_visualizer.presentation.theme import toned_style
 from git_visualizer.presentation.widgets.setting_switch import SettingSwitch
+from git_visualizer.presentation.widgets.quiet_inputs import QuietComboBox, QuietSpinBox
 from git_visualizer.presentation.widgets.window_style import large_dialog_layout, style_title
+
+
+def _accent_swatch(accent, theme):
+    pm = QPixmap(32,32)
+    pm.setDevicePixelRatio(2)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(accent_color(accent,theme)))
+    p.drawEllipse(QPointF(8,8),6,6)
+    p.end()
+    return QIcon(pm)
 
 
 def _page(parent, name, title):
@@ -67,6 +81,7 @@ class SettingsDialog(QDialog):
         *,
         history_limit: int,
         theme: str = "light",
+        accent: str = DEFAULT_ACCENT,
         auto_refresh_enabled: bool = True,
         auto_fetch_remotes: tuple[str, ...] | None = None,
         auto_fetch_record=None,
@@ -118,7 +133,7 @@ class SettingsDialog(QDialog):
         hint.setWordWrap(True)
         toned_style(hint, "color: #475569;")
 
-        self.history_limit_spin = QSpinBox(general)
+        self.history_limit_spin = QuietSpinBox(general)
         self.history_limit_spin.setObjectName("history_limit_spin")
         self.history_limit_spin.setRange(MIN_HISTORY_LIMIT, MAX_HISTORY_LIMIT)
         self.history_limit_spin.setSingleStep(HISTORY_LIMIT_STEP)
@@ -167,7 +182,7 @@ class SettingsDialog(QDialog):
         toned_style(self.auto_fetch_status, "color: #475569;")
         options.addWidget(self.auto_fetch_status)
 
-        self.auto_fetch_remote = QComboBox(self.auto_fetch_options)
+        self.auto_fetch_remote = QuietComboBox(self.auto_fetch_options)
         self.auto_fetch_remote.setObjectName("auto_fetch_remote")
         self.auto_fetch_remote.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.auto_fetch_remote.setMinimumContentsLength(12)
@@ -179,7 +194,7 @@ class SettingsDialog(QDialog):
         elif "origin" in remotes:
             self.auto_fetch_remote.setCurrentText("origin")
 
-        self.auto_fetch_interval = QComboBox(self.auto_fetch_options)
+        self.auto_fetch_interval = QuietComboBox(self.auto_fetch_options)
         self.auto_fetch_interval.setObjectName("auto_fetch_interval")
         for interval in FETCH_INTERVALS:
             self.auto_fetch_interval.addItem(f"{interval} мин", interval)
@@ -214,7 +229,7 @@ class SettingsDialog(QDialog):
         appearance_title = QLabel("Тема интерфейса", appearance)
         style_title(appearance_title)
         appearance_layout.addWidget(appearance_title)
-        self.theme_combo = QComboBox(appearance)
+        self.theme_combo = QuietComboBox(appearance)
         self.theme_combo.setObjectName("appearance_theme")
         self.theme_combo.addItem("Светлая", "light")
         self.theme_combo.addItem("Тёмная", "dark")
@@ -222,7 +237,21 @@ class SettingsDialog(QDialog):
         self.theme_combo.setMaximumWidth(220)
         appearance_title.setBuddy(self.theme_combo)
         appearance_layout.addWidget(self.theme_combo)
-        theme_hint = QLabel("Тема применяется после сохранения без перезапуска приложения.", appearance)
+        accent_title = QLabel("Цвет акцента", appearance)
+        style_title(accent_title)
+        appearance_layout.addWidget(accent_title)
+        self.accent_combo = QuietComboBox(appearance)
+        self.accent_combo.setObjectName("appearance_accent")
+        self.accent_combo.setIconSize(QSize(16,16))
+        self.accent_combo.setMaximumWidth(220)
+        for key,(title,_,_) in ACCENTS.items():
+            self.accent_combo.addItem(_accent_swatch(key,theme),title,key)
+        self.accent_combo.setCurrentIndex(self.accent_combo.findData(normalize_accent(accent)))
+        accent_title.setBuddy(self.accent_combo)
+        appearance_layout.addWidget(self.accent_combo)
+        self.theme_combo.currentIndexChanged.connect(self._refresh_accent_swatches)
+        theme_hint = QLabel("Тема и цвет акцента применяются после сохранения без перезапуска. "
+                            "Цвета дорожек Git остаются прежними.", appearance)
         theme_hint.setWordWrap(True)
         toned_style(theme_hint, "color: #475569;")
         appearance_layout.addWidget(theme_hint)
@@ -242,19 +271,29 @@ class SettingsDialog(QDialog):
         sections = QHBoxLayout()
         sections.setSpacing(14)
         sections.addWidget(sidebar)
+        divider = QFrame(self)
+        divider.setObjectName("settings_divider")
+        divider.setFixedWidth(1)
+        divider.setFrameShape(QFrame.Shape.NoFrame)
+        sections.addWidget(divider)
         sections.addWidget(self.pages, 1)
         layout.addLayout(sections, 1)
         layout.addWidget(buttons)
         for first, second in zip(
             (self.general_button, self.appearance_button, self.history_limit_spin,
              self.auto_refresh_check, self.auto_fetch_check, self.auto_fetch_remote,
-             self.auto_fetch_interval, self.auto_fetch_resume, self.theme_combo, save),
+             self.auto_fetch_interval, self.auto_fetch_resume, self.theme_combo, self.accent_combo, save),
             (self.appearance_button, self.history_limit_spin, self.auto_refresh_check,
              self.auto_fetch_check, self.auto_fetch_remote, self.auto_fetch_interval,
-             self.auto_fetch_resume, self.theme_combo, save, cancel),
+             self.auto_fetch_resume, self.theme_combo, self.accent_combo, save, cancel),
         ):
             self.setTabOrder(first, second)
         self.general_button.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _refresh_accent_swatches(self):
+        for index in range(self.accent_combo.count()):
+            self.accent_combo.setItemIcon(index, _accent_swatch(
+                self.accent_combo.itemData(index), self.theme_combo.currentData()))
 
     def _select_page(self, index):
         self.general_button.setChecked(index == 0)

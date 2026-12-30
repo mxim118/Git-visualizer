@@ -79,7 +79,7 @@ def build_main_window(settings: AppSettings | None = None) -> TabbedMainWindow:
     """One pool and shared Git process runner for all repository contexts."""
     from git_visualizer.presentation.theme import apply_theme
     settings = settings or AppSettings.from_default()
-    apply_theme(settings.theme())
+    apply_theme(settings.theme(), settings.accent())
     tasks = TaskRunner()
     git = GitRunner()
     window = TabbedMainWindow(

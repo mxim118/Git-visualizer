@@ -1,8 +1,10 @@
 """Application-wide appearance. No repository reads or model recreation on theme changes."""
 import re
+from functools import lru_cache
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QApplication
 from git_visualizer.presentation.typography import mono_family
+from git_visualizer.presentation.accent import DEFAULT_ACCENT, accent_color, mix_color, normalize_accent
 
 LIGHT = dict(canvas="#f7f7ff", surface="#ffffff", raised="#f1f0fa", text="#19182b",
              muted="#55536d", line="#cac7de", accent="#5744c8", hover="#e9e5ff",
@@ -22,9 +24,30 @@ DARK = dict(canvas="#10101b", surface="#181824", raised="#212030", text="#eeedf7
             scroll_pressed="#a697ff")
 
 
+@lru_cache(maxsize=12)
+def palette_for(theme, accent=DEFAULT_ACCENT):
+    """One cached palette per approved theme/accent pair, not per paint call."""
+    dark = theme == "dark"
+    base = DARK if dark else LIGHT
+    accent = normalize_accent(accent)
+    if accent == DEFAULT_ACCENT:
+        return {**base, "accent_highlight": "#c7b9ff" if dark else "#7856df"}
+    rgb = accent_color(accent, theme)
+    blend = base["raised"] if dark else base["surface"]
+    hover, selected, focused = (.17,.27,.33) if dark else (.11,.19,.26)
+    return {**base, "accent": rgb,
+            "hover": mix_color(blend,rgb,hover),
+            "selected": mix_color(blend,rgb,selected),
+            "selected_focus": mix_color(blend,rgb,focused),
+            "scroll_pressed": rgb,
+            "accent_highlight": mix_color(rgb,"#ffffff",.25 if dark else .12)}
+
+
 def colors():
     app = QApplication.instance()
-    return DARK if app is not None and app.property("gitVisualTheme") == "dark" else LIGHT
+    theme = "dark" if app is not None and app.property("gitVisualTheme") == "dark" else "light"
+    accent = normalize_accent(app.property("gitVisualAccent") if app is not None else None)
+    return palette_for(theme, accent)
 
 
 _LEGACY_ROLES = {
@@ -53,15 +76,17 @@ def toned_style(widget, template):
     widget.setStyleSheet(_HEX.sub(resolve,template))
 
 
-def apply_theme(name):
+def apply_theme(name, accent=None):
     """Apply one palette without replacing windows, resetting data or initiating a refresh."""
     app = QApplication.instance()
     if app is None:
         return
     name = "dark" if name == "dark" else "light"
-    if app.property("gitVisualTheme") == name:
+    accent = normalize_accent(app.property("gitVisualAccent") if accent is None else accent)
+    if app.property("gitVisualTheme") == name and app.property("gitVisualAccent") == accent:
         return
     app.setProperty("gitVisualTheme", name)
+    app.setProperty("gitVisualAccent", accent)
     c = {**colors(), "mono_family": mono_family(), "body_family": app.font().family()}
     palette = QPalette()
     for role, token in (
@@ -88,6 +113,21 @@ def apply_theme(name):
         QCheckBox, QRadioButton { outline: none; border-radius: 4px; }
         QCheckBox:enabled:hover, QCheckBox:enabled:focus, QRadioButton:enabled:hover, QRadioButton:enabled:focus {
             background: %(hover)s; }
+        QCheckBox[settingSwitch="true"], QCheckBox[settingSwitch="true"]:hover,
+        QCheckBox[settingSwitch="true"]:focus { background: transparent; }
+        QComboBox[quietArrow="true"], QSpinBox[quietArrow="true"] { padding-right: 26px; }
+        QComboBox[quietArrow="true"]:focus, QSpinBox[quietArrow="true"]:focus { border-color: %(accent)s; }
+        QComboBox[quietArrow="true"]::drop-down, QSpinBox[quietArrow="true"]::up-button,
+        QSpinBox[quietArrow="true"]::down-button { background: transparent; border: none; width: 24px; }
+        QComboBox[quietArrow="true"]::down-arrow, QSpinBox[quietArrow="true"]::up-arrow,
+        QSpinBox[quietArrow="true"]::down-arrow { image: none; width: 0; height: 0; }
+        QSpinBox[quietArrow="true"]::up-button { subcontrol-origin: border; subcontrol-position: top right; }
+        QSpinBox[quietArrow="true"]::down-button { subcontrol-origin: border; subcontrol-position: bottom right; }
+        QComboBox QAbstractItemView { background: %(surface)s; color: %(text)s;
+            selection-background-color: %(selected)s; selection-color: %(text)s; outline: 0;
+            border: 1px solid %(line)s; }
+        QComboBox QAbstractItemView::item:selected { background: %(selected)s; color: %(text)s; }
+        QComboBox QAbstractItemView::item:hover { background: %(hover)s; color: %(text)s; }
         QLabel[typographyRole="heading"], QLabel[typographyRole="hash"] {
             font-family: "%(mono_family)s"; font-weight: 600; }
         QTabBar#repository_tabs { font-family: "%(mono_family)s"; font-weight: 500; }
@@ -186,14 +226,16 @@ def apply_theme(name):
         QLineEdit#branches_filter:focus { background: %(hover)s; border: none; }
         QTreeWidget#branches_tree, QTreeWidget#branches_tree:focus {
             background: %(surface)s; color: %(text)s; border: none; outline: 0;
-            selection-background-color: %(selected)s; selection-color: %(text)s; }
-        QTreeWidget#branches_tree::item { padding: 3px 4px; border: none; border-radius: 4px; }
-        QTreeWidget#branches_tree::item:hover { background: %(hover)s; color: %(text)s; }
-        QTreeWidget#branches_tree::item:selected, QTreeWidget#branches_tree::item:selected:hover {
-            background: %(selected)s; color: %(text)s; border: none; }
-        QTreeWidget#branches_tree::item:selected:focus { background: %(selected_focus)s; color: %(text)s; }
-        QTreeWidget#branches_tree::branch { background: transparent; }
-        #settings_sidebar, #settings_fetch_options { background: %(raised)s; border-radius: 8px; }
+            selection-background-color: transparent; selection-color: %(text)s;
+            alternate-background-color: %(surface)s; }
+        /* _BranchesTree.drawRow paints the sole full-width background. */
+        QTreeWidget#branches_tree::item, QTreeWidget#branches_tree::item:hover,
+        QTreeWidget#branches_tree::item:selected, QTreeWidget#branches_tree::item:selected:focus {
+            padding: 3px 4px; background: transparent; border: none; border-radius: 0; }
+        QTreeWidget#branches_tree::branch, QTreeWidget#branches_tree::branch:selected,
+        QTreeWidget#branches_tree::branch:hover { background: transparent; border: none; }
+        #settings_sidebar, #settings_fetch_options { background: %(canvas)s; border: none; }
+        #settings_divider { background: %(grid)s; border: none; }
         QPushButton[settingsSection="true"] { background: transparent; border: 0; padding: 8px 10px;
             text-align: left; }
         QPushButton[settingsSection="true"]:enabled:hover, QPushButton[settingsSection="true"]:enabled:focus {

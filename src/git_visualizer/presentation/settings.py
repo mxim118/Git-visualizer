@@ -22,6 +22,7 @@ import os
 from collections.abc import Iterable, Sequence
 
 from PySide6.QtCore import QByteArray, QSettings
+from git_visualizer.presentation.accent import DEFAULT_ACCENT, normalize_accent
 
 from git_visualizer.application.services.history_service import DEFAULT_HISTORY_LIMIT
 from git_visualizer.domain.models.favorite_repository import (
@@ -51,6 +52,8 @@ _KEY_WINDOW_GEOMETRY = "window/geometry"
 _KEY_MAIN_SPLITTER_STATE = "window/main_splitter_state"
 _KEY_BODY_SPLITTER_STATE = "window/body_splitter_state"
 _KEY_HISTORY_LIMIT = "history/limit"
+_KEY_APPEARANCE_THEME = "appearance/theme"
+_KEY_APPEARANCE_ACCENT = "appearance/accent"
 
 SETTINGS_KEYS = (
     _KEY_RECENT_REPOSITORIES,
@@ -59,6 +62,8 @@ SETTINGS_KEYS = (
     _KEY_MAIN_SPLITTER_STATE,
     _KEY_BODY_SPLITTER_STATE,
     _KEY_HISTORY_LIMIT,
+    _KEY_APPEARANCE_THEME,
+    _KEY_APPEARANCE_ACCENT,
 )
 
 # Группа с положениями графа: graph_views/<sha1 пути>/path|zoom|center_x|center_y.
@@ -183,11 +188,17 @@ class AppSettings:
     # --- недавние репозитории ---
 
     def theme(self) -> str:
-        value = self._settings.value("appearance/theme", "light")
+        value = self._settings.value(_KEY_APPEARANCE_THEME, "light")
         return "dark" if value == "dark" else "light"
 
     def set_theme(self, value: str) -> None:
-        self._settings.setValue("appearance/theme", "dark" if value == "dark" else "light")
+        self._settings.setValue(_KEY_APPEARANCE_THEME, "dark" if value == "dark" else "light")
+
+    def accent(self) -> str:
+        return normalize_accent(self._settings.value(_KEY_APPEARANCE_ACCENT, DEFAULT_ACCENT))
+
+    def set_accent(self, value: str) -> None:
+        self._settings.setValue(_KEY_APPEARANCE_ACCENT, normalize_accent(value))
 
     def auto_refresh_enabled(self) -> bool:
         return self._settings.value('autoRefresh/enabled', True, type=bool)

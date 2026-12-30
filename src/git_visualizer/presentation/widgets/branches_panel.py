@@ -34,7 +34,7 @@ from functools import lru_cache
 
 from git_visualizer.presentation.widgets.action_menu import ActionMenu, paint_icon
 from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QAction, QColor, QIcon, QPen, QPainter, QPixmap
+from PySide6.QtGui import QAction, QBrush, QColor, QIcon, QPen, QPainter, QPixmap
 from git_visualizer.presentation.theme import colors
 from git_visualizer.presentation.typography import mono_font
 from PySide6.QtWidgets import (
@@ -44,6 +44,8 @@ from PySide6.QtWidgets import (
     QLabel,
     QMenu,
     QPushButton,
+    QStyle,
+    QStyleOptionViewItem,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -89,7 +91,32 @@ def _branch_icon(color: str, local: bool) -> QIcon:
 
 
 class _BranchesTree(QTreeWidget):
-    """Native tree interaction with a quiet, theme-aware expand/collapse glyph."""
+    """Native tree interaction with one continuous selection background per row."""
+
+    def drawRow(self, painter, option, index):  # noqa: N802
+        state = option.state
+        selectable = bool(index.flags() & Qt.ItemFlag.ItemIsSelectable)
+        selected = selectable and self.selectionModel().isSelected(index)
+        hovered = selectable and bool(state & QStyle.StateFlag.State_MouseOver)
+        if selected or hovered:
+            c = colors()
+            token = ("selected_focus" if self.hasFocus() or hovered else "selected") if selected else "hover"
+            row = QRectF(option.rect)
+            row.setLeft(1)
+            row.setRight(self.viewport().width()-1)
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(c[token]))
+            painter.drawRoundedRect(row,4,4)
+            painter.restore()
+        # The base draws the content and native tree interactions, never a
+        # second item/indentation highlight or a dotted focus frame.
+        opt = QStyleOptionViewItem(option)
+        opt.state &= ~(QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_MouseOver |
+                       QStyle.StateFlag.State_HasFocus | QStyle.StateFlag.State_KeyboardFocusChange)
+        opt.backgroundBrush = QBrush(Qt.BrushStyle.NoBrush)
+        super().drawRow(painter,opt,index)
 
     def drawBranches(self, painter, rect, index):  # noqa: N802
         if not self.model().hasChildren(index):
@@ -183,6 +210,8 @@ class BranchesPanel(QWidget):
         self.tree.setHeaderHidden(True)
         self.tree.setRootIsDecorated(True)
         self.tree.setSelectionMode(QTreeWidget.SelectionMode.SingleSelection)
+        self.tree.setSelectionBehavior(QTreeWidget.SelectionBehavior.SelectRows)
+        self.tree.setAlternatingRowColors(False)
         self.tree.setUniformRowHeights(True)
         self.tree.setIconSize(QSize(16,16))
         self.tree.setMouseTracking(True)

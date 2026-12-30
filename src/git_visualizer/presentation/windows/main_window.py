@@ -1505,7 +1505,8 @@ class MainWindow(QMainWindow):
         fetch_context = (self._tab_host.auto_fetch_coordinator.settings_context(self)
                          if self._tab_host is not None else {})
         dialog = SettingsDialog(history_limit=self._settings.history_limit(), parent=self,
-                                theme=self._settings.theme(), auto_refresh_enabled=self._settings.auto_refresh_enabled(),
+                                theme=self._settings.theme(), accent=self._settings.accent(),
+                                auto_refresh_enabled=self._settings.auto_refresh_enabled(),
                                 **fetch_context)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
@@ -1513,7 +1514,8 @@ class MainWindow(QMainWindow):
         enabled = dialog.auto_refresh_enabled()
         self._settings.set_auto_refresh_enabled(enabled)
         self._settings.set_theme(dialog.theme_combo.currentData())
-        apply_theme(self._settings.theme())
+        self._settings.set_accent(dialog.accent_combo.currentData())
+        apply_theme(self._settings.theme(), self._settings.accent())
         self._settings.sync()
         if self._tab_host is not None:
             self._tab_host.refresh_coordinator.set_enabled(enabled)

@@ -1,7 +1,7 @@
 """An ordinary accessible QCheckBox with a compact themed switch indicator."""
 
-from PySide6.QtCore import QEvent, QRect, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt
+from PySide6.QtGui import QColor, QCursor, QPainter
 from PySide6.QtWidgets import QCheckBox, QSizePolicy
 
 from git_visualizer.presentation.theme import colors
@@ -20,7 +20,9 @@ class SettingSwitch(QCheckBox):
         policy = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         policy.setHeightForWidth(True)
         self.setSizePolicy(policy)
+        self.setProperty("settingSwitch", True)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self.setMouseTracking(True)
 
     def hasHeightForWidth(self):  # noqa: N802
         return True
@@ -45,7 +47,7 @@ class SettingSwitch(QCheckBox):
 
     def event(self, event):
         result = super().event(event)
-        if event.type() in (QEvent.Type.HoverEnter, QEvent.Type.HoverLeave,
+        if event.type() in (QEvent.Type.HoverEnter, QEvent.Type.HoverMove, QEvent.Type.HoverLeave,
                             QEvent.Type.FocusIn, QEvent.Type.FocusOut):
             self.update()
         return result
@@ -55,14 +57,19 @@ class SettingSwitch(QCheckBox):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         enabled = self.isEnabled()
-        highlighted = enabled and (self.underMouse() or self.hasFocus() or self.isDown())
-        p.setPen(Qt.PenStyle.NoPen)
-        if highlighted:
-            p.setBrush(QColor(c["selected" if self.isDown() else "hover"]))
-            p.drawRoundedRect(QRectF(self.rect()), 6, 6)
         track = QRectF(self.width()-self.PADDING-self.TRACK_WIDTH,
                        (self.height()-self.TRACK_HEIGHT)/2,
                        self.TRACK_WIDTH, self.TRACK_HEIGHT)
+        # Only the small track reacts to hover or keyboard focus. The label
+        # and the full-width row never get a highlighted background.
+        hovered = self.underMouse() and track.adjusted(-3,-3,3,3).contains(
+            QPointF(self.mapFromGlobal(QCursor.pos())))
+        highlighted = enabled and (hovered or self.hasFocus() or self.isDown())
+        p.setPen(Qt.PenStyle.NoPen)
+        if highlighted:
+            p.setBrush(QColor(c["selected_focus" if self.isDown() else "hover"]))
+            halo = track.adjusted(-3,-3,3,3)
+            p.drawRoundedRect(halo, halo.height()/2, halo.height()/2)
         fill = c["accent" if self.isChecked() else "scroll_thumb"] if enabled else c["line"]
         p.setBrush(QColor(fill))
         p.drawRoundedRect(track, self.TRACK_HEIGHT/2, self.TRACK_HEIGHT/2)

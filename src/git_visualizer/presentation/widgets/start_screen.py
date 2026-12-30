@@ -350,7 +350,7 @@ class _StartGraph(QWidget):
         card=self.parentWidget()
         c=colors()
         dpr=self.devicePixelRatioF()
-        key=(self.width(),self.height(),self.x(),self.y(),card.width(),card.height(),dpr,c["canvas"])
+        key=(self.width(),self.height(),self.x(),self.y(),card.width(),card.height(),dpr,c["canvas"],c["accent"])
         if key==self._cache_key and self._static is not None:
             return
         self._cache_key=key
@@ -368,7 +368,7 @@ class _StartGraph(QWidget):
         pts=[QPointF(x,y),QPointF(x+.24*span,y),QPointF(x+.46*span,y-dy),
              QPointF(x+.79*span,y-dy),QPointF(x+.72*span,y),QPointF(x+span,y)]
         accent=QColor(c["accent"])
-        highlight=QColor("#c7b9ff" if c["canvas"]=="#10101b" else "#7856df")
+        highlight=QColor(c["accent_highlight"])
         branch=QPainterPath(pts[1])
         gap=pts[2].x()-pts[1].x()
         branch.cubicTo(QPointF(pts[1].x()+gap*.58,pts[1].y()),
