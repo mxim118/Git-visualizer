@@ -11,6 +11,7 @@ Presentation после фоновых задач Application. Вкладка п
 from __future__ import annotations
 
 from git_visualizer.presentation.theme import toned_style
+from git_visualizer.presentation.widgets.shimmer_label import ShimmerLabel
 
 from collections.abc import Sequence
 
@@ -170,7 +171,7 @@ class StashPanel(QWidget):
         actions.addWidget(self.drop_button)
         actions.addStretch(1)
 
-        self.status_label = QLabel(self)
+        self.status_label = ShimmerLabel(self)
         self.status_label.setObjectName("stash_status")
         toned_style(self.status_label, "color: #64748b;")
         self.status_label.setWordWrap(True)
@@ -238,7 +239,7 @@ class StashPanel(QWidget):
         self._loaded = False
         self._loading = True
         self._replace_tree(text=_LOADING_TEXT)
-        self.status_label.setText(_LOADING_TEXT)
+        self.status_label.start_loading(_LOADING_TEXT,"Читаем записи Stash","Ждём ответ Git")
         self._update_actions()
 
     def set_entries(self, entries: Sequence[StashEntry]) -> None:
@@ -252,6 +253,7 @@ class StashPanel(QWidget):
         self._entries = tuple(entries)
         self._loaded = True
         self._loading = False
+        self.status_label.stop_loading()
         self._selected = None
         self._replace_tree(entries=self._entries)
         if selected_hash is not None:
@@ -278,7 +280,7 @@ class StashPanel(QWidget):
         """Блокирует действия, пока Application выполняет операцию со Stash."""
         self._busy = busy
         if busy:
-            self.status_label.setText(_BUSY_TEXT)
+            self.status_label.start_loading(_BUSY_TEXT,"Выполняем операцию Stash","Ждём ответ Git")
         elif self.status_label.text() == _BUSY_TEXT:
             self.status_label.setText("")
         self._update_actions()

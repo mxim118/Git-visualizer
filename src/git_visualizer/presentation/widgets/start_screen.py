@@ -7,6 +7,7 @@ from math import cos, sin, pi, ceil
 from pathlib import PureWindowsPath
 
 from git_visualizer.presentation.widgets.action_menu import ActionMenu
+from git_visualizer.presentation.widgets.shimmer_label import ShimmerLabel
 from PySide6.QtCore import QElapsedTimer, QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal, QSignalBlocker
 from PySide6.QtGui import (
     QAction, QBrush, QColor, QFont, QFontMetrics, QIcon, QKeySequence,
@@ -675,7 +676,7 @@ class StartScreen(QWidget):
         self.git_status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.git_status_label.setWordWrap(True)
         self.git_status_label.hide()
-        self._busy_label = QLabel("Проверка репозитория…",self._content)
+        self._busy_label = ShimmerLabel("Проверка репозитория…",self._content)
         self._busy_label.hide()
         toned_style(self._busy_label,"color: #64748b;")
 
@@ -766,8 +767,16 @@ class StartScreen(QWidget):
 
     def set_opening(self, opening):
         """Progress belongs only to an actual repository opening, not a row probe."""
+        if opening and not self._busy_label.loading:
+            self._busy_label.start_loading("Проверка репозитория…","Проверяем репозиторий","Ждём ответ Git")
+        elif not opening:
+            self._busy_label.setText("Проверка репозитория…")
         self._busy_label.setVisible(opening)
         self._graph.set_loading(opening)
+
+    def set_opening_stage(self, status, *phases):
+        if self._busy_label.loading:
+            self._busy_label.start_loading(status,status,*phases)
 
     def _update_layout(self):
         self._last_box.setVisible(self._has_recent)

@@ -180,6 +180,25 @@ def test_remote_result_survives_busy_cycle(qt_app) -> None:
     assert bar.remote_status_label.isHidden()
 
 
+def test_transient_remote_status_is_cancelled_by_new_progress(qt_app) -> None:
+    bar = TopBar()
+    try:
+        bar.set_busy(True,phrases=("Читаем историю","Ждём ответ Git"))
+        assert bar.status_label.loading
+        bar.show_remote_progress("Fetch…",phrases=("Получаем обновления","Ждём ответ Git"))
+        assert bar.remote_status_label.loading and bar.status_label.isHidden()
+        bar.set_busy(False)
+        bar.show_remote_result("Fetch выполнен",transient=True)
+        assert not bar.remote_status_label.loading and bar._remote_expiry.isActive()
+        bar.show_remote_progress("Pull…",phrases=("Получаем изменения","Ждём ответ Git"))
+        assert not bar._remote_expiry.isActive() and bar.remote_status_label.loading
+        bar.show_remote_result("Ошибка Pull",error=True,transient=True)
+        assert not bar._remote_expiry.isActive() and not bar.remote_status_label.loading
+        assert not bar.remote_status_label.isHidden()
+    finally:
+        bar.close()
+
+
 def test_remote_status_short_text_keeps_full_text_in_tooltip(qt_app) -> None:
     bar = TopBar()
     bar.set_repository(repository())

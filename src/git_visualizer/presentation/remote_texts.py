@@ -64,6 +64,19 @@ _SHORT_PROGRESS = {
     "delete-tag": "Удаление тега…",
 }
 
+def remote_loading_phrases(operation: str) -> tuple[str, str]:
+    """Indeterminate wording uses the actual operation, not an imagined phase."""
+    return ({
+        "fetch": "Получаем обновления",
+        "fetch-tags": "Получаем теги",
+        "pull": "Получаем изменения",
+        "push": "Отправляем изменения",
+        "delete-branch": "Удаляем ветку",
+        "push-tag": "Отправляем тег",
+        "delete-tag": "Удаляем тег",
+    }.get(operation, "Выполняем запрос"), "Ждём ответ Git")
+
+
 _SHORT_ERRORS = {
     "fetch": "Ошибка Fetch",
     "fetch-tags": "Ошибка Fetch тегов",

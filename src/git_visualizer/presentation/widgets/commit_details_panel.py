@@ -10,6 +10,7 @@ Presentation после фоновой загрузки. Diff здесь не п
 from __future__ import annotations
 
 from git_visualizer.presentation.theme import toned_style
+from git_visualizer.presentation.widgets.shimmer_label import ShimmerLabel
 
 import html
 from collections.abc import Sequence
@@ -103,7 +104,7 @@ class CommitDetailsPanel(QWidget):
         files_title.setProperty("typographyRole", "heading")
         files_title.setStyleSheet("font-weight: 600;")
 
-        self.files_status_label = QLabel(_FILES_NOT_LOADED_TEXT)
+        self.files_status_label = ShimmerLabel(_FILES_NOT_LOADED_TEXT)
         self.files_status_label.setObjectName("commit_files_status")
         toned_style(self.files_status_label, "color: #64748b;")
         self.files_status_label.setWordWrap(True)
@@ -235,7 +236,7 @@ class CommitDetailsPanel(QWidget):
         self.diff_button.setEnabled(False)
         self._selected_file = None
         self._replace_files_placeholder("Загрузка файлов…")
-        self.files_status_label.setText("Загрузка файлов…")
+        self.files_status_label.start_loading("Загрузка файлов…","Читаем файлы коммита","Ждём ответ Git")
 
     def set_files(self, files: Sequence[FileChange]) -> None:
         """Заполняет список файлов; выбор файла сообщается сигналом."""

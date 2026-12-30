@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 from git_visualizer.presentation.theme import toned_style
+from git_visualizer.presentation.widgets.shimmer_label import ShimmerLabel
 
 from git_visualizer.presentation.widgets.window_style import (
     style_backdrop, style_card, style_title, card_layout as make_card_layout, fit_overlay,
@@ -107,7 +108,7 @@ class FileHistoryOverlay(QWidget):
         self.start_label.setWordWrap(True)
         toned_style(self.start_label, "color: #334155;")
 
-        self.status_label = QLabel(self.card)
+        self.status_label = ShimmerLabel(self.card)
         self.status_label.setObjectName("file_history_status")
         self.status_label.setWordWrap(True)
         toned_style(self.status_label, f"color: {_INFO_COLOR};")
@@ -197,7 +198,8 @@ class FileHistoryOverlay(QWidget):
         self._entries = []
         self._has_more = False
         self.entries_tree.clear()
-        self._set_status("Загрузка истории файла…", error=False)
+        self._set_status("Загрузка истории файла…", error=False,
+                         phrases=("Читаем историю файла","Ждём ответ Git"))
         self._sync_buttons()
         self._open()
         self._update_state()
@@ -332,9 +334,12 @@ class FileHistoryOverlay(QWidget):
         self.entries_tree.addTopLevelItem(item)
 
     def _set_status(
-        self, message: str, *, error: bool, visible: bool = True
+        self, message: str, *, error: bool, visible: bool = True, phrases=()
     ) -> None:
-        self.status_label.setText(message)
+        if phrases and not error:
+            self.status_label.start_loading(message,*phrases)
+        else:
+            self.status_label.setText(message)
         toned_style(self.status_label,
             f"color: {_ERROR_COLOR if error else _INFO_COLOR};"
         )

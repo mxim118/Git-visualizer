@@ -379,8 +379,8 @@ class WorkspacePage(QWidget):
         self._history_loading = loading
         self._update_history_notice()
 
-    def set_busy(self, busy: bool, message: str | None = None) -> None:
-        self.top_bar.set_busy(busy, message)
+    def set_busy(self, busy: bool, message: str | None = None, *, phrases=()) -> None:
+        self.top_bar.set_busy(busy, message, phrases=phrases)
         self.branches_panel.set_busy(busy)
 
     def clear(self) -> None:

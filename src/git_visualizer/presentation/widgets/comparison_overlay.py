@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 from git_visualizer.presentation.theme import toned_style
+from git_visualizer.presentation.widgets.shimmer_label import ShimmerLabel
 
 from git_visualizer.presentation.widgets.window_style import (
     style_backdrop, style_card, style_title, card_layout as make_card_layout, fit_overlay,
@@ -106,7 +107,7 @@ class ComparisonOverlay(QWidget):
         self.summary_label.setWordWrap(True)
         toned_style(self.summary_label, "color: #0f172a; font-weight: 600;")
 
-        self.status_label = QLabel(self.card)
+        self.status_label = ShimmerLabel(self.card)
         self.status_label.setObjectName("comparison_status")
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.status_label.setWordWrap(True)
@@ -194,7 +195,8 @@ class ComparisonOverlay(QWidget):
         self._comparison = None
         self.files_tree.clear()
         self.summary_label.clear()
-        self._set_status("Загрузка вершин и сравнение веток…", error=False)
+        self._set_status("Загрузка вершин и сравнение веток…", error=False,
+                         phrases=("Сравниваем ветки","Ждём ответ Git"))
         self._open()
         self._update_state()
 
@@ -229,7 +231,8 @@ class ComparisonOverlay(QWidget):
         self._comparison = None
         self.files_tree.clear()
         self.summary_label.clear()
-        self._set_status("Сравнение коммитов…", error=False)
+        self._set_status("Сравнение коммитов…", error=False,
+                         phrases=("Сравниваем коммиты","Ждём ответ Git"))
         self._open()
         self._update_state()
 
@@ -351,9 +354,12 @@ class ComparisonOverlay(QWidget):
         return item
 
     def _set_status(
-        self, message: str, *, error: bool, visible: bool = True
+        self, message: str, *, error: bool, visible: bool = True, phrases=()
     ) -> None:
-        self.status_label.setText(message)
+        if phrases and not error:
+            self.status_label.start_loading(message,*phrases)
+        else:
+            self.status_label.setText(message)
         toned_style(self.status_label,
             f"color: {_ERROR_COLOR if error else _INFO_COLOR};"
         )

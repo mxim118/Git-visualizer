@@ -7,6 +7,7 @@ diff Application заранее обрезает текст и выставля�
 from __future__ import annotations
 
 from git_visualizer.presentation.theme import toned_style
+from git_visualizer.presentation.widgets.shimmer_label import ShimmerLabel
 
 from enum import Enum
 from git_visualizer.presentation.theme import colors
@@ -186,7 +187,7 @@ class DiffView(QWidget):
         self.notice_label.setWordWrap(True)
         self.notice_label.hide()
 
-        self.message_label = QLabel()
+        self.message_label = ShimmerLabel()
         self.message_label.setObjectName("diff_message")
         self.message_label.setWordWrap(True)
         self.message_label.setAlignment(
@@ -265,6 +266,7 @@ class DiffView(QWidget):
         """Показывает готовый diff; бинарный и пустой текст — сообщением."""
         if self._last_diff is not None and self._last_diff.side_by_side is not None:
             self.editor.clear()
+        self.message_label.stop_loading()
         self._last_diff = diff
         self._reset_side()
         pair = diff.side_by_side
@@ -290,7 +292,7 @@ class DiffView(QWidget):
         self.stack.setCurrentWidget(self.editor)
 
     def show_message(
-        self, message: str, *, title: str = "", base_text: str = ""
+        self, message: str, *, title: str = "", base_text: str = "", phrases=()
     ) -> None:
         """Показывает сообщение вместо текста (загрузка, ошибка, пустое состояние)."""
         if self._last_diff is not None and self._last_diff.side_by_side is not None:
@@ -301,6 +303,8 @@ class DiffView(QWidget):
         self.base_label.setText(base_text)
         self.notice_label.hide()
         self._show_message(message)
+        if phrases:
+            self.message_label.start_loading(message,*phrases)
 
     def _reset_side(self):
         self.mode_bar.hide()

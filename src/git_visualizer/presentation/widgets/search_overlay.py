@@ -15,6 +15,7 @@ Git из Presentation не запускается. Состояния окна �
 from __future__ import annotations
 
 from git_visualizer.presentation.theme import toned_style
+from git_visualizer.presentation.widgets.shimmer_label import ShimmerLabel
 
 from git_visualizer.presentation.widgets.window_style import (
     style_backdrop, style_card, style_title, card_layout as make_card_layout, fit_overlay,
@@ -185,7 +186,7 @@ class SearchOverlay(QWidget):
         self.active_query_label.setWordWrap(True)
         self.active_query_label.hide()
 
-        self.status_label = QLabel(SEARCH_INITIAL_HINT, self.card)
+        self.status_label = ShimmerLabel(SEARCH_INITIAL_HINT, self.card)
         self.status_label.setObjectName("search_overlay_status")
         self.status_label.setWordWrap(True)
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
@@ -381,7 +382,8 @@ class SearchOverlay(QWidget):
         self._loading = True
         self._revealing = False
         self._reset_results()
-        self._set_status("Поиск коммитов по фильтрам…" if advanced else SEARCH_LOADING_TEXT)
+        self._set_status("Поиск коммитов по фильтрам…" if advanced else SEARCH_LOADING_TEXT,
+                         phrases=("Ищем коммиты","Ждём ответ Git"))
         self._update_state()
 
     def set_loading_more(self, loading: bool) -> None:
@@ -389,14 +391,16 @@ class SearchOverlay(QWidget):
         self._loading = loading
         self._revealing = False
         if loading:
-            self._set_status(SEARCH_LOADING_MORE_TEXT)
+            self._set_status(SEARCH_LOADING_MORE_TEXT,phrases=("Читаем результаты","Ждём ответ Git"))
+        else:
+            self.status_label.stop_loading()
         self._update_state()
 
     def set_revealing(self) -> None:
         """Состояние перехода к коммиту на графе; догрузка истории идёт фоном."""
         self._loading = False
         self._revealing = True
-        self._set_status(SEARCH_REVEALING_TEXT)
+        self._set_status(SEARCH_REVEALING_TEXT,phrases=("Ищем узел в истории","Читаем данные Git"))
         self._update_state()
 
     def set_results(
@@ -515,8 +519,11 @@ class SearchOverlay(QWidget):
         self.results_tree.headerItem().setText(3, "Дата")
         self._has_more = False
 
-    def _set_status(self, message: str, *, error: bool = False) -> None:
-        self.status_label.setText(message)
+    def _set_status(self, message: str, *, error: bool = False, phrases=()) -> None:
+        if phrases and not error:
+            self.status_label.start_loading(message,*phrases)
+        else:
+            self.status_label.setText(message)
         toned_style(self.status_label,
             f"color: {_ERROR_COLOR if error else _INFO_COLOR};"
         )

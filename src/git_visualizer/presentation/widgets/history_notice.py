@@ -10,9 +10,9 @@ from __future__ import annotations
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QWidget
+from git_visualizer.presentation.widgets.shimmer_label import ShimmerLabel
 
 _LOAD_MORE_TEXT = "Загрузить ещё"
-_LOADING_TEXT = "Загрузка…"
 
 
 class HistoryNoticeBar(QFrame):
@@ -31,7 +31,7 @@ class HistoryNoticeBar(QFrame):
         self.setObjectName("history_notice_bar")
         self.setFrameShape(QFrame.Shape.NoFrame)
 
-        self._label = QLabel(self)
+        self._label = ShimmerLabel(self)
         self._label.setObjectName("history_notice_label")
         self._label.setWordWrap(True)
 
@@ -75,7 +75,8 @@ class HistoryNoticeBar(QFrame):
 
     def show_loading(self) -> None:
         """Показывает загрузку страницы и не даёт нажать кнопку повторно."""
-        self._label.setText("Загрузка более старой истории…")
-        self._button.setText(_LOADING_TEXT)
+        self._label.start_loading("Загрузка более старой истории…",
+                                  "Читаем более старую историю","Ждём ответ Git")
+        self._button.setText(_LOAD_MORE_TEXT)
         self._button.setEnabled(False)
         self.show()

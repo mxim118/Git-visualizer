@@ -148,6 +148,7 @@ from git_visualizer.presentation.remote_texts import (
     remote_configuration_user_message,
     remote_error_short_text,
     remote_error_title,
+    remote_loading_phrases,
     remote_progress_short_text,
     remote_progress_text,
     remote_result_short_text,
@@ -2081,6 +2082,7 @@ class MainWindow(QMainWindow):
             self.start_screen.raise_()
             self.start_screen.set_open_enabled(False)
             self.start_screen.set_opening(True)
+            self.start_screen.set_opening_stage("Читаем историю", "Читаем данные Git")
             if self._tab_host is not None:
                 self._tab_host._sync_open_controls()
         else:
@@ -2230,7 +2232,9 @@ class MainWindow(QMainWindow):
         self._cancel_search_view()
         self.search_overlay.invalidate_results()
         self.workspace_page.graph_view.set_revert_disabled_reason("Загрузка истории…")
-        self.workspace_page.set_busy(True)
+        self.workspace_page.set_busy(True,phrases=("Читаем историю","Читаем данные Git"))
+        if self._initial_workspace_waiting:
+            self.start_screen.set_opening_stage("Читаем историю","Читаем данные Git")
         self.statusBar().showMessage("Загрузка истории…")
 
     def _manual_refresh_refused(self, unavailable):
@@ -2324,6 +2328,8 @@ class MainWindow(QMainWindow):
         if self.commit_overlay.amend_head not in (None, data.repository.head_commit):
             self.commit_overlay.hide_overlay()
         self._workspace_update_in_progress = True
+        if self._initial_workspace_waiting:
+            self.start_screen.set_opening_stage("Строим граф","Рисуем связи")
         try:
             self.workspace_page.set_workspace_data(data,responsive_build=self._initial_workspace_waiting)
             self.search_overlay.set_branches(data.branches)
@@ -2403,6 +2409,10 @@ class MainWindow(QMainWindow):
                 )
         self.workspace_page.set_busy(False)
         self.workspace_page.set_history_loading(False)
+        if self._pending_remote_result is not None:
+            self.workspace_page.top_bar.show_remote_result(
+                "Сетевая операция выполнена, но обновить историю не удалось.",
+                short_text="История не обновлена",error=True)
         self.search_overlay.finish_refresh(False)
         self.statusBar().showMessage("Не удалось загрузить историю.")
         if self._initial_workspace_waiting:
@@ -5651,7 +5661,8 @@ class MainWindow(QMainWindow):
             notice.clear_waiting()
 
     def _on_remote_operation_waiting(self, context: RemoteOperationContext) -> None:
-        self.workspace_page.set_busy(True, "Ожидание локального обновления…")
+        self.workspace_page.set_busy(True, "Ожидание локального обновления…",
+                                     phrases=("Ждём обновления","Запрос в очереди"))
         self.workspace_page.changes_panel.set_busy(True)
         target = context.tag or context.branch
         target_text = f" «{target}»" if target else ""
@@ -5701,12 +5712,12 @@ class MainWindow(QMainWindow):
         self._partial_operation = None
         text = remote_progress_text(context)
         short_text = remote_progress_short_text(context)
-        # Ход операции показывает отдельная метка remote_status_label; общий
-        # индикатор занятости не дублирует её текст и остаётся «Загрузка…».
+        # Сетевой индикатор передаёт конкретную операцию; общая метка
+        # занятости не дублирует тот же запрос.
         self.workspace_page.set_busy(True)
         self.workspace_page.changes_panel.set_busy(True)
         self.workspace_page.top_bar.show_remote_progress(
-            text, short_text=short_text
+            text, short_text=short_text, phrases=remote_loading_phrases(context.operation)
         )
         self.statusBar().showMessage(text)
 
@@ -5716,6 +5727,9 @@ class MainWindow(QMainWindow):
         # Контроллер сразу перечитывает репозиторий; результат показываем после
         # загрузки, чтобы сообщение не затёрлось счётчиками коммитов.
         self._pending_remote_result = result
+        self.workspace_page.top_bar.show_remote_progress(
+            "Сетевая операция завершена; обновление данных репозитория.",
+            short_text="Обновление данных…", phrases=("Обновляем данные","Читаем состояние Git"))
 
     def _on_remote_operation_failed(
         self, context: RemoteOperationContext, failure: TaskFailure
@@ -5788,9 +5802,9 @@ class MainWindow(QMainWindow):
         self.workspace_page.top_bar.show_remote_result(
             text,
             short_text=remote_result_short_text(result),
-            details=result.output,
+            details=result.output, transient=True,
         )
-        self.statusBar().showMessage(text)
+        self.statusBar().showMessage(text,2500)
 
     def _remote_url(self, remote_name: str | None, *, push: bool) -> str | None:
         data = self.workspace_page.workspace_data

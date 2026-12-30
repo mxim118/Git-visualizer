@@ -126,7 +126,7 @@ class DiffOverlay(QWidget):
         """Открывает панель и показывает, что diff коммита загружается."""
         self._place(False)
         self._show(
-            "Загрузка diff…",
+            "Загрузка diff…", phrases=("Читаем diff","Ждём ответ Git"),
             title=commit_diff_title(file_change),
             base_text=commit_diff_base_text(commit, None),
         )
@@ -161,7 +161,7 @@ class DiffOverlay(QWidget):
         """Открывает панель и показывает, что diff рабочей директории загружается."""
         self._place(True)
         self._show(
-            "Загрузка diff…",
+            "Загрузка diff…", phrases=("Читаем diff","Ждём ответ Git"),
             title=worktree_diff_title(changed_file, staged),
             base_text=worktree_diff_base_text(changed_file, staged),
         )
@@ -203,7 +203,7 @@ class DiffOverlay(QWidget):
         """Открывает панель и показывает, что содержимое Stash загружается."""
         self._place(False)
         self._show(
-            "Загрузка содержимого Stash…",
+            "Загрузка содержимого Stash…", phrases=("Читаем Stash","Ждём ответ Git"),
             title=stash_diff_title(entry),
             base_text=stash_diff_base_text(entry),
         )
@@ -234,7 +234,7 @@ class DiffOverlay(QWidget):
         """Открывает панель для файла сравнения A/B, пока diff загружается."""
         self._place(False)
         self._show(
-            "Загрузка diff…",
+            "Загрузка diff…", phrases=("Читаем diff","Ждём ответ Git"),
             title=comparison_diff_title(base, target, file_change),
             base_text=comparison_diff_base_text(base, target),
         )
@@ -282,7 +282,7 @@ class DiffOverlay(QWidget):
         """Открывает панель для записи истории файла, пока diff загружается."""
         self._place(False)
         self._show(
-            "Загрузка diff…",
+            "Загрузка diff…", phrases=("Читаем diff","Ждём ответ Git"),
             title=file_history_diff_title(commit, file_change),
             base_text=file_history_diff_base_text(commit, None),
         )
@@ -321,11 +321,12 @@ class DiffOverlay(QWidget):
         self.hide()
         if self.worktree_host is not None:
             self.worktree_host.layout().itemAt(0).widget().show()
+        self.diff_view.message_label.stop_loading()
         self.diff_view.release_historical()
 
-    def _show(self, message: str, *, title: str, base_text: str) -> None:
+    def _show(self, message: str, *, title: str, base_text: str, phrases=()) -> None:
         self._open()
-        self.diff_view.show_message(message, title=title, base_text=base_text)
+        self.diff_view.show_message(message, title=title, base_text=base_text,phrases=phrases)
 
     def _place(self, embedded):
         target = self.worktree_host if embedded else self._shell

@@ -4,15 +4,17 @@ from __future__ import annotations
 
 from git_visualizer.presentation.theme import colors, toned_style
 from git_visualizer.presentation.widgets.action_menu import ActionMenu
+from git_visualizer.presentation.widgets.shimmer_label import ShimmerLabel
 
 from collections.abc import Iterable
 
-from PySide6.QtCore import QPointF, QSize, Qt, Signal
+from PySide6.QtCore import QPointF, QPropertyAnimation, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QToolButton,
     QComboBox,
     QFrame,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -33,7 +35,7 @@ _REMOTE_STATUS_MAX_WIDTH = 260
 _OPERATION_STATUS_MAX_WIDTH = 220
 
 
-class _ElidedStatusLabel(QLabel):
+class _ElidedStatusLabel(ShimmerLabel):
     """Статусная метка с многоточием и полным текстом в tooltip.
 
     Метка не участвует в минимальной ширине верхней панели. Полный текст
@@ -58,8 +60,14 @@ class _ElidedStatusLabel(QLabel):
 
     def set_status_text(self, text: str) -> None:
         """Запоминает полный текст и показывает его усечённую версию."""
+        self.stop_loading()
         self._full_text = text
         self._update_elided_text()
+
+    def start_status_progress(self, text: str, *phrases: str) -> None:
+        self._full_text = text
+        elided = self.fontMetrics().elidedText(text,Qt.TextElideMode.ElideRight,self._max_width)
+        self.start_loading(elided,*phrases)
 
     def full_text(self) -> str:
         """Полный текст, который не помещается в метку целиком."""
@@ -186,6 +194,8 @@ class TopBar(QFrame):
 
         self._has_repository = False
         self._busy = False
+        self._busy_message = None
+        self._busy_phrases = ()
         self._repository: Repository | None = None
         self._remote_names: tuple[str, ...] = ()
         self._compare_base_hash: str | None = None
@@ -229,14 +239,27 @@ class TopBar(QFrame):
         self.remote_combo.currentIndexChanged.connect(self._update_action_states)
         self.remote_combo.currentIndexChanged.connect(self._update_remote_tooltip)
 
-        # Итог последней сетевой операции остаётся видимым после перезагрузки данных;
-        # «Загрузка…» показывается отдельной меткой, чтобы результат не терялся.
+        # Сетевые этапы имеют одну временную метку вместо двух дублирующих;
+        # обычный успешный результат исчезает после короткого подтверждения.
         self.remote_status_label = _ElidedStatusLabel(
             self, max_width=_REMOTE_STATUS_MAX_WIDTH
         )
         self.remote_status_label.setObjectName("remote_operation_status")
         toned_style(self.remote_status_label, f"color: {_OPERATION_COLOR};")
         self.remote_status_label.hide()
+        self._remote_loading = False
+        self._remote_expiry = QTimer(self)
+        self._remote_expiry.setSingleShot(True)
+        self._remote_expiry.timeout.connect(self._fade_remote_result)
+        self._remote_opacity = QGraphicsOpacityEffect(self.remote_status_label)
+        self._remote_opacity.setOpacity(1)
+        self._remote_opacity.setEnabled(False)
+        self.remote_status_label.setGraphicsEffect(self._remote_opacity)
+        self._remote_fade = QPropertyAnimation(self._remote_opacity,b"opacity",self)
+        self._remote_fade.setDuration(250)
+        self._remote_fade.setStartValue(1.0)
+        self._remote_fade.setEndValue(0.0)
+        self._remote_fade.finished.connect(self.clear_remote_status)
 
         self.status_label = _ElidedStatusLabel(
             self, max_width=_OPERATION_STATUS_MAX_WIDTH
@@ -518,25 +541,44 @@ class TopBar(QFrame):
         self.close_button.setEnabled(False)
         self.set_busy(False)
 
-    def set_busy(self, busy: bool, message: str | None = None) -> None:
+    def set_busy(self, busy: bool, message: str | None = None, *, phrases=()) -> None:
         """Показывает индикатор выполнения и блокирует повторные действия."""
         self._busy = busy
+        self._busy_message = message if busy else None
+        self._busy_phrases = phrases if busy else ()
         if busy:
             text = message or "Загрузка…"
-            self.status_label.set_status_text(text)
+            if self._remote_loading:
+                self.status_label.set_status_text(text)
+            else:
+                self.status_label.start_status_progress(text,*(
+                    phrases or (message or "Выполняем операцию","Ожидаем завершения")))
             self.status_label.setToolTip(text)
-        self.status_label.setVisible(busy)
+        else:
+            self.status_label.stop_loading()
+        self.status_label.setVisible(busy and not self._remote_loading)
         self._update_action_states()
 
-    def show_remote_progress(
-        self, text: str, *, short_text: str | None = None
-    ) -> None:
-        """Показывает ход сетевой операции, не скрывая итог предыдущей.
+    def _cancel_remote_expiry(self):
+        self._remote_expiry.stop()
+        self._remote_fade.stop()
+        self._remote_opacity.setEnabled(False)
+        self._remote_opacity.setOpacity(1)
 
-        ``short_text`` выводится в узкой верхней панели; полный ``text`` остаётся
-        в tooltip и не расширяет окно.
-        """
-        self.remote_status_label.set_status_text(short_text or text)
+    def _fade_remote_result(self):
+        self._remote_opacity.setEnabled(True)
+        self._remote_fade.start()
+
+    def show_remote_progress(
+        self, text: str, *, short_text: str | None = None, phrases=()
+    ) -> None:
+        """Показывает реальный ход запроса; не дублирует его общей «Загрузкой»."""
+        self._cancel_remote_expiry()
+        self._remote_loading = True
+        self.status_label.stop_loading()
+        self.status_label.hide()
+        self.remote_status_label.start_status_progress(short_text or text,*(
+            phrases or (short_text or text,"Ждём ответ Git")))
         toned_style(self.remote_status_label, f"color: {_OPERATION_COLOR};")
         self.remote_status_label.setToolTip(text)
         self.remote_status_label.show()
@@ -548,12 +590,15 @@ class TopBar(QFrame):
         short_text: str | None = None,
         details: str = "",
         error: bool = False,
+        transient: bool = False,
     ) -> None:
         """Показывает итог сетевой операции; полный вывод Git — в подсказке.
 
         ``short_text`` — одно-три ключевых слова для верхней панели. Если он
         задан, ``text`` и ``details`` попадают в tooltip полностью.
         """
+        self._cancel_remote_expiry()
+        self._remote_loading = False
         tooltip = details
         if short_text is not None:
             tooltip = f"{text}\n\n{details}" if details else text
@@ -563,8 +608,14 @@ class TopBar(QFrame):
         )
         self.remote_status_label.setToolTip(tooltip or text)
         self.remote_status_label.show()
+        if transient and not error:
+            self._remote_expiry.start(2250)
+        if self._busy:
+            self.set_busy(True,self._busy_message,phrases=self._busy_phrases)
 
     def clear_remote_status(self) -> None:
+        self._cancel_remote_expiry()
+        self._remote_loading = False
         self.remote_status_label.set_status_text("")
         self.remote_status_label.setToolTip("")
         self.remote_status_label.hide()

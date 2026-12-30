@@ -33,6 +33,7 @@ Stash — вкладка внутри этой же панели (решение
 from __future__ import annotations
 
 from git_visualizer.presentation.theme import toned_style
+from git_visualizer.presentation.widgets.shimmer_label import ShimmerLabel
 
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -160,7 +161,7 @@ class ChangesPanel(QWidget):
         self._operation_state: GitOperationState | None = None
         self._conflicted_files: tuple[ChangedFile, ...] = ()
 
-        self.status_label = QLabel(_NOT_LOADED_TEXT)
+        self.status_label = ShimmerLabel(_NOT_LOADED_TEXT)
         self.status_label.setObjectName("changes_status")
         toned_style(self.status_label, "color: #64748b;")
         self.status_label.setWordWrap(True)
@@ -347,7 +348,7 @@ class ChangesPanel(QWidget):
         self._replace_tree(self.staged_tree, (), staged=True, text=_LOADING_TEXT)
         self._update_group_titles(loaded=False)
         self._update_action_buttons()
-        self.status_label.setText(_LOADING_TEXT)
+        self.status_label.start_loading(_LOADING_TEXT,"Читаем изменения","Ждём ответ Git")
         self.refresh_button.setEnabled(False)
 
     def set_changes(self, changes: Sequence[ChangedFile], *, preserve_selection: bool = False) -> None:
@@ -421,12 +422,18 @@ class ChangesPanel(QWidget):
     def set_busy(self, busy: bool) -> None:
         """Блокирует действия, пока Application выполняет операцию с индексом."""
         self._busy = busy
+        if busy and self._loaded and self._operation_state is None and (
+                self.status_label.text()==_summary_text(self._unstaged_files,self._staged_files)):
+            self.status_label.start_loading(self.status_label.text(),"Выполняем операцию","Ожидаем завершения")
+        elif not busy and self._loaded:
+            self.status_label.stop_loading()
         self._update_action_buttons()
 
     def set_operation_state(self, state: GitOperationState | None) -> None:
         """Обновляет кнопку окна операции и блокировку действий записи."""
         self._operation_state = state
         if state is not None:
+            self.status_label.stop_loading()
             count = len(state.conflicted_paths)
             self.operation_button.setText(
                 "Поиск (Bisect)…" if state.bisect else f"Конфликты ({count})…" if count else "Операция Git…"

@@ -151,12 +151,13 @@ class AutoFetchCoordinator(QObject):
         workspace = pane.controller.workspace
         return tuple(r.name for r in workspace.remotes) if workspace is not None else None
 
-    def _status(self, pane, text, *, error=False):
+    def _status(self, pane, text, *, error=False, transient=False):
         if self.closed or pane not in self.host.panes:
             return
-        pane.statusBar().showMessage(text)
+        pane.statusBar().showMessage(text,2500 if transient else 0)
         pane.workspace_page.top_bar.show_remote_result(
-            text, short_text="Авто-Fetch: пауза" if error else "Авто-Fetch", error=error,
+            text, short_text="Авто-Fetch: пауза" if error else "Авто-Fetch завершён" if transient else "Авто-Fetch",
+            error=error,transient=transient,
         )
 
     def _pause(self, pane, record, reason):
@@ -388,7 +389,8 @@ class AutoFetchCoordinator(QObject):
         self._inflight = token
         self._permit = permit
         pane.workspace_page.top_bar.set_busy(True)
-        pane.workspace_page.top_bar.show_remote_progress("Автоматический Fetch…", short_text="Авто-Fetch")
+        pane.workspace_page.top_bar.show_remote_progress("Автоматический Fetch…", short_text="Авто-Fetch",
+                                                        phrases=("Получаем обновления","Ждём ответ Git"))
 
     def _finished(self, pane, consent, result):
         if self.closed:
@@ -408,7 +410,7 @@ class AutoFetchCoordinator(QObject):
             pane.workspace_page.top_bar.clear_remote_status()
         if still_current:
             if result.outcome is AutoFetchOutcome.SUCCESS:
-                self._status(pane, "Авто-Fetch завершён.")
+                self._status(pane, "Авто-Fetch завершён.", transient=True)
             elif result.outcome is not AutoFetchOutcome.DEFERRED:
                 self._pause(pane, consent, result.outcome)
         if pane is self.pane:
