@@ -26,7 +26,7 @@ class WorkspacePage(QWidget):
     reflog_requested = Signal()
     refresh_requested = Signal()
     close_repository_requested = Signal()
-    fetch_requested = Signal()
+    fetch_requested = Signal(bool)  # one-shot --tags switch
     pull_requested = Signal()
     push_requested = Signal()
     remote_settings_requested = Signal()

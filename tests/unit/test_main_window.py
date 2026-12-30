@@ -4655,9 +4655,8 @@ def test_fetch_tags_is_explicit_option_of_existing_fetch(
         wait_until(qt_app, lambda: remote_service.fetch_tags_requests == [False])
         wait_until(qt_app, lambda: top_bar.fetch_button.isEnabled())
 
-        # Явная опция «Теги» включает --tags в том же существующем Fetch.
-        top_bar.fetch_tags_checkbox.setChecked(True)
-        top_bar.fetch_button.click()
+        # Явное действие в split-меню включает --tags в том же Fetch.
+        top_bar.fetch_tags_action.trigger()
         wait_until(
             qt_app,
             lambda: remote_service.fetch_tags_requests == [False, True],
@@ -4671,6 +4670,9 @@ def test_fetch_tags_is_explicit_option_of_existing_fetch(
             "Fetch тегов «origin»: выполнено."
             in top_bar.remote_status_label.toolTip()
         )
+        wait_until(qt_app, lambda: top_bar.fetch_button.isEnabled())
+        top_bar.fetch_button.click()
+        wait_until(qt_app, lambda: remote_service.fetch_tags_requests == [False, True, False])
     finally:
         window.close()
 
@@ -4916,9 +4918,7 @@ def test_fetch_tags_conflict_is_reported_and_local_tag_kept(
             ),
         )
         top_bar = window.workspace_page.top_bar
-        top_bar.fetch_tags_checkbox.setChecked(True)
-
-        top_bar.fetch_button.click()
+        top_bar.fetch_tags_action.trigger()
 
         wait_until(qt_app, lambda: bool(shown))
         title, error, message = shown[0]

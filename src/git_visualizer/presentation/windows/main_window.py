@@ -3223,7 +3223,7 @@ class MainWindow(QMainWindow):
                 self.selected_commit_hash, panel.selected_files, panel.selected_is_staged,
                 panel.selected_stash_entry, panel.stash_panel.message_edit.text(),
                 self.commit_overlay.message, self.commit_overlay.amend_head, panel.message_edit.toPlainText(),
-                self.partial_stage.selection, page.top_bar.selected_remote, page.top_bar.include_tags)
+                self.partial_stage.selection, page.top_bar.selected_remote)
 
     def _write_action(self, handler, *, allow_operation=False, owner=None, exclusive=False):
         """Оборачивает действие записи проверкой активной операции.
@@ -5510,13 +5510,8 @@ class MainWindow(QMainWindow):
 
     # --- сетевые операции: Fetch, Pull, Push ---
 
-    def _on_fetch_requested(self) -> None:
-        """Fetch выбранного в верхней панели remote.
-
-        Обычный Fetch выполняется без ``--tags``. ``--tags`` включается только
-        явной опцией «Теги» рядом с кнопкой (FR-TAG-06); это тот же Fetch, без
-        второй кнопки/панели и второго механизма фоновых задач.
-        """
+    def _on_fetch_requested(self, tags: bool = False) -> None:
+        """Fetch выбранного remote, с одноразовым явным --tags из split-меню."""
         if self._controller.repository is None:
             return
         remote = self.workspace_page.top_bar.selected_remote
@@ -5527,8 +5522,7 @@ class MainWindow(QMainWindow):
                 "и обновите данные репозитория.",
             )
             return
-        include_tags = self.workspace_page.top_bar.include_tags
-        if not self._controller.fetch(remote, tags=include_tags):
+        if not self._controller.fetch(remote, tags=tags):
             self._announce_remote_busy()
 
     def _on_pull_requested(self) -> None:
@@ -5634,8 +5628,8 @@ class MainWindow(QMainWindow):
                 return False
         if context.remote is not None and bar.selected_remote != context.remote:
             return False
-        if context.operation in {"fetch", "fetch-tags"} and bar.include_tags != (context.operation == "fetch-tags"):
-            return False
+        # Fetch mode now belongs to the immutable pending operation context,
+        # not to a mutable UI checkbox. The remote/owner/session guards remain.
         return True
 
     def _clear_remote_wait_notice(self):

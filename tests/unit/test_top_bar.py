@@ -75,52 +75,58 @@ def test_no_remotes_disables_actions_with_clear_tooltips(qt_app) -> None:
     assert not bar.push_button.isEnabled()
 
 
-def test_fetch_tags_is_explicit_option_disabled_by_default(qt_app) -> None:
+def test_fetch_tags_is_an_explicit_one_shot_menu_action(qt_app) -> None:
     bar = TopBar()
     bar.set_repository(repository())
     bar.set_remotes((Remote(name="origin"),))
+    requests = []
+    bar.fetch_requested.connect(requests.append)
 
-    assert not bar.fetch_tags_checkbox.isChecked()
-    assert bar.include_tags is False
     assert "--tags" not in bar.fetch_button.toolTip()
-    assert "опции «Теги»" in bar.fetch_button.toolTip()
+    assert "git fetch origin --tags" in bar.fetch_options_button.toolTip()
+    assert bar.fetch_options_button.menu().actions() == [bar.fetch_tags_action]
+    assert bar.fetch_tags_action.text() == "Fetch с тегами"
+    assert not bar.fetch_tags_action.isCheckable()
 
-    bar.fetch_tags_checkbox.setChecked(True)
+    bar.fetch_button.click()
+    bar.fetch_tags_action.trigger()
+    bar.fetch_button.click()
+    assert requests == [False, True, False]
 
-    assert bar.include_tags is True
-    assert "git fetch origin --tags" in bar.fetch_button.toolTip()
 
-
-def test_fetch_tags_checkbox_requires_remote_and_is_reset_on_clear(qt_app) -> None:
+def test_fetch_split_menu_requires_remote_and_respects_busy_and_clear(qt_app) -> None:
     bar = TopBar()
     bar.set_repository(repository())
     bar.set_remotes(())
-    assert not bar.fetch_tags_checkbox.isEnabled()
+    assert not bar.fetch_options_button.isEnabled()
+    assert not bar.fetch_tags_action.isEnabled()
 
     bar.set_remotes((Remote(name="origin"),))
-    assert bar.fetch_tags_checkbox.isEnabled()
-    bar.fetch_tags_checkbox.setChecked(True)
+    assert bar.fetch_options_button.isEnabled()
+    assert bar.fetch_tags_action.isEnabled()
+    bar.set_busy(True)
+    assert not bar.fetch_button.isEnabled()
+    assert not bar.fetch_options_button.isEnabled()
+    assert not bar.fetch_tags_action.isEnabled()
+    bar.set_busy(False)
+    assert bar.fetch_tags_action.isEnabled()
 
     bar.clear()
-
-    assert not bar.fetch_tags_checkbox.isChecked()
-    assert not bar.fetch_tags_checkbox.isEnabled()
-    assert bar.include_tags is False
+    assert not bar.fetch_options_button.isEnabled()
+    assert not bar.fetch_tags_action.isEnabled()
 
 
-def test_fetch_button_and_tags_checkbox_share_a_framed_group(qt_app) -> None:
+def test_fetch_button_and_arrow_share_the_split_group(qt_app) -> None:
     bar = TopBar()
     bar.set_repository(repository())
     bar.set_remotes((Remote(name="origin"),))
 
-    # Галочка «Теги» — опция Fetch, а не Pull/Push: общая рамка делает связь
-    # видимой.
     assert bar.fetch_group.objectName() == "fetch_group"
-    assert bar.fetch_group.frameShape() == QFrame.Shape.StyledPanel
-    assert bar.fetch_group.isAncestorOf(bar.fetch_tags_checkbox)
+    assert bar.fetch_group.frameShape() == QFrame.Shape.NoFrame
+    assert bar.fetch_group.isAncestorOf(bar.fetch_options_button)
     assert bar.fetch_group.isAncestorOf(bar.fetch_button)
     assert not bar.fetch_group.isAncestorOf(bar.pull_button)
-    assert "Теги" in bar.fetch_group.toolTip()
+    assert bar.fetch_group.layout().indexOf(bar.fetch_options_button) == bar.fetch_group.layout().indexOf(bar.fetch_button) + 1
 
 
 def test_detached_head_and_unborn_repository_disable_pull_and_push(qt_app) -> None:
@@ -226,7 +232,7 @@ def test_buttons_emit_signals(qt_app) -> None:
     bar.set_repository(repository())
     bar.set_remotes((Remote(name="origin"),))
     calls: list[str] = []
-    bar.fetch_requested.connect(lambda: calls.append("fetch"))
+    bar.fetch_requested.connect(lambda tags: calls.append("fetch-tags" if tags else "fetch"))
     bar.pull_requested.connect(lambda: calls.append("pull"))
     bar.push_requested.connect(lambda: calls.append("push"))
 

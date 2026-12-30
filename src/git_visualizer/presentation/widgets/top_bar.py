@@ -6,17 +6,17 @@ from git_visualizer.presentation.theme import colors, toned_style
 
 from collections.abc import Iterable
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QPointF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
-    QCheckBox, QMenu, QToolButton,
+    QMenu, QToolButton,
     QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
     QPushButton,
     QSizePolicy,
-    QStyle, QStyleOptionButton, QStyleOptionComboBox, QStylePainter,
+    QStyle, QStyleOptionComboBox, QStylePainter,
     QWidget,
 )
 
@@ -118,29 +118,18 @@ class _CompactLabel(QLabel):
         p.end()
 
 
-class _FetchTagsCheckBox(QCheckBox):
-    """Keep the real checkbox, but avoid the OS's glaring white indicator in dark mode."""
+class _FetchOptionsButton(QToolButton):
+    """The compact arrow half of Fetch; keyboard and menu lifecycle stay native."""
 
     def paintEvent(self, event):
-        c = colors()
-        opt = QStyleOptionButton()
-        self.initStyleOption(opt)
-        style = self.style()
-        indicator = QRectF(style.subElementRect(QStyle.SubElement.SE_CheckBoxIndicator, opt, self))
-        label = style.subElementRect(QStyle.SubElement.SE_CheckBoxContents, opt, self)
+        super().paintEvent(event)
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        r = QRectF(indicator.center().x() - 6, indicator.center().y() - 6, 12, 12)
-        p.setPen(QPen(QColor(c["line" if self.isEnabled() else "disabled"]), 1))
-        p.setBrush(QColor(c["selected" if self.isChecked() else "canvas"]))
-        p.drawRoundedRect(r, 3, 3)
-        if self.isChecked():
-            p.setPen(QPen(QColor(c["accent" if self.isEnabled() else "disabled"]), 1.6,
-                          Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            p.drawLine(r.topLeft() + QPointF(3, 6), r.topLeft() + QPointF(5.3, 8.5))
-            p.drawLine(r.topLeft() + QPointF(5.3, 8.5), r.topLeft() + QPointF(9, 3.4))
-        p.setPen(QColor(c["disabled" if not self.isEnabled() else "accent" if self.hasFocus() else "text"]))
-        p.drawText(label, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.text())
+        p.setPen(QPen(QColor(colors()["muted" if self.isEnabled() else "disabled"]), 1.4,
+                      Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        x, y = self.width()/2, self.height()/2
+        p.drawLine(QPointF(x-3.5, y-1.5), QPointF(x, y+2))
+        p.drawLine(QPointF(x, y+2), QPointF(x+3.5, y-1.5))
         p.end()
 
 
@@ -180,7 +169,7 @@ class TopBar(QFrame):
 
     refresh_requested = Signal()
     close_repository_requested = Signal()
-    fetch_requested = Signal()
+    fetch_requested = Signal(bool)  # explicit one-shot --tags
     pull_requested = Signal()
     push_requested = Signal()
     remote_settings_requested = Signal()
@@ -257,30 +246,29 @@ class TopBar(QFrame):
         self.pull_button = self._make_action_button("Pull", "pull_button")
         self.push_button = self._make_action_button("Push", "push_button")
 
-        # Явная опция существующего Fetch (FR-TAG-06): обычный Fetch по умолчанию
-        # выполняется без --tags. Отдельной кнопки/второго Fetch нет.
-        self.fetch_tags_checkbox = _FetchTagsCheckBox("Теги", self)
-        self.fetch_tags_checkbox.setObjectName("fetch_tags_checkbox")
-        self.fetch_tags_checkbox.setToolTip(
-            "Получить все теги выбранного remote (git fetch <remote> --tags). "
-            "Снятая опция — обычный Fetch без тегов."
-        )
-        self.fetch_tags_checkbox.setEnabled(False)
-        self.fetch_tags_checkbox.toggled.connect(self._update_action_states)
-
-        # Опция и Fetch остаются одной подгруппой, без отдельной контрастной рамки.
+        # Both halves launch the same guarded Fetch, with an explicit one-shot
+        # boolean. There is no persistent checkbox or hidden next-Fetch state.
         self.fetch_group = QFrame(self)
         self.fetch_group.setObjectName("fetch_group")
         self.fetch_group.setFrameShape(QFrame.Shape.NoFrame)
+        self.fetch_options_button = _FetchOptionsButton(self.fetch_group)
+        self.fetch_options_button.setObjectName("fetch_options_button")
+        self.fetch_options_button.setAccessibleName("Дополнительные варианты Fetch")
+        self.fetch_options_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.fetch_options_button.setFixedSize(26, 24)
+        self.fetch_options_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.fetch_options_button.setStyleSheet("QToolButton {padding: 0;} QToolButton::menu-indicator {image:none;width:0;}")
+        fetch_menu = QMenu(self.fetch_options_button)
+        self.fetch_tags_action = fetch_menu.addAction("Fetch с тегами")
+        self.fetch_tags_action.setObjectName("fetch_tags_action")
+        self.fetch_tags_action.triggered.connect(lambda _checked=False: self.fetch_requested.emit(True))
+        self.fetch_options_button.setMenu(fetch_menu)
+
         fetch_group_layout = QHBoxLayout(self.fetch_group)
-        fetch_group_layout.setContentsMargins(8, 2, 8, 2)
-        fetch_group_layout.setSpacing(8)
-        fetch_group_layout.addWidget(self.fetch_tags_checkbox)
+        fetch_group_layout.setContentsMargins(2, 2, 2, 2)
+        fetch_group_layout.setSpacing(0)
         fetch_group_layout.addWidget(self.fetch_button)
-        self.fetch_group.setToolTip(
-            "Fetch выбранного remote. Опция «Теги» добавляет к Fetch "
-            "получение всех тегов (--tags)."
-        )
+        fetch_group_layout.addWidget(self.fetch_options_button)
 
         self.remote_settings_button = self._make_action_button(
             "Настройки remote", "remote_settings_button"
@@ -333,7 +321,7 @@ class TopBar(QFrame):
         self.close_button.setToolTip("Закрыть репозиторий и вернуться на стартовый экран")
         self.close_button.clicked.connect(self.close_repository_requested)
 
-        self.fetch_button.clicked.connect(self.fetch_requested)
+        self.fetch_button.clicked.connect(lambda _checked=False: self.fetch_requested.emit(False))
         self.pull_button.clicked.connect(self.pull_requested)
         self.push_button.clicked.connect(self.push_requested)
 
@@ -521,9 +509,6 @@ class TopBar(QFrame):
         self.remote_combo.clear()
         self.remote_combo.blockSignals(False)
         self._update_remote_tooltip()
-        self.fetch_tags_checkbox.blockSignals(True)
-        self.fetch_tags_checkbox.setChecked(False)
-        self.fetch_tags_checkbox.blockSignals(False)
         self.clear_remote_status()
         self.close_button.setEnabled(False)
         self.set_busy(False)
@@ -603,11 +588,6 @@ class TopBar(QFrame):
         name = self.remote_combo.currentText().strip()
         return name or None
 
-    @property
-    def include_tags(self) -> bool:
-        """Включена ли явная опция Fetch Tags (``git fetch <remote> --tags``)."""
-        return self.fetch_tags_checkbox.isChecked()
-
     def _update_action_states(self) -> None:
         ready = self._has_repository and not self._busy
         has_remotes = bool(self._remote_names)
@@ -622,7 +602,8 @@ class TopBar(QFrame):
 
         self.refresh_button.setEnabled(ready)
         self.remote_combo.setEnabled(ready and has_remotes)
-        self.fetch_tags_checkbox.setEnabled(ready and has_remotes)
+        self.fetch_options_button.setEnabled(ready and has_remotes)
+        self.fetch_tags_action.setEnabled(ready and has_remotes)
         self.remote_settings_button.setEnabled(ready)
         self.identity_settings_button.setEnabled(ready)
         self.fetch_button.setEnabled(ready and has_remotes)
@@ -635,6 +616,8 @@ class TopBar(QFrame):
             self._identity_settings_tooltip(ready)
         )
         self.fetch_button.setToolTip(self._fetch_tooltip(ready, has_remotes))
+        self.fetch_options_button.setToolTip(self._fetch_tooltip(ready, has_remotes, tags=True))
+        self.fetch_tags_action.setToolTip(self.fetch_options_button.toolTip())
         self.pull_button.setToolTip(self._branch_tooltip(ready, has_remotes))
         self.push_button.setToolTip(self._push_tooltip(ready, has_remotes))
 
@@ -658,7 +641,7 @@ class TopBar(QFrame):
             "и изменить Local или Global Git Identity."
         )
 
-    def _fetch_tooltip(self, ready: bool, has_remotes: bool) -> str:
+    def _fetch_tooltip(self, ready: bool, has_remotes: bool, *, tags=False) -> str:
         if self._busy:
             return "Выполняется операция Git…"
         if not self._has_repository:
@@ -666,14 +649,14 @@ class TopBar(QFrame):
         if not has_remotes:
             return "В репозитории не настроен ни один remote."
         remote = self.selected_remote or "remote"
-        if self.fetch_tags_checkbox.isChecked():
+        if tags:
             return (
                 f"Получить изменения и все теги из «{remote}» "
                 f"(git fetch {remote} --tags)."
             )
         return (
-            f"Получить изменения из «{remote}» (git fetch). Теги получаются "
-            "только при включённой опции «Теги»."
+            f"Получить изменения из «{remote}» (git fetch). Для явной загрузки "
+            "всех тегов выберите «Fetch с тегами» в меню рядом."
         )
 
     def _branch_tooltip(self, ready: bool, has_remotes: bool) -> str:
