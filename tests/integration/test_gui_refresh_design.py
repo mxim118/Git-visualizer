@@ -119,12 +119,14 @@ def test_real_history_and_worktree_routes(qt_app, app_settings, make_repo, git, 
             before=graph.view_state()
             page.branch_button.click()
             assert page.branches_panel.isVisible() and graph.view_state()==before
+            wait(qt_app,lambda:page._branch_slide >= .999)
             page.branches_panel.filter_edit.setText("cache")
             assert any(not item.isHidden() and 'cache' in item.text(0)
                        for item in page.branches_panel._branch_items())
             page.branches_panel.filter_edit.clear()
             shot("branches-"+str(width))
             page.branch_button.click()
+            wait(qt_app,lambda:page.branches_panel.isHidden())
         page.details_panel.search_button.click()
         search=pane.search_overlay
         assert search.isVisible()

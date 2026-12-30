@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QByteArray, QEvent, Qt, Signal
+from PySide6.QtCore import QByteArray, QEasingCurve, QEvent, Qt, Signal, QVariantAnimation
 from PySide6.QtGui import QIcon, QPainter, QPen, QPixmap, QColor
 from PySide6.QtWidgets import (QHBoxLayout, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 from git_visualizer.presentation.theme import colors
@@ -104,20 +104,32 @@ class WorkspacePage(QWidget):
         graph_layout.addWidget(self.graph_view, 1)
         graph_layout.addWidget(self.history_notice)
 
-        self.graph_area.installEventFilter(self)
         self.branches_panel.setParent(self.graph_area)
         self.details_panel.setParent(self.graph_area)
         self.branches_panel.hide()
         self.details_panel.hide()
-        self.branches_panel.close_requested.connect(self.branches_panel.hide)
+        self.branches_panel.close_requested.connect(lambda: self._set_branch_drawer(False))
         self.details_panel.close_requested.connect(self.details_panel.hide)
         self.details_panel.expansion_changed.connect(self._place_drawers)
         self.graph_view.ref_menu_requested.connect(self.branches_panel.show_ref_menu)
         self.history_button = QPushButton("История", self)
         self.changes_button = QPushButton("Изменения", self)
-        self.branch_button = QPushButton("Ветки ▾", self)
+        # The toggle and drawer are overlays on the graph, never a layout row.
+        self.branch_button = QPushButton("Ветки ▾", self.graph_area)
+        self.branch_button.setObjectName("branch_overlay_button")
         self.branch_button.setAccessibleName("Ветки")
+        self.branch_button.setToolTip("Показать ветки и теги")
+        self.branch_button.setCheckable(True)
+        self.branch_button.setFixedSize(98, 30)
         self.branch_button.clicked.connect(self._toggle_branches)
+        self._branch_open = False
+        self._branch_slide = 0.0
+        self._branch_animation = QVariantAnimation(self)
+        self._branch_animation.setEasingCurve(QEasingCurve.Type.InOutCubic)
+        self._branch_animation.valueChanged.connect(self._slide_branch_drawer)
+        self._branch_animation.finished.connect(self._finish_branch_slide)
+        self.graph_area.installEventFilter(self)
+        self.graph_view.installEventFilter(self)
         self.history_button.setCheckable(True)
         self.changes_button.setCheckable(True)
         self.history_button.clicked.connect(lambda: self.set_mode("history"))
@@ -130,7 +142,7 @@ class WorkspacePage(QWidget):
         bar = QHBoxLayout(nav_row)
         bar.setContentsMargins(8,3,8,3)
         bar.setSpacing(6)
-        for button in (self.branch_button,self.history_button,self.changes_button):
+        for button in (self.history_button,self.changes_button):
             bar.addWidget(button)
         bar.addStretch()
         search = self.details_panel.search_button
@@ -358,7 +370,7 @@ class WorkspacePage(QWidget):
         self._history_loading = False
         self.set_mode('history')
         self.details_panel.hide()
-        self.branches_panel.hide()
+        self._set_branch_drawer(False, animate=False)
         self.top_bar.clear()
         self.graph_view.clear()
         self.history_notice.hide()
@@ -501,30 +513,95 @@ class WorkspacePage(QWidget):
             self._history_view = None
 
     def _toggle_branches(self):
-        opened = self.branches_panel.isHidden()
-        if opened and self.graph_area.width() < 760:
-            self.details_panel.hide()
-        self.branches_panel.setVisible(opened)
-        self._place_drawers()
+        self._set_branch_drawer(not self._branch_open)
+
+    def _set_branch_drawer(self, opened: bool, *, animate=True):
+        """One target and one progress value; reversing never jumps a drawer."""
+        progress = self._branch_slide
+        self._branch_animation.stop()
+        self._branch_open = opened
+        self.branch_button.setChecked(opened)
+        self.branch_button.setText("Ветки ▴" if opened else "Ветки ▾")
+        self.branch_button.setToolTip("Скрыть ветки и теги" if opened else "Показать ветки и теги")
+        self.branches_panel.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, not opened)
         if opened:
+            if self.graph_area.width() < 760:
+                self.details_panel.hide()
+            self.branches_panel.show()
             self.branches_panel.raise_()
-            self.branches_panel.filter_edit.setFocus()
+            self.branch_button.raise_()
+        else:
+            focus = self.focusWidget()
+            if focus is not None and self.branches_panel.isAncestorOf(focus):
+                self.branch_button.setFocus(Qt.FocusReason.OtherFocusReason)
+
+        target = float(opened)
+        self._position_branch_drawer()
+        if not animate or not self.graph_area.isVisible() or abs(target-progress) < .001:
+            self._slide_branch_drawer(target)
+            self._finish_branch_slide()
+            return
+        # QVariantAnimation setters can recompute an old time value. Block
+        # those intermediate signals while replacing the endpoints.
+        self._branch_animation.blockSignals(True)
+        self._branch_animation.setDuration(max(45, round(210*abs(target-progress))))
+        self._branch_animation.setStartValue(progress)
+        self._branch_animation.setEndValue(target)
+        self._branch_animation.setCurrentTime(0)
+        self._branch_animation.blockSignals(False)
+        self._slide_branch_drawer(progress)
+        self._branch_animation.start()
+        if opened:
+            self.branches_panel.filter_edit.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _slide_branch_drawer(self, value):
+        self._branch_slide = float(value)
+        self._position_branch_drawer()
+
+    def _finish_branch_slide(self):
+        self._slide_branch_drawer(float(self._branch_open))
+        if not self._branch_open:
+            # Closed means no hit-test/focus surface, not merely an empty clip.
+            self.branches_panel.hide()
+
+    def _settle_branch_drawer(self):
+        self._branch_animation.stop()
+        self._finish_branch_slide()
+
+    def _position_branch_drawer(self):
+        r = self.graph_view.geometry().adjusted(7,7,-7,-7)
+        if r.width() <= 0 or r.height() <= 0:
+            return
+        self.branch_button.move(r.left(), r.top())
+        self.branch_button.raise_()
+        top = self.branch_button.geometry().bottom()+7
+        width = min(286, r.width())
+        height = max(1, r.bottom()-top+1-45)
+        # Entirely outside the parent's clip at progress zero; open position
+        # and visible graph geometry are independent of every animation tick.
+        x = round(-width+(width+r.left())*self._branch_slide)
+        self.branches_panel.setGeometry(x, top, width, height)
 
     def _place_drawers(self):
         r = self.graph_area.rect().adjusted(7,7,-7,-7)
         if r.width() <= 0 or r.height() <= 0:
             return
-        self.branches_panel.setGeometry(r.left(), r.top(), min(286,r.width()), max(1,r.height()-52))
+        self._position_branch_drawer()
         expanded = self.details_panel.expanded
         width = min(r.width(), 354 if expanded else 256)
         height = min(r.height(), r.height()-6 if expanded else self.details_panel.sizeHint().height())
         self.details_panel.setGeometry(r.right()-width+1,r.top(),width,max(1,height))
-        if r.width() < 745 and not self.details_panel.isHidden() and not self.branches_panel.isHidden():
-            self.branches_panel.hide()
+        if r.width() < 745 and not self.details_panel.isHidden() and self._branch_open:
+            self._set_branch_drawer(False, animate=False)
 
     def eventFilter(self, watched, event):  # noqa: N802
-        if watched is self.graph_area and event.type() == QEvent.Type.Resize:
-            self._place_drawers()
+        if watched is self.graph_area or watched is self.graph_view:
+            if event.type() == QEvent.Type.Resize:
+                self._place_drawers()
+            elif watched is self.graph_area and event.type() == QEvent.Type.Hide:
+                self._settle_branch_drawer()
+            elif watched is self.graph_area and event.type() == QEvent.Type.Show:
+                self._place_drawers()
         return super().eventFilter(watched,event)
 
     def refresh_appearance(self):

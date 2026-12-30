@@ -72,6 +72,7 @@ def test_narrow_window_never_opens_two_overlapping_drawers(qt_app):
         page.graph_view.select_commit(data.commits[0].hash,emit_signal=True)
         page.branch_button.click()
         assert page.branches_panel.isVisible() and page.details_panel.isHidden()
+        page._branch_animation.setCurrentTime(page._branch_animation.duration())
         assert page.graph_area.rect().contains(page.branches_panel.geometry())
     finally:
         page.close()

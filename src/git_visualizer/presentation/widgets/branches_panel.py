@@ -32,8 +32,9 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from git_visualizer.presentation.widgets.action_menu import ActionMenu
-from PySide6.QtCore import QPoint, Qt, Signal
-from PySide6.QtGui import QAction
+from PySide6.QtCore import QPoint, QPointF, Qt, Signal
+from PySide6.QtGui import QAction, QColor, QPen, QPainter
+from git_visualizer.presentation.theme import colors
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog, QLineEdit,
@@ -66,6 +67,29 @@ _EMPTY_TAGS_TEXT = "Тегов нет"
 _REMOTE_TREE_TOOLTIP = (
     "Remote-tracking ветка: создайте локальную tracking branch в контекстном меню."
 )
+
+
+class _BranchesTree(QTreeWidget):
+    """Native tree interaction with a quiet, theme-aware expand/collapse glyph."""
+
+    def drawBranches(self, painter, rect, index):  # noqa: N802
+        if not self.model().hasChildren(index):
+            return
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor(colors()["muted"]), 1.4, Qt.PenStyle.SolidLine,
+                            Qt.PenCapStyle.RoundCap))
+        rtl = self.layoutDirection() == Qt.LayoutDirection.RightToLeft
+        x = rect.left()+self.indentation()/2 if rtl else rect.right()-self.indentation()/2
+        y = rect.center().y()
+        if self.isExpanded(index):
+            points = (QPointF(x-3.5,y-1.5), QPointF(x,y+2), QPointF(x+3.5,y-1.5))
+        else:
+            d = -1 if rtl else 1
+            points = (QPointF(x-1.5*d,y-3.5), QPointF(x+2*d,y), QPointF(x-1.5*d,y+3.5))
+        painter.drawLine(points[0],points[1])
+        painter.drawLine(points[1],points[2])
+        painter.restore()
 
 
 class BranchesPanel(QWidget):
@@ -134,12 +158,13 @@ class BranchesPanel(QWidget):
         title.setObjectName("branches_panel_title")
         title.setStyleSheet("font-weight: 600;")
 
-        self.tree = QTreeWidget(self)
+        self.tree = _BranchesTree(self)
         self.tree.setObjectName("branches_tree")
         self.tree.setHeaderHidden(True)
         self.tree.setRootIsDecorated(True)
         self.tree.setSelectionMode(QTreeWidget.SelectionMode.SingleSelection)
         self.tree.setUniformRowHeights(True)
+        self.tree.setMouseTracking(True)
         self.tree.currentItemChanged.connect(self._on_current_item_changed)
         self.tree.itemDoubleClicked.connect(self._on_item_double_clicked)
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -226,6 +251,7 @@ class BranchesPanel(QWidget):
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
         close = QPushButton("×", self)
+        close.setObjectName("branch_drawer_close")
         close.setToolTip("Скрыть ветки")
         close.setAccessibleName("Скрыть ветки")
         close.setFixedWidth(28)
@@ -235,6 +261,7 @@ class BranchesPanel(QWidget):
         heading.addWidget(close)
         layout.addLayout(heading)
         self.filter_edit = QLineEdit(self)
+        self.filter_edit.setObjectName("branches_filter")
         self.filter_edit.setPlaceholderText("Найти ветку или тег…")
         self.filter_edit.setClearButtonEnabled(True)
         self.filter_edit.textChanged.connect(self._filter_rows)
