@@ -7,7 +7,7 @@ from collections.abc import Callable
 from PySide6.QtCore import QEvent, QPoint, QSignalBlocker, Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QHBoxLayout, QMainWindow, QMessageBox, QMenu,
-    QPushButton, QSizePolicy, QStackedWidget, QTabBar, QVBoxLayout, QWidget,
+    QPushButton, QSizePolicy, QStackedWidget, QTabBar, QToolButton, QVBoxLayout, QWidget,
 )
 
 from git_visualizer.application.errors import (
@@ -108,6 +108,15 @@ class TabbedMainWindow(QMainWindow):
         self.plus_button.setAccessibleName("Открыть репозиторий")
         self.plus_button.setToolTip("Открыть репозиторий")
         self.plus_button.setFixedWidth(34)
+        self.actions_button=QToolButton(self.tab_row)
+        self.actions_button.setObjectName("global_actions_button")
+        self.actions_button.setText("⋯")
+        self.actions_button.setAccessibleName("Все действия")
+        self.actions_button.setToolTip("Все действия приложения")
+        self.actions_button.setFixedSize(34,28)
+        self.actions_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.actions_button.setStyleSheet("QToolButton {font-size: 19px; padding: 2px;} QToolButton::menu-indicator {image:none;width:0;}")
+        row.addWidget(self.actions_button)
         row.addWidget(self.tab_bar, 1)
         row.addWidget(self.plus_button)
         self._tab_chrome = WindowChrome(self,self.tab_row)
@@ -129,6 +138,7 @@ class TabbedMainWindow(QMainWindow):
         self.refresh_coordinator = LocalRefreshCoordinator(self, settings.auto_refresh_enabled())
         self.auto_fetch_coordinator = AutoFetchCoordinator(self, settings)
         self.action_registry = ActionRegistry(self)
+        self.actions_button.setMenu(self.action_registry.menu)
         self.actions = self.action_registry.actions
         self.tab_bar.setToolTip('Переключение вкладок (Ctrl+Tab / Ctrl+Shift+Tab)')
         self.plus_button.setToolTip('Открыть репозиторий (Ctrl+O)')

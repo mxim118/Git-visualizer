@@ -2306,7 +2306,7 @@ class MainWindow(QMainWindow):
             self.commit_overlay.hide_overlay()
         self._workspace_update_in_progress = True
         try:
-            self.workspace_page.set_workspace_data(data)
+            self.workspace_page.set_workspace_data(data,responsive_build=self._initial_workspace_waiting)
             self.search_overlay.set_branches(data.branches)
             self.search_overlay.finish_refresh(True)
             if selection is not None:

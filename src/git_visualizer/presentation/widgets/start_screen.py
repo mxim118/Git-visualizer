@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from math import cos, sin, pi
+from math import cos, sin, pi, ceil
 from pathlib import PureWindowsPath
 
 from PySide6.QtCore import QElapsedTimer, QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal, QSignalBlocker
 from PySide6.QtGui import (
     QAction, QBrush, QColor, QFont, QFontMetrics, QIcon, QKeySequence,
-    QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QRadialGradient,
+    QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QRadialGradient, QRegion,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView, QFrame, QHBoxLayout, QLabel, QListWidget,
@@ -210,51 +210,89 @@ class _ElidedLabel(QLabel):
         super().setText(self.fontMetrics().elidedText(self.full_text,Qt.TextElideMode.ElideMiddle,max(0,self.width()-2)))
 
 
-class _StartCard(QFrame):
-    """A single continuous, subdued dotted backdrop behind both card regions."""
+def _pixmap(width, height, dpr):
+    # Allocate physical pixels once and paint in logical coordinates.
+    pix=QPixmap(max(1,ceil(width*dpr)),max(1,ceil(height*dpr)))
+    pix.setDevicePixelRatio(dpr)
+    pix.fill(Qt.GlobalColor.transparent)
+    return pix
 
-    def paintEvent(self, event):
+
+class _StartCard(QFrame):
+    """Continuous and cached low-contrast grid behind both card regions."""
+
+    def __init__(self,parent):
+        super().__init__(parent)
+        self._grid_key=None
+        self._grid=None
+
+    def grid_pixmap(self):
+        palette=colors()
+        key=(self.width(),self.height(),self.devicePixelRatioF(),palette["line"])
+        if key==self._grid_key and self._grid is not None:
+            return self._grid
+        self._grid_key=key
+        self._grid=_pixmap(self.width(),self.height(),key[2])
+        p=QPainter(self._grid)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        clip=QPainterPath()
+        clip.addRoundedRect(QRectF(self.rect()).adjusted(2,2,-2,-2),7,7)
+        p.setClipPath(clip)
+        p.setPen(Qt.PenStyle.NoPen)
+        width=max(1,self.width())
+        dot=QColor(palette["line"])
+        for x in range(8,width-4,12):
+            t=x/width
+            dot.setAlpha(round(5+143*t*t))
+            p.setBrush(dot)
+            for y in range(8,self.height()-4,12):
+                p.drawEllipse(QPointF(x,y),1,1)
+        p.end()
+        return self._grid
+
+    def paintEvent(self,event):
         super().paintEvent(event)
-        p = QPainter(self)
-        try:
-            p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            clip = QPainterPath()
-            clip.addRoundedRect(QRectF(self.rect()).adjusted(2,2,-2,-2),7,7)
-            p.setClipPath(clip)
-            p.setPen(Qt.PenStyle.NoPen)
-            width = max(1,self.width())
-            dot = QColor(colors()["line"])
-            for x in range(8,width-4,12):
-                # Smooth ramp across the whole card; preserve contrast under
-                # text and never make the dots compete with the graph itself.
-                t = x / width
-                dot.setAlpha(round(5+143*t*t))
-                p.setBrush(dot)
-                for y in range(8,self.height()-4,12):
-                    p.drawEllipse(QPointF(x,y),1.0,1.0)
-        finally:
-            p.end()
+        p=QPainter(self)
+        p.drawPixmap(0,0,self.grid_pixmap())
+        p.end()
+
+
+def _smoothstep(value):
+    t=min(1.,max(0.,value))
+    return t*t*(3.-2.*t)
 
 
 class _StartGraph(QWidget):
-    """Decorative launcher graph; pulses indicate a real pending operation, not history."""
+    """Cached launcher illustration with elapsed-time, softly fading pulses."""
 
-    def __init__(self, parent):
+    def __init__(self,parent):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        # Its opaque cache includes the matching slice of the card backdrop,
+        # so each animation tick need not repaint text, buttons or grid.
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Expanding)
         self.setMinimumSize(125,94)
-        self._loading = False
-        self._clock = QElapsedTimer()
-        self._timer = QTimer(self)
-        self._timer.setInterval(32)
-        self._timer.timeout.connect(self.update)
+        self._loading=False
+        self._clock=QElapsedTimer()
+        self._timer=QTimer(self)
+        self._timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._timer.setInterval(16)
+        self._timer.timeout.connect(self._advance)
+        self._cache_key=None
+        self._static=None
+        self._routes=[]
+        self._particles=[]
+        self._head=None
+        self._tail=None
 
-    def set_loading(self, loading):
-        if self._loading != loading:
-            self._loading = loading
+    def set_loading(self,loading):
+        if self._loading!=loading:
+            self._loading=loading
             if loading:
                 self._clock.start()
+            else:
+                self._particles=[]
         if loading and self.isVisible():
             if not self._timer.isActive():
                 self._timer.start()
@@ -262,93 +300,164 @@ class _StartGraph(QWidget):
             self._timer.stop()
         self.update()
 
-    def showEvent(self, event):
+    def showEvent(self,event):
         super().showEvent(event)
         self.set_loading(self._loading)
 
-    def hideEvent(self, event):
+    def hideEvent(self,event):
         self._timer.stop()
         super().hideEvent(event)
 
-    def paintEvent(self, event):
-        p = QPainter(self)
-        try:
-            p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            c = colors()
-            span = min(285,self.width()-30)
-            x = (self.width()-span)/2
-            y = self.height()*0.64
-            dy = min(47,self.height()*0.33)
-            pts = [QPointF(x,y),QPointF(x+.24*span,y),QPointF(x+.46*span,y-dy),
-                   QPointF(x+.79*span,y-dy),QPointF(x+.72*span,y),QPointF(x+span,y)]
-            accent = QColor(c["accent"])
-            highlight = QColor("#c7b9ff" if c["canvas"]=="#10101b" else "#7856df")
-            branch = QPainterPath(pts[1])
-            gap = pts[2].x()-pts[1].x()
-            # Horizontal tangents on both ends keep the branch fluid rather
-            # than a sharp diagonal. The spine stays straight and continuous.
-            branch.cubicTo(QPointF(pts[1].x()+gap*.58,pts[1].y()),
-                           QPointF(pts[2].x()-gap*.58,pts[2].y()),pts[2])
-            branch.lineTo(pts[3])
-            tint = QLinearGradient(pts[0],pts[5])
-            tint.setColorAt(0,accent)
-            tint.setColorAt(.55,highlight)
-            tint.setColorAt(1,accent)
-            p.setPen(QPen(QBrush(tint),2.2,Qt.PenStyle.SolidLine,Qt.PenCapStyle.RoundCap))
-            p.drawLine(pts[0],pts[5])
-            p.drawPath(branch)
-            for i,point in enumerate(pts):
-                if i in (2,4):
-                    bright = QColor(highlight)
-                    halo = QRadialGradient(point,14)
-                    bright.setAlpha(105)
-                    halo.setColorAt(0,bright)
-                    bright.setAlpha(0)
-                    halo.setColorAt(1,bright)
-                    p.setPen(Qt.PenStyle.NoPen)
-                    p.setBrush(halo)
-                    p.drawEllipse(point,14,14)
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(highlight if i in (2,4) else accent)
-                p.drawEllipse(point,4.7 if i in (2,4) else 4,4.7 if i in (2,4) else 4)
-            if self._loading and self._clock.isValid():
-                spine = QPainterPath(pts[0])
-                spine.lineTo(pts[5])
-                fork = QPainterPath(pts[0])
-                fork.lineTo(pts[1])
-                fork.connectPath(branch)
-                distance = (self._clock.elapsed()%2350)/2350 * (max(spine.length(),fork.length())+40)-20
-                # The two pulses travel together until the junction, then
-                # follow each exact path at equal speed; never cut a curve.
-                seen = set()
-                for route in (spine,fork):
-                    length = route.length()
-                    for trail, radius, alpha in ((20,6,40),(10,10,75),(0,17,180)):
-                        d = distance-trail
-                        if not 0 <= d <= length:
-                            continue
-                        point = route.pointAtPercent(route.percentAtLength(d))
-                        key = (round(point.x()),round(point.y()),trail)
-                        if key in seen:
-                            continue
-                        seen.add(key)
-                        fade = min(1,d/12,(length-d)/12)
-                        tint = QColor(highlight)
-                        glow = QRadialGradient(point,radius)
-                        tint.setAlpha(round(alpha*fade))
-                        glow.setColorAt(0,tint)
-                        tint.setAlpha(0)
-                        glow.setColorAt(1,tint)
-                        p.setPen(Qt.PenStyle.NoPen)
-                        p.setBrush(glow)
-                        p.drawEllipse(point,radius,radius)
-                        if trail==0:
-                            core = QColor(highlight.lighter(145) if c["canvas"]=="#10101b" else accent)
-                            core.setAlpha(round(245*fade))
-                            p.setBrush(core)
-                            p.drawEllipse(point,3.8,3.8)
-        finally:
-            p.end()
+    @staticmethod
+    def _sprite(size,dpr,highlight,accent,head):
+        pix=_pixmap(size,size,dpr)
+        p=QPainter(pix)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        center=QPointF(size/2,size/2)
+        gradient=QRadialGradient(center,size/2)
+        for position,color,alpha in ((0,highlight,205 if head else 116),
+                                     (.17,highlight,154 if head else 85),
+                                     (.38,accent,65 if head else 37),
+                                     (.7,accent,16),(1,accent,0)):
+            shade=QColor(color)
+            shade.setAlpha(alpha)
+            gradient.setColorAt(position,shade)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(gradient)
+        p.drawEllipse(center,size/2,size/2)
+        p.end()
+        return pix
+
+    @staticmethod
+    def _sample(path):
+        # Flatten once per size/theme, not in paintEvent or each animation tick.
+        length=path.length()
+        count=max(1,round(length/2))
+        points=[path.pointAtPercent(path.percentAtLength(length*i/count)) for i in range(count+1)]
+        return length,points
+
+    @staticmethod
+    def _point(route,distance):
+        length,points=route
+        if length<=0:
+            return points[0]
+        index=min(len(points)-2,max(0,int(distance/length*(len(points)-1))))
+        u=min(1.,max(0.,distance/length*(len(points)-1)-index))
+        return points[index]*(1-u)+points[index+1]*u
+
+    def _ensure_cache(self):
+        card=self.parentWidget()
+        c=colors()
+        dpr=self.devicePixelRatioF()
+        key=(self.width(),self.height(),self.x(),self.y(),card.width(),card.height(),dpr,c["canvas"])
+        if key==self._cache_key and self._static is not None:
+            return
+        self._cache_key=key
+        self._particles=[]
+        self._static=_pixmap(self.width(),self.height(),dpr)
+        self._static.fill(QColor(c["raised"]))
+        p=QPainter(self._static)
+        # Same absolute grid coordinates and gradient as the entire card.
+        p.drawPixmap(-self.x(),-self.y(),card.grid_pixmap())
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        span=max(1,min(285,self.width()-30))
+        x=(self.width()-span)/2
+        y=self.height()*.64
+        dy=min(47,self.height()*.33)
+        pts=[QPointF(x,y),QPointF(x+.24*span,y),QPointF(x+.46*span,y-dy),
+             QPointF(x+.79*span,y-dy),QPointF(x+.72*span,y),QPointF(x+span,y)]
+        accent=QColor(c["accent"])
+        highlight=QColor("#c7b9ff" if c["canvas"]=="#10101b" else "#7856df")
+        branch=QPainterPath(pts[1])
+        gap=pts[2].x()-pts[1].x()
+        branch.cubicTo(QPointF(pts[1].x()+gap*.58,pts[1].y()),
+                       QPointF(pts[2].x()-gap*.58,pts[2].y()),pts[2])
+        branch.lineTo(pts[3])
+        tint=QLinearGradient(pts[0],pts[5])
+        tint.setColorAt(0,accent);tint.setColorAt(.55,highlight);tint.setColorAt(1,accent)
+        p.setPen(QPen(QBrush(tint),2.2,Qt.PenStyle.SolidLine,Qt.PenCapStyle.RoundCap))
+        p.drawLine(pts[0],pts[5]);p.drawPath(branch)
+        for i,point in enumerate(pts):
+            if i in (2,4):
+                glow=QRadialGradient(point,14)
+                shade=QColor(highlight);shade.setAlpha(85);glow.setColorAt(0,shade)
+                shade.setAlpha(0);glow.setColorAt(1,shade)
+                p.setPen(Qt.PenStyle.NoPen);p.setBrush(glow);p.drawEllipse(point,14,14)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(highlight if i in (2,4) else accent)
+            p.drawEllipse(point,4.7 if i in (2,4) else 4,4.7 if i in (2,4) else 4)
+        p.end()
+        spine=QPainterPath(pts[0]);spine.lineTo(pts[5])
+        fork=QPainterPath(pts[0]);fork.lineTo(pts[1]);fork.connectPath(branch)
+        self._routes=[self._sample(spine),self._sample(fork)]
+        self._head=self._sprite(34,dpr,highlight.lighter(110),accent,True)
+        self._tail=self._sprite(19,dpr,highlight,accent,False)
+
+    def _frame(self):
+        if not self._loading or not self._clock.isValid() or not self._routes:
+            return []
+        period=max(route[0] for route in self._routes)+46
+        travelled=self._clock.nsecsElapsed()/1e9*126
+        particles=[]
+        seen=set()
+        # Two unobtrusive pulses overlap in time. Shared portions before
+        # the fork are drawn only once instead of doubling their brightness.
+        for offset in (0.,period/2):
+            distance=(travelled+offset)%period-16
+            for route in self._routes:
+                length=route[0]
+                for i in range(6,-1,-1):
+                    d=distance-i*5.
+                    if not 0<=d<=length:
+                        continue
+                    point=self._point(route,d)
+                    marker=(round(point.x()*2),round(point.y()*2),i,offset)
+                    if marker in seen:
+                        continue
+                    seen.add(marker)
+                    fade=_smoothstep(min(d/23,(length-d)/23))
+                    if i:
+                        fade*=.43*((7-i)/7)**1.5
+                    if fade>.003:
+                        particles.append((point,self._tail if i else self._head,fade))
+        return particles
+
+    @staticmethod
+    def _region(particles):
+        region=QRegion()
+        for point,pix,_ in particles:
+            w=pix.width()/pix.devicePixelRatio()
+            h=pix.height()/pix.devicePixelRatio()
+            region=region.united(QRegion(QRectF(point.x()-w/2-2,point.y()-h/2-2,w+4,h+4).toAlignedRect()))
+        return region
+
+    def _advance(self):
+        if not self._loading or not self.isVisible():
+            self._timer.stop()
+            return
+        previous=self._cache_key
+        self._ensure_cache()
+        frame=self._frame()
+        dirty=self._region(self._particles).united(self._region(frame))
+        self._particles=frame
+        if previous!=self._cache_key:
+            self.update()
+        elif not dirty.isEmpty():
+            self.update(dirty)
+
+    def paintEvent(self,event):
+        self._ensure_cache()
+        p=QPainter(self)
+        # Fill the clipped logical area first: with fractional Windows DPI a
+        # rounded pixmap edge otherwise leaves a one-pixel unpainted seam.
+        p.fillRect(event.rect(),QColor(colors()["raised"]))
+        p.drawPixmap(0,0,self._static)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        for point,pix,opacity in self._particles:
+            p.setOpacity(opacity)
+            p.drawPixmap(QPointF(point.x()-pix.width()/pix.devicePixelRatio()/2,
+                                point.y()-pix.height()/pix.devicePixelRatio()/2),pix)
+        p.end()
 
 
 class StartScreen(QWidget):

@@ -282,7 +282,8 @@ class WorkspacePage(QWidget):
 
     def set_workspace_data(
         self, data: WorkspaceData, *, preserve_selection: bool = False,
-        rebuild_graph: bool = True, local_refresh: bool = False
+        rebuild_graph: bool = True, local_refresh: bool = False,
+        responsive_build: bool = False,
     ) -> None:
         """Отображает загруженные историю, граф, ветки и remote.
 
@@ -317,6 +318,7 @@ class WorkspacePage(QWidget):
         if rebuild_graph:
             self.graph_view.set_graph(
                 data.layout, commits=data.commits, ref_labels=data.ref_labels,
+                responsive_build=responsive_build,
             )
             if selected_commit is not None:
                 self.graph_view.select_commit(self._selected_commit_hash)

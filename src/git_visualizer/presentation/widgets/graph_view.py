@@ -328,6 +328,7 @@ class GraphView(QGraphicsView):
         commits: Sequence[Commit] = (),
         ref_labels: Mapping[str, Sequence[RefLabel]] | None = None,
         fit: bool = True,
+        responsive_build: bool = False,
     ) -> None:
         """Показывает готовую раскладку.
 
@@ -369,11 +370,17 @@ class GraphView(QGraphicsView):
         self._build_fit = fit
         self._building = True
 
-        if len(layout.nodes) <= ASYNC_BUILD_NODE_THRESHOLD:
+        # Keep the loader's animation responsive even for medium scenes that
+        # would normally be cheap enough to build synchronously. Do not change
+        # the established rendering path for refresh or a second already-open tab.
+        self._active_build_budget = .004 if responsive_build else BUILD_CHUNK_BUDGET_SECONDS
+        self._active_build_interval = 1 if responsive_build else 0
+        threshold = 16 if responsive_build else ASYNC_BUILD_NODE_THRESHOLD
+        if len(layout.nodes) <= threshold:
             self._consume_build_queue(budget=None)
             self._finish_build()
             return
-        self._build_timer.start(0)
+        self._build_timer.start(self._active_build_interval)
 
     @property
     def is_building(self) -> bool:
@@ -396,9 +403,9 @@ class GraphView(QGraphicsView):
     def _build_next_chunk(self) -> None:
         if not self._building:
             return
-        self._consume_build_queue(budget=BUILD_CHUNK_BUDGET_SECONDS)
+        self._consume_build_queue(budget=self._active_build_budget)
         if self._build_index < len(self._build_nodes):
-            self._build_timer.start(0)
+            self._build_timer.start(self._active_build_interval)
         else:
             self._finish_build()
 
