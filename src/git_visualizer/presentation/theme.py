@@ -84,14 +84,30 @@ def apply_theme(name):
         QMenu::item:disabled, QPushButton:disabled, QToolButton:disabled { color: %(disabled)s; }
         QPushButton, QToolButton, QComboBox, QSpinBox { background: %(surface)s; color: %(text)s;
             border: 1px solid %(line)s; border-radius: 5px; padding: 4px 8px; }
-        QPushButton, QToolButton { font-family: "%(mono_family)s"; font-weight: 500; }
+        QPushButton, QToolButton { font-family: "%(mono_family)s"; font-weight: 500; outline: none; }
+        QCheckBox, QRadioButton { outline: none; border-radius: 4px; }
+        QCheckBox:enabled:hover, QCheckBox:enabled:focus, QRadioButton:enabled:hover, QRadioButton:enabled:focus {
+            background: %(hover)s; }
         QLabel[typographyRole="heading"], QLabel[typographyRole="hash"] {
             font-family: "%(mono_family)s"; font-weight: 600; }
         QTabBar#repository_tabs { font-family: "%(mono_family)s"; font-weight: 500; }
-        QPushButton:hover, QToolButton:hover { background: %(hover)s; }
         QPushButton:checked, QToolButton:checked, QTabBar::tab:selected { background: %(selected)s; color: %(text)s; }
-        QPushButton:default, QPushButton[primary="true"] { border-color: %(accent)s; font-weight: 600; }
-        QPushButton:focus, QToolButton:focus, QLineEdit:focus, QPlainTextEdit:focus, QTreeView:focus { border-color: %(accent)s; }
+        QPushButton:enabled:hover, QPushButton:enabled:focus, QToolButton:enabled:hover, QToolButton:enabled:focus {
+            background: %(hover)s; }
+        QPushButton:checked:enabled:hover, QPushButton:checked:enabled:focus,
+        QToolButton:checked:enabled:hover, QToolButton:checked:enabled:focus { background: %(selected_focus)s; }
+        QPushButton:enabled:pressed, QToolButton:enabled:pressed,
+        QPushButton:checked:enabled:pressed, QToolButton:checked:enabled:pressed { background: %(selected)s; }
+        /* Keep default/primary emphasis without a border that migrates with keyboard focus. */
+        QPushButton:default, QPushButton[primary="true"] { font-weight: 600; }
+        QPushButton[primary="true"] { background: %(selected)s; }
+        QPushButton[primary="true"]:enabled:hover, QPushButton[primary="true"]:enabled:focus {
+            background: %(selected_focus)s; }
+        QPushButton[primary="true"]:enabled:pressed { background: %(selected)s; }
+        QPushButton:disabled, QToolButton:disabled, QCheckBox:disabled, QRadioButton:disabled {
+            color: %(disabled)s; }
+        QPushButton[primary="true"]:disabled { background: %(raised)s; }
+        QLineEdit:focus, QPlainTextEdit:focus, QTreeView:focus { border-color: %(accent)s; }
         QLineEdit, QPlainTextEdit, QTextEdit, QTreeView, QListView, QTableView { background: %(surface)s;
             color: %(text)s; alternate-background-color: %(raised)s; selection-background-color: %(selected)s;
             selection-color: %(text)s; border: 1px solid %(line)s; border-radius: 4px; }
@@ -124,7 +140,7 @@ def apply_theme(name):
         QTabBar#repository_tabs { background: %(raised)s; border: none; }
         QTabBar#repository_tabs::tab { border: none; margin: 0; padding: 0 8px; }
         QTabBar#repository_tabs QToolButton { background: %(raised)s; border: none; padding: 0; }
-        QTabBar#repository_tabs QToolButton:hover { background: %(hover)s; }
+        QTabBar#repository_tabs QToolButton:enabled:hover, QTabBar#repository_tabs QToolButton:enabled:focus { background: %(hover)s; }
         QPushButton#add_repository_tab, QToolButton#global_actions_button,
         #top_bar QPushButton, #top_bar QToolButton, #workspace_navigation QPushButton {
             background: transparent; color: %(text)s; border: none; border-radius: 5px; }
@@ -134,16 +150,19 @@ def apply_theme(name):
             background: %(raised)s; border: none; border-radius: 5px; }
         #top_bar QComboBox::drop-down { border: none; width: 18px; }
         #top_bar QComboBox::down-arrow { image: none; width: 0; height: 0; }
-        QPushButton#add_repository_tab:hover, QToolButton#global_actions_button:hover,
-        #top_bar QPushButton:hover, #top_bar QToolButton:hover, #top_bar QComboBox:hover,
-        #workspace_navigation QPushButton:hover { background: %(hover)s; }
-        QPushButton#add_repository_tab:pressed, QToolButton#global_actions_button:pressed,
-        #top_bar QPushButton:pressed, #top_bar QToolButton:pressed,
-        #workspace_navigation QPushButton:pressed, #workspace_navigation QPushButton:checked {
-            background: %(selected)s; color: %(text)s; }
-        QPushButton#add_repository_tab:focus, QToolButton#global_actions_button:focus,
-        #top_bar QPushButton:focus, #top_bar QToolButton:focus, #top_bar QComboBox:focus,
-        #workspace_navigation QPushButton:focus { background: %(hover)s; color: %(accent)s; border: none; }
+        QPushButton#add_repository_tab:enabled:hover, QPushButton#add_repository_tab:enabled:focus,
+        QToolButton#global_actions_button:enabled:hover, QToolButton#global_actions_button:enabled:focus,
+        #top_bar QPushButton:enabled:hover, #top_bar QPushButton:enabled:focus,
+        #top_bar QToolButton:enabled:hover, #top_bar QToolButton:enabled:focus,
+        #top_bar QComboBox:hover, #workspace_navigation QPushButton:enabled:hover,
+        #workspace_navigation QPushButton:enabled:focus { background: %(hover)s; }
+        #workspace_navigation QPushButton:checked { background: %(selected)s; color: %(text)s; }
+        #workspace_navigation QPushButton:checked:enabled:hover, #workspace_navigation QPushButton:checked:enabled:focus {
+            background: %(selected_focus)s; }
+        QPushButton#add_repository_tab:enabled:pressed, QToolButton#global_actions_button:enabled:pressed,
+        #top_bar QPushButton:enabled:pressed, #top_bar QToolButton:enabled:pressed,
+        #workspace_navigation QPushButton:enabled:pressed { background: %(selected)s; }
+        #top_bar QComboBox:focus { background: %(hover)s; color: %(accent)s; border: none; }
         QPushButton#add_repository_tab:disabled, QToolButton#global_actions_button:disabled,
         #top_bar QPushButton:disabled, #top_bar QToolButton:disabled, #top_bar QComboBox:disabled,
         #workspace_navigation QPushButton:disabled { color: %(disabled)s; }
@@ -156,10 +175,12 @@ def apply_theme(name):
             background: %(raised)s; color: %(text)s; border: none; border-radius: 5px; }
         QPushButton#branch_overlay_button { background: %(surface)s; padding: 4px 23px 4px 8px; }
         QPushButton#branch_overlay_button:checked { background: %(selected)s; }
-        QPushButton#branch_overlay_button:hover, #branch_drawer QPushButton:hover { background: %(hover)s; }
-        QPushButton#branch_overlay_button:pressed, #branch_drawer QPushButton:pressed { background: %(selected)s; }
-        QPushButton#branch_overlay_button:focus, #branch_drawer QPushButton:focus {
-            background: %(hover)s; color: %(accent)s; border: none; }
+        QPushButton#branch_overlay_button:enabled:hover, QPushButton#branch_overlay_button:enabled:focus,
+        #branch_drawer QPushButton:enabled:hover, #branch_drawer QPushButton:enabled:focus { background: %(hover)s; }
+        QPushButton#branch_overlay_button:checked:enabled:hover, QPushButton#branch_overlay_button:checked:enabled:focus {
+            background: %(selected_focus)s; }
+        QPushButton#branch_overlay_button:enabled:pressed, #branch_drawer QPushButton:enabled:pressed {
+            background: %(selected)s; }
         #branch_drawer QPushButton:disabled { color: %(disabled)s; background: transparent; }
         QLineEdit#branches_filter { background: %(raised)s; color: %(text)s; border: none; border-radius: 5px; padding: 5px 7px; }
         QLineEdit#branches_filter:focus { background: %(hover)s; border: none; }
@@ -172,6 +193,15 @@ def apply_theme(name):
             background: %(selected)s; color: %(text)s; border: none; }
         QTreeWidget#branches_tree::item:selected:focus { background: %(selected_focus)s; color: %(text)s; }
         QTreeWidget#branches_tree::branch { background: transparent; }
+        #settings_sidebar, #settings_fetch_options { background: %(raised)s; border-radius: 8px; }
+        QPushButton[settingsSection="true"] { background: transparent; border: 0; padding: 8px 10px;
+            text-align: left; }
+        QPushButton[settingsSection="true"]:enabled:hover, QPushButton[settingsSection="true"]:enabled:focus {
+            background: %(hover)s; }
+        QPushButton[settingsSection="true"]:checked { background: %(selected)s; font-weight: 600; }
+        QPushButton[settingsSection="true"]:checked:enabled:hover, QPushButton[settingsSection="true"]:checked:enabled:focus {
+            background: %(selected_focus)s; }
+        QPushButton[settingsSection="true"]:enabled:pressed { background: %(selected)s; }
         #last_project { background: %(raised)s; border: 1px solid %(line)s; padding: 12px;
             border-radius: 8px; text-align: left; font-size: 15px; font-weight: 600; }
     """ % c)

@@ -40,9 +40,9 @@ class _ChromeButton(QToolButton):
         c=colors()
         p=QPainter(self)
         try:
-            active=self.isEnabled() and (self.underMouse() or self.isDown())
+            active=self.isEnabled() and (self.underMouse() or self.hasFocus() or self.isDown())
             pressed=self.isDown() and self.isEnabled()
-            if active or self.hasFocus():
+            if active:
                 if self.kind=="close" and active:
                     bg="#a62620" if pressed else "#c42b1c"
                 else:

@@ -655,8 +655,8 @@ class StartScreen(QWidget):
         self.more_button.setStyleSheet("QToolButton {padding:0;} QToolButton::menu-indicator {image:none;width:0;}")
         self._card.setStyleSheet("#start_screen_card { background: %s; border: 1px solid %s; border-radius: 9px; }"%(c["raised"],c["line"]))
         for b in (self.last_project,self.clone_button,self.create_button):
-            b.setStyleSheet("QPushButton { background: transparent; border: 0; color: %s; font-size: 15px; font-weight: 500; padding: 5px 3px; } QPushButton:hover { background: %s; border-radius: 5px; } QPushButton:disabled {color: %s;}"%(c["accent"],c["hover"],c["disabled"]))
-        self.empty_open_button.setStyleSheet("QPushButton {background: %s; border: 0; color: %s; font-size: 14px; font-weight: 500; padding: 7px 10px; border-radius: 6px;} QPushButton:disabled {color: %s;}"%(c["selected"],c["text"],c["disabled"]))
+            b.setStyleSheet("QPushButton { background: transparent; border: 0; color: %s; font-size: 15px; font-weight: 500; padding: 5px 3px; } QPushButton:enabled:hover, QPushButton:enabled:focus { background: %s; border-radius: 5px; } QPushButton:disabled {color: %s;}"%(c["accent"],c["hover"],c["disabled"]))
+        self.empty_open_button.setStyleSheet("QPushButton {background: %s; border: 0; color: %s; font-size: 14px; font-weight: 500; padding: 7px 10px; border-radius: 6px;} QPushButton:enabled:hover, QPushButton:enabled:focus {background: %s;} QPushButton:disabled {color: %s;}"%(c["selected"],c["text"],c["hover"],c["disabled"]))
         self.lists.setStyleSheet("QTabWidget::pane { border:0; } QTabBar::tab { background: transparent; color: %s; font-size: 18px; padding: 7px 16px 7px 2px; margin-right:12px; } QTabBar::tab:selected {font-weight:600; color:%s;} QTabBar::tab:disabled {color:%s;} QListView {background: transparent; border:0;}"%(c["muted"],c["text"],c["disabled"]))
         self._card.update()
         self._graph.update()

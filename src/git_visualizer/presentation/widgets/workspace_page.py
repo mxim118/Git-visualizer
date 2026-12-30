@@ -23,7 +23,7 @@ class _BranchToggleButton(QPushButton):
         super().paintEvent(event)
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        token = "disabled" if not self.isEnabled() else "accent" if self.hasFocus() else "text"
+        token = "text" if self.isEnabled() else "disabled"
         p.setPen(QPen(QColor(colors()[token]), 1.5, Qt.PenStyle.SolidLine,
                       Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
         d = -1 if self.isChecked() else 1
