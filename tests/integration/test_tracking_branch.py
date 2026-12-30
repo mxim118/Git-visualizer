@@ -509,7 +509,7 @@ def test_gui_creates_tracking_branch_from_context_menu_and_refreshes(
             for label in data.ref_labels[feature_tip]
         )
         assert window.workspace_page.top_bar.branch_tracking_label.text() == (
-            "Ahead 0 / Behind 0"
+            "↑ 0  ↓ 0"
         )
         wait_until(
             qt_app,

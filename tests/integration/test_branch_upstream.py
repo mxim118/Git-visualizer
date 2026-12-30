@@ -577,7 +577,7 @@ def test_gui_top_bar_shows_ahead_behind_for_current_branch(
         wait_until(
             qt_app,
             lambda: window.workspace_page.top_bar.branch_tracking_label.text()
-            == "Ahead 1 / Behind 0",
+            == "↑ 1  ↓ 0",
         )
         label = window.workspace_page.top_bar.branch_tracking_label
         assert "origin/main" in label.toolTip()

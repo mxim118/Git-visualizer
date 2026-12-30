@@ -1939,6 +1939,10 @@ class _RefLabelItem(QGraphicsItem):
             self._text_rect.height() / 2.0, self._text_rect.width() / 2.0
         )
         self._path = QPainterPath()
+        # Tag size and typography remain unchanged. The compact rounded
+        # rectangle and lane tint match the already accepted overview badge.
+        if label.is_tag:
+            radius = min(radius, 4.0)
         self._path.addRoundedRect(self._text_rect, radius, radius)
 
         if label.is_current:
@@ -1946,11 +1950,11 @@ class _RefLabelItem(QGraphicsItem):
             border = QPen(lane_color.darker(140), 1.0)
             self._text_color = QColor("#ffffff")
         elif label.is_tag:
-            # Тег отличается от веток цветом и рамкой (FR-GRAPH-12): не только
-            # подписью, но и оформлением метки.
-            self._fill = QBrush(QColor("#fef3c7"))
-            border = QPen(QColor("#b45309"), 1.0)
-            self._text_color = QColor("#92400e")
+            # Цвет дорожки, как в обзоре. Форма и (tag) отличают тег от ветки;
+            # выделение по-прежнему рисуется отдельной контрастной рамкой.
+            self._fill = QBrush(lane_color.lighter(168))
+            border = QPen(Qt.PenStyle.NoPen)
+            self._text_color = QColor("#161529")
         elif label.is_remote:
             self._fill = QBrush(QColor("#ffffff"))
             border = QPen(QColor("#94a3b8"), 1.0, Qt.PenStyle.DashLine)

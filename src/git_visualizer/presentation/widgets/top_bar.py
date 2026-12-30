@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QSizePolicy,
-    QStyle, QStyleOptionButton,
+    QStyle, QStyleOptionButton, QStyleOptionComboBox, QStylePainter,
     QWidget,
 )
 
@@ -87,6 +87,37 @@ class _ElidedStatusLabel(QLabel):
             super().setText(elided)
 
 
+class _CompactLabel(QLabel):
+    """Keep actual text/accessibility and elide only its painted representation."""
+
+    def __init__(self, text="", *, max_width, min_width, muted=False):
+        super().__init__(text)
+        self._max_width = max_width
+        self._min_width = min_width
+        self._muted = muted
+        self.setMaximumWidth(max_width)
+        self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+
+    def sizeHint(self):
+        hint = super().sizeHint()
+        hint.setWidth(min(hint.width(), self._max_width))
+        return hint
+
+    def minimumSizeHint(self):
+        hint = super().minimumSizeHint()
+        hint.setWidth(min(self.sizeHint().width(), self._min_width))
+        return hint
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setPen(QColor(colors()["muted" if self._muted else "text"]))
+        p.setFont(self.font())
+        rect = self.contentsRect()
+        text = p.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, rect.width())
+        p.drawText(rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
+        p.end()
+
+
 class _FetchTagsCheckBox(QCheckBox):
     """Keep the real checkbox, but avoid the OS's glaring white indicator in dark mode."""
 
@@ -117,8 +148,14 @@ class _RemoteCombo(QComboBox):
     """Theme-aware dropdown glyph, including the disabled and empty states."""
 
     def paintEvent(self, event):
-        super().paintEvent(event)
-        p = QPainter(self)
+        opt = QStyleOptionComboBox()
+        self.initStyleOption(opt)
+        text_rect = self.style().subControlRect(QStyle.ComplexControl.CC_ComboBox, opt,
+                                               QStyle.SubControl.SC_ComboBoxEditField, self)
+        opt.currentText = self.fontMetrics().elidedText(opt.currentText, Qt.TextElideMode.ElideRight, text_rect.width())
+        p = QStylePainter(self)
+        p.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, opt)
+        p.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, opt)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setPen(QPen(QColor(colors()["muted" if self.isEnabled() else "disabled"]), 1.3,
                       Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
@@ -167,17 +204,17 @@ class TopBar(QFrame):
         self.app_title_label.setObjectName("app_title_label")
         self.app_title_label.setStyleSheet("font-size: 16px; font-weight: 600;")
 
-        self.repository_name_label = QLabel(_PLACEHOLDER)
+        self.repository_name_label = _CompactLabel(_PLACEHOLDER, max_width=205, min_width=40)
         self.repository_name_label.setObjectName("repository_name_label")
         self.repository_name_label.setStyleSheet("font-weight: 600;")
 
-        self.branch_label = QLabel("Ветка: —")
+        self.branch_label = _CompactLabel("Ветка: —", max_width=205, min_width=56)
         self.branch_label.setObjectName("current_branch_label")
         toned_style(self.branch_label, "color: #334155;")
 
         # Ahead/Behind текущей ветки — сразу справа от её имени. Значения
         # относятся к remote-tracking refs последнего Fetch.
-        self.branch_tracking_label = QLabel()
+        self.branch_tracking_label = _CompactLabel(max_width=170, min_width=45, muted=True)
         self.branch_tracking_label.setObjectName("branch_tracking_label")
         toned_style(self.branch_tracking_label,
             "color: #475569; font-size: 12px;"
@@ -190,12 +227,15 @@ class TopBar(QFrame):
 
         self.remote_combo = _RemoteCombo(self)
         self.remote_combo.setObjectName("remote_combo")
+        self.remote_combo.setAccessibleName("Удалённый репозиторий (Remote) для Fetch и первого Push")
         self.remote_combo.setToolTip("Remote для Fetch и первого Push")
+        self.remote_label.setBuddy(self.remote_combo)
         self.remote_combo.setMinimumContentsLength(10)
         self.remote_combo.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToContents
         )
         self.remote_combo.currentIndexChanged.connect(self._update_action_states)
+        self.remote_combo.currentIndexChanged.connect(self._update_remote_tooltip)
 
         # Итог последней сетевой операции остаётся видимым после перезагрузки данных;
         # «Загрузка…» показывается отдельной меткой, чтобы результат не терялся.
@@ -299,16 +339,13 @@ class TopBar(QFrame):
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(8,3,8,3)
-        layout.setSpacing(4)
-        self.repository_name_label.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
-        self.repository_name_label.setMinimumWidth(45)
-        self.branch_label.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
-        self.branch_label.setMinimumWidth(55)
-        self.remote_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.remote_combo.setMinimumContentsLength(3)
-        self.remote_combo.setMinimumWidth(52)
-        self.remote_combo.setMaximumWidth(155)
-        for widget in (self.app_title_label,self.remote_label,self.remote_settings_button,
+        layout.setSpacing(8)
+        self.remote_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.remote_combo.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        self.remote_combo.setMinimumContentsLength(5)
+        self.remote_combo.setMinimumWidth(80)
+        self.remote_combo.setMaximumWidth(145)
+        for widget in (self.app_title_label,self.remote_settings_button,
                        self.identity_settings_button,self.refresh_button,self.close_button):
             widget.hide()
         options = self.options_button = QToolButton(self)
@@ -326,11 +363,10 @@ class TopBar(QFrame):
                 action.setEnabled(button.isEnabled())
         menu.aboutToShow.connect(sync_actions)
         options.setMenu(menu)
-        layout.addWidget(self.repository_name_label,2)
-        layout.addWidget(self.branch_label,2)
-        self.branch_tracking_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.branch_tracking_label.setMinimumWidth(0)
-        layout.addWidget(self.branch_tracking_label,1)
+        layout.addWidget(self.repository_name_label)
+        layout.addWidget(self.branch_label)
+        layout.addWidget(self.branch_tracking_label)
+        layout.addWidget(self.remote_label)
         layout.addWidget(self.remote_combo)
         layout.addWidget(self.compare_base_indicator)
         layout.addStretch(1)
@@ -383,25 +419,28 @@ class TopBar(QFrame):
                 "или выберите другую ветку."
             )
         elif status is None:
-            text = "Ahead/Behind недоступны"
+            text = "↑ —  ↓ —"
             tooltip = (
                 f"Upstream: {upstream}. Не удалось получить Ahead/Behind."
             )
         else:
             text = (
-                f"Ahead {status.ahead_count} / Behind {status.behind_count}"
+                f"↑ {status.ahead_count}  ↓ {status.behind_count}"
             )
             tooltip = (
-                f"Upstream: {upstream}. Значения на момент последнего Fetch."
+                f"Upstream: {upstream}. Впереди (Ahead): {status.ahead_count}; "
+                f"позади (Behind): {status.behind_count}. Значения на момент последнего Fetch."
             )
         self.branch_tracking_label.setText(text)
         self.branch_tracking_label.setToolTip(tooltip)
+        self.branch_tracking_label.setAccessibleName(tooltip)
         self.branch_tracking_label.show()
 
     def clear_branch_tracking(self) -> None:
         """Скрывает Ahead/Behind (нет текущей ветки или данные ещё не загружены)."""
         self.branch_tracking_label.clear()
         self.branch_tracking_label.setToolTip("")
+        self.branch_tracking_label.setAccessibleName("")
         self.branch_tracking_label.hide()
 
     def set_remotes(self, remotes: Iterable[Remote]) -> None:
@@ -433,12 +472,15 @@ class TopBar(QFrame):
         self.remote_combo.blockSignals(False)
 
         self._remote_names = names
-        self.remote_combo.setToolTip(
-            "Remote для Fetch и первого Push"
-            if names
-            else "В репозитории не настроен ни один remote"
-        )
+        self._update_remote_tooltip()
         self._update_action_states()
+
+    def _update_remote_tooltip(self):
+        name = self.remote_combo.currentText()
+        tooltip = (f"Удалённый репозиторий: {name}. Remote для Fetch и первого Push"
+                   if name else "В репозитории не настроен ни один remote")
+        self.remote_combo.setToolTip(tooltip)
+        self.remote_combo.setAccessibleDescription(tooltip)
 
     def set_compare_base(self, commit_hash: str | None) -> None:
         """Показывает компактную метку точки A или скрывает её (``None``).
@@ -478,6 +520,7 @@ class TopBar(QFrame):
         self.remote_combo.blockSignals(True)
         self.remote_combo.clear()
         self.remote_combo.blockSignals(False)
+        self._update_remote_tooltip()
         self.fetch_tags_checkbox.blockSignals(True)
         self.fetch_tags_checkbox.setChecked(False)
         self.fetch_tags_checkbox.blockSignals(False)

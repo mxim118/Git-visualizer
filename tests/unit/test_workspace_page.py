@@ -310,7 +310,7 @@ def test_top_bar_shows_current_branch_ahead_behind(qt_app) -> None:
 
         label = page.top_bar.branch_tracking_label
         assert not label.isHidden()
-        assert label.text() == "Ahead 2 / Behind 3"
+        assert label.text() == "↑ 2  ↓ 3"
         assert "origin/main" in label.toolTip()
         assert "последнего Fetch" in label.toolTip()
     finally:
@@ -337,7 +337,7 @@ def test_top_bar_shows_missing_gone_and_failed_states(qt_app) -> None:
         )
         assert (
             page.top_bar.branch_tracking_label.text()
-            == "Ahead/Behind недоступны"
+            == "↑ —  ↓ —"
         )
     finally:
         page.close()

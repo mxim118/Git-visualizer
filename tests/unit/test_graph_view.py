@@ -1253,8 +1253,8 @@ def test_ref_label_fill_is_not_taken_from_the_node_color(qt_app) -> None:
         if not item.label.is_current and not item.label.is_tag:
             assert sampled != view._lane_color(item.parentItem().node.lane).name(), item.label.text
         if item.label.is_tag:
-            # Тег отличается от веток собственной заливкой (FR-GRAPH-12).
-            assert sampled == "#fef3c7", item.label.text
+            # Тег сохраняет собственную форму/(tag), цвет согласован с обзорной меткой.
+            assert sampled == view._lane_color(item.parentItem().node.lane).lighter(168).name(), item.label.text
         checked += 1
     assert checked >= 4
     view.close()

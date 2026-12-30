@@ -378,7 +378,7 @@ def test_tracking_label_shows_ahead_and_behind(qt_app) -> None:
     bar.set_branch_tracking(upstream="origin/main", status=tracking())
 
     assert not bar.branch_tracking_label.isHidden()
-    assert bar.branch_tracking_label.text() == "Ahead 2 / Behind 3"
+    assert bar.branch_tracking_label.text() == "↑ 2  ↓ 3"
     assert "origin/main" in bar.branch_tracking_label.toolTip()
     assert "последнего Fetch" in bar.branch_tracking_label.toolTip()
 
@@ -389,7 +389,7 @@ def test_tracking_label_shows_explicit_zero_zero(qt_app) -> None:
 
     bar.set_branch_tracking(upstream="origin/main", status=tracking(0, 0))
 
-    assert bar.branch_tracking_label.text() == "Ahead 0 / Behind 0"
+    assert bar.branch_tracking_label.text() == "↑ 0  ↓ 0"
     assert "0/0" not in bar.branch_tracking_label.text()
 
 
@@ -401,7 +401,7 @@ def test_tracking_label_shows_missing_upstream_state(qt_app) -> None:
 
     assert bar.branch_tracking_label.text() == "Нет upstream"
     assert "не настроен" in bar.branch_tracking_label.toolTip()
-    assert "Ahead 0" not in bar.branch_tracking_label.text()
+    assert "↑ 0" not in bar.branch_tracking_label.text()
 
 
 def test_tracking_label_shows_gone_upstream_state(qt_app) -> None:
@@ -415,7 +415,7 @@ def test_tracking_label_shows_gone_upstream_state(qt_app) -> None:
     assert bar.branch_tracking_label.text() == "Upstream недоступен"
     assert "origin/main" in bar.branch_tracking_label.toolTip()
     assert "Fetch" in bar.branch_tracking_label.toolTip()
-    assert "Ahead 0" not in bar.branch_tracking_label.text()
+    assert "↑ 0" not in bar.branch_tracking_label.text()
 
 
 def test_tracking_label_shows_count_failure_state(qt_app) -> None:
@@ -424,9 +424,9 @@ def test_tracking_label_shows_count_failure_state(qt_app) -> None:
 
     bar.set_branch_tracking(upstream="origin/main", status=None)
 
-    assert bar.branch_tracking_label.text() == "Ahead/Behind недоступны"
+    assert bar.branch_tracking_label.text() == "↑ —  ↓ —"
     assert "Не удалось получить" in bar.branch_tracking_label.toolTip()
-    assert "Ahead 0" not in bar.branch_tracking_label.text()
+    assert "↑ 0" not in bar.branch_tracking_label.text()
 
 
 def test_new_repository_hides_stale_tracking_until_reloaded(qt_app) -> None:
