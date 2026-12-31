@@ -1,5 +1,6 @@
 """Application-wide appearance. No repository reads or model recreation on theme changes."""
 import re
+from time import perf_counter
 from functools import lru_cache
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QApplication
@@ -73,19 +74,30 @@ def toned_style(widget, template):
         if token == "line" and re.search(r"(?<!-)color:\s*$", template[:match.start()]):
             token = "muted"
         return c[token] if token else value
-    widget.setStyleSheet(_HEX.sub(resolve,template))
+    resolved = _HEX.sub(resolve,template)
+    if widget.styleSheet() != resolved:
+        widget.setStyleSheet(resolved)
 
 
-def apply_theme(name, accent=None):
-    """Apply one palette without replacing windows, resetting data or initiating a refresh."""
+def apply_theme(name, accent=None, *, schedule_refresh=None, on_finished=None, on_failed=None):
+    """Apply one palette without replacing windows or resetting data.
+
+    Startup and ordinary callers retain synchronous application. Settings Save
+    can yield between the genuine local-style/recolor steps on the GUI thread:
+    Qt's application stylesheet itself is an atomic synchronous operation.
+    """
     app = QApplication.instance()
     if app is None:
+        if on_finished is not None:
+            on_finished()
         return
     from git_visualizer.presentation.widgets.popup_chrome import install_popup_chrome
     install_popup_chrome(app)
     name = "dark" if name == "dark" else "light"
     accent = normalize_accent(app.property("gitVisualAccent") if accent is None else accent)
     if app.property("gitVisualTheme") == name and app.property("gitVisualAccent") == accent:
+        if on_finished is not None:
+            on_finished()
         return
     app.setProperty("gitVisualTheme", name)
     app.setProperty("gitVisualAccent", accent)
@@ -403,10 +415,45 @@ def apply_theme(name, accent=None):
         #last_project { background: %(raised)s; border: 1px solid %(line)s; padding: 12px;
             border-radius: 8px; text-align: left; font-size: 15px; font-weight: 600; }
     """ % c)
-    for widget in app.allWidgets():
+    from shiboken6 import isValid
+
+    def refresh_widget(widget):
+        if not isValid(widget):
+            return
         template = widget.property("appearanceTemplate")
         if isinstance(template,str):
             toned_style(widget, template)
         recolor = getattr(widget, "refresh_appearance", None)
         if callable(recolor):
             recolor()
+
+    widgets = iter(app.allWidgets())
+    if schedule_refresh is None:
+        for widget in widgets:
+            refresh_widget(widget)
+        if on_finished is not None:
+            on_finished()
+        return
+
+    def refresh_batch():
+        # No sleeps or invented stages. Return to the GUI event loop after
+        # bounded real work so the status animation and repaints can run.
+        deadline = perf_counter() + .010
+        try:
+            while True:
+                widget = next(widgets, None)
+                if widget is None:
+                    if on_finished is not None:
+                        on_finished()
+                    return
+                refresh_widget(widget)
+                if perf_counter() >= deadline:
+                    break
+        except Exception as error:
+            if on_failed is None:
+                raise
+            on_failed(error)
+            return
+        schedule_refresh(refresh_batch)
+
+    schedule_refresh(refresh_batch)

@@ -1030,8 +1030,12 @@ class TabbedMainWindow(QMainWindow):
         return True
 
     def _confirm(self, title: str, message: str) -> bool:
+        from git_visualizer.presentation.dialogs.settings_dialog import SettingsDialog
+        modal = QApplication.activeModalWidget()
+        owner = modal if (isinstance(modal, SettingsDialog) and modal.applying
+                          and modal.parentWidget() is self.active_pane) else self
         return QMessageBox.question(
-            self, title, message, QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            owner, title, message, QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         ) == QMessageBox.StandardButton.Yes
 

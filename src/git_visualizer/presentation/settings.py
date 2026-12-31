@@ -503,3 +503,8 @@ class AppSettings:
     def sync(self) -> None:
         """Сбрасывает настройки на диск (переживают перезапуск)."""
         self._settings.sync()
+
+    def sync_checked(self) -> bool:
+        """Explicit settings Save must not announce success after a storage error."""
+        self.sync()
+        return self._settings.status() == QSettings.Status.NoError

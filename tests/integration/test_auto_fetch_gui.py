@@ -1,5 +1,6 @@
 """Production Qt settings, schedule, ownership and quiet automatic Fetch states."""
 import threading
+import time
 
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox
@@ -22,6 +23,20 @@ def settings(win, action):
             action(dialog)
             buttons = dialog.findChild(QDialogButtonBox)
             buttons.button(QDialogButtonBox.StandardButton.Save).click()
+            deadline = time.monotonic() + 60
+            def close_after_save():
+                if dialog.applying and time.monotonic() >= deadline:
+                    errors.append(AssertionError("Settings Save did not finish"))
+                    QDialog.done(dialog, QDialog.DialogCode.Rejected)
+                elif dialog.applying:
+                    QTimer.singleShot(20, close_after_save)
+                else:
+                    try:
+                        assert dialog.isVisible()
+                    except BaseException as error:
+                        errors.append(error)
+                    dialog.reject()
+            QTimer.singleShot(20, close_after_save)
         except BaseException as error:
             errors.append(error)
             if dialog is not None:

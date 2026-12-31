@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QSize, Qt
+from PySide6.QtCore import QPointF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -28,6 +29,7 @@ from git_visualizer.presentation.settings import (
 )
 from git_visualizer.presentation.theme import toned_style
 from git_visualizer.presentation.widgets.setting_switch import SettingSwitch
+from git_visualizer.presentation.widgets.shimmer_label import ShimmerLabel
 from git_visualizer.presentation.widgets.quiet_inputs import QuietComboBox, QuietSpinBox
 from git_visualizer.presentation.widgets.window_style import large_dialog_layout, style_title
 
@@ -70,11 +72,17 @@ def _page(parent, name, title):
 
 
 class SettingsDialog(QDialog):
-    """Collect a draft; the owner applies settings only after an accepted dialog.
+    """Save applies the draft in place; closing discards only later edits.
 
-    Auto-fetch remains scoped to the current repository and the existing
-    coordinator owns permission, validation, resumption and network operations.
+    The owner persists preferences. Auto-fetch permission and destination
+    validation remain in its coordinator; the dialog only displays the result.
     """
+
+    save_requested = Signal()
+    _FETCH_EXPLANATION = (
+        "Fetch может обращаться к сети и менять tracking refs. "
+        "Изменения вступят в силу после сохранения."
+    )
 
     def __init__(
         self,
@@ -94,6 +102,14 @@ class SettingsDialog(QDialog):
         self.setWindowTitle("Настройки")
         self.setModal(True)
         self.resize(690, 520)
+        self._applying = False
+        self._next_apply = None
+        self._apply_timer = QTimer(self)
+        self._apply_timer.setSingleShot(True)
+        self._apply_timer.timeout.connect(self._run_apply_stage)
+        self._status_timer = QTimer(self)
+        self._status_timer.setSingleShot(True)
+        self._status_timer.timeout.connect(lambda: self.apply_status.clear())
 
         self.pages = QStackedWidget(self)
         general, general_layout = _page(self.pages, "large_window_scroll", "Общие")
@@ -179,9 +195,7 @@ class SettingsDialog(QDialog):
         options.setContentsMargins(12, 10, 12, 10)
         options.setSpacing(10)
         self.auto_fetch_status = QLabel(
-            (auto_fetch_status + "\n" if auto_fetch_status else "")
-            + "Fetch может обращаться к сети и менять tracking refs. "
-              "Изменения вступят в силу после сохранения.",
+            self._fetch_status_text(auto_fetch_status),
             self.auto_fetch_options,
         )
         self.auto_fetch_status.setWordWrap(True)
@@ -267,12 +281,24 @@ class SettingsDialog(QDialog):
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel, self
         )
-        save = buttons.button(QDialogButtonBox.StandardButton.Save)
-        cancel = buttons.button(QDialogButtonBox.StandardButton.Cancel)
+        save = self.save_button = buttons.button(QDialogButtonBox.StandardButton.Save)
+        cancel = self.cancel_button = buttons.button(QDialogButtonBox.StandardButton.Cancel)
         save.setText("Сохранить")
+        save.setProperty("primary", True)
         cancel.setText("Отмена")
-        buttons.accepted.connect(self.accept)
+        cancel.setToolTip("Закрыть окно, не сохраняя последующие изменения.")
+        buttons.accepted.connect(self.request_save)
         buttons.rejected.connect(self.reject)
+        self.apply_status = ShimmerLabel(self)
+        self.apply_status.setObjectName("settings_apply_status")
+        self.apply_status.setWordWrap(True)
+        self.apply_status.setMinimumHeight(self.fontMetrics().height()+4)
+        self.apply_status.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        toned_style(self.apply_status, "color: #64748b;")
+        footer = QHBoxLayout()
+        footer.setContentsMargins(0, 0, 0, 0)
+        footer.addWidget(self.apply_status, 1)
+        footer.addWidget(buttons)
 
         layout = large_dialog_layout(self)
         sections = QHBoxLayout()
@@ -285,7 +311,7 @@ class SettingsDialog(QDialog):
         sections.addWidget(divider)
         sections.addWidget(self.pages, 1)
         layout.addLayout(sections, 1)
-        layout.addWidget(buttons)
+        layout.addLayout(footer)
         for first, second in zip(
             (self.general_button, self.appearance_button, self.history_limit_spin,
              self.auto_refresh_check, self.status_messages_check, self.auto_fetch_check, self.auto_fetch_remote,
@@ -296,6 +322,119 @@ class SettingsDialog(QDialog):
         ):
             self.setTabOrder(first, second)
         self.general_button.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    @property
+    def applying(self):
+        return self._applying
+
+    def request_save(self):
+        if self._applying:
+            return
+        self.history_limit_spin.interpretText()
+        self._applying = True
+        self.pages.setEnabled(False)
+        self.general_button.setEnabled(False)
+        self.appearance_button.setEnabled(False)
+        self.save_button.setEnabled(False)
+        self.cancel_button.setEnabled(False)
+        self.set_apply_phase("Сохраняем настройки…", "Сохраняем настройки")
+        self.queue_apply(self.save_requested.emit)
+
+    def set_apply_phase(self, status, *phrases):
+        if not self._applying:
+            return
+        self._status_timer.stop()
+        toned_style(self.apply_status, "color: #64748b;")
+        self.apply_status.start_loading(status, *phrases)
+        # One real initial paint before any synchronous QSettings/Qt styling
+        # work. Subsequent true steps run in separate event-loop turns.
+        self.apply_status.repaint()
+
+    def queue_apply(self, callback):
+        if self._applying:
+            self._next_apply = callback
+            self._apply_timer.start(0)
+
+    def _run_apply_stage(self):
+        callback, self._next_apply = self._next_apply, None
+        if self._applying and callback is not None:
+            callback()
+
+    def finish_apply(self, *, saved, message=""):
+        if not self._applying:
+            return
+        self._apply_timer.stop()
+        self._next_apply = None
+        self._applying = False
+        self.pages.setEnabled(True)
+        self.general_button.setEnabled(True)
+        self.appearance_button.setEnabled(True)
+        self.save_button.setEnabled(True)
+        self.cancel_button.setEnabled(True)
+        toned_style(self.apply_status, "color: #15803d;" if saved else "color: #b91c1c;")
+        self.apply_status.setText(message or ("Настройки сохранены." if saved else "Не удалось сохранить настройки."))
+        if saved:
+            self._status_timer.start(2500)
+
+    def reject(self):
+        if not self._applying:
+            super().reject()
+
+    def accept(self):
+        # Direct programmatic accept remains a close API; the Save button and
+        # its default-key action use request_save and never accept the dialog.
+        if not self._applying:
+            super().accept()
+
+    def closeEvent(self, event):  # noqa: N802
+        if self._applying:
+            event.ignore()
+        else:
+            super().closeEvent(event)
+
+    @classmethod
+    def _fetch_status_text(cls, status):
+        return (status + "\n" if status else "") + cls._FETCH_EXPLANATION
+
+    def adopt_auto_fetch_context(self, *, auto_fetch_remotes=None,
+                                 auto_fetch_record=None, auto_fetch_status=""):
+        """Use actual saved consent as the new baseline, including refusal/pause."""
+        remotes = auto_fetch_remotes or ()
+        prior_remote = self.auto_fetch_remote.currentText()
+        prior_interval = self.auto_fetch_interval.currentData()
+        existing = auto_fetch_record
+        enabled = bool(existing and existing.remote in remotes)
+        self._auto_fetch_available = bool(remotes)
+        self.auto_fetch_remote.clear()
+        self.auto_fetch_remote.addItems(remotes)
+        for index, name in enumerate(remotes):
+            self.auto_fetch_remote.setItemData(index, name, Qt.ItemDataRole.ToolTipRole)
+        remote = existing.remote if enabled else prior_remote
+        if remote not in remotes:
+            remote = "origin" if "origin" in remotes else remotes[0] if remotes else ""
+        if remote:
+            self.auto_fetch_remote.setCurrentText(remote)
+        interval = existing.interval if enabled else prior_interval
+        if interval not in FETCH_INTERVALS:
+            interval = DEFAULT_FETCH_INTERVAL
+        self.auto_fetch_interval.setCurrentIndex(self.auto_fetch_interval.findData(interval))
+        self.auto_fetch_check.setChecked(enabled)
+        self.auto_fetch_check.setEnabled(self._auto_fetch_available)
+        self.auto_fetch_check.setToolTip(
+            "" if remotes else auto_fetch_status or (
+                "Нет настроенных remote." if auto_fetch_remotes is not None
+                else "Откройте репозиторий с настроенным remote."))
+        self.auto_fetch_resume.setVisible(bool(enabled and existing.paused is not None))
+        self._auto_fetch_resume = False
+        self.auto_fetch_status.setText(self._fetch_status_text(auto_fetch_status))
+        self._initial_auto_fetch_selection = (
+            enabled, self.auto_fetch_remote.currentText(), self.auto_fetch_interval.currentData(),
+        )
+        self._sync_auto_fetch_visibility()
+
+    def general_selection(self):
+        return (self.history_limit(), self.auto_refresh_enabled(), self.show_status_messages(),
+                self.theme_combo.currentData(), self.accent_combo.currentData())
 
     def _refresh_accent_swatches(self):
         for index in range(self.accent_combo.count()):

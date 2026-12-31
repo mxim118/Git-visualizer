@@ -46,6 +46,7 @@ class AutoFetchCoordinator(QObject):
         self._inflight = None
         self._permit = None
         self._configuring = {}
+        self._storage_blocked = set()
         self._refresh_pending = set()
         self._deferred = set()
         self.visibility_timer = QTimer(self)
@@ -117,6 +118,7 @@ class AutoFetchCoordinator(QObject):
         self._deferred.clear()
         self.schedule.reset()
         self._configuring.clear()
+        self._storage_blocked.clear()
         self._refresh_pending.clear()
         self.pane = None
         app = QApplication.instance()
@@ -169,7 +171,8 @@ class AutoFetchCoordinator(QObject):
     def _consent(self, pane):
         record = self._record(pane)
         location = pane.controller.location if pane is not None else None
-        if record is None or location is None or pane in self._configuring:
+        if (record is None or location is None or pane in self._configuring
+                or location.worktree.key in self._storage_blocked):
             return None
         if not record.matches(location):
             if record.paused is not AutoFetchOutcome.RECONFIRM:
@@ -226,39 +229,109 @@ class AutoFetchCoordinator(QObject):
                 status = _PAUSE_TEXT[record.paused]
             else:
                 status = "Включено. Первый запуск после полного интервала."
+        if location.worktree.key in self._storage_blocked:
+            status = "Не удалось записать согласие. Авто-Fetch приостановлен в текущем сеансе."
+            if matched:
+                record = record.pause(AutoFetchOutcome.ERROR)
         return dict(auto_fetch_remotes=names, auto_fetch_record=record if matched else None,
                     auto_fetch_status=status)
 
-    def configure(self, pane, choice):
-        """Apply explicit Save/Resume from this pane, never from a hidden owner."""
-        if self.closed or pane not in self.host.panes or pane is not self.pane or choice is None:
+    def configure(self, pane, choice, *, settings_dialog=None, on_finished=None):
+        """Apply explicit Save/Resume, including the read-only proof in its own modal.
+
+        The actual background Fetch scheduler still blocks on *every* modal.
+        Only this explicit local destination inspection and its consent prompt
+        may run while the exact owner Settings dialog is applying a Save.
+        """
+        from shiboken6 import isValid
+        from git_visualizer.presentation.dialogs.settings_dialog import SettingsDialog
+
+        reported = False
+
+        def report(saved, message=""):
+            nonlocal reported
+            if reported:
+                return
+            reported = True
+            if on_finished is not None and (settings_dialog is None or isValid(settings_dialog)):
+                on_finished(saved, message)
+
+        def owner_valid():
+            return (not self.closed and pane in self.host.panes and pane is self.pane
+                    and (settings_dialog is None or (
+                        isinstance(settings_dialog, SettingsDialog) and isValid(settings_dialog)
+                        and settings_dialog.parentWidget() is pane and settings_dialog.isVisible()
+                        and settings_dialog.applying)))
+
+        def phase(status, *phrases):
+            if settings_dialog is not None and owner_valid():
+                settings_dialog.set_apply_phase(status, *phrases)
+
+        def modal_allows_proof():
+            modal = QApplication.activeModalWidget()
+            return modal is None or (settings_dialog is not None and modal is settings_dialog
+                                     and owner_valid())
+
+        unavailable = "Не удалось подтвердить текущий контекст авто-Fetch."
+        storage_error = ("Не удалось записать согласие авто-Fetch. "
+                         "В текущем сеансе он приостановлен; проверьте настройки после перезапуска.")
+        if choice is None:
+            report(True)
+            return
+        if not owner_valid():
+            report(False, unavailable)
             return
         enabled, remote, interval, resume = choice
         location = pane.controller.location
         if location is None:
+            report(False, unavailable)
             return
         path = str(location.worktree.path)
+        identity_key = location.worktree.key
         existing = self._record(pane)
+
+        def persist(record):
+            if record is None:
+                self.settings.remove_auto_fetch_consent(path)
+            else:
+                self.settings.set_auto_fetch_consent(record)
+            if self.settings.sync_checked():
+                self._storage_blocked.discard(identity_key)
+                return True
+            # A failed persistence must never turn on or resume network
+            # transport in this session, even if an old record is still readable.
+            self._storage_blocked.add(identity_key)
+            self._revoke()
+            self.settings.remove_auto_fetch_consent(path)
+            self.settings.sync()
+            self._status(pane, storage_error, error=True)
+            return False
+
         if not enabled:
             self._revoke()
             self._configuring.pop(pane, None)
-            self.settings.remove_auto_fetch_consent(path)
-            self.settings.sync()
-            pane.statusBar().showMessage("Автоматический Fetch выключен.")
+            saved = persist(None)
+            if saved:
+                pane.statusBar().showMessage("Автоматический Fetch выключен.")
             self._reset()
+            report(saved, "" if saved else storage_error)
             return
         if interval not in FETCH_INTERVALS or remote not in (self._names(pane) or ()):
-            pane.action_problem("Выбранный remote или интервал больше недоступен. Проверьте настройки авто-Fetch.")
+            message = "Выбранный remote или интервал больше недоступен. Проверьте настройки авто-Fetch."
+            pane.action_problem(message)
+            report(False, message)
             return
-        same = existing is not None and existing.matches(location) and existing.remote == remote
+        same = (existing is not None and existing.matches(location) and existing.remote == remote
+                and identity_key not in self._storage_blocked)
         if (same and existing.interval == interval and not resume
                 and existing.paused is not AutoFetchOutcome.RECONFIRM):
+            report(True)
             return
         if same and existing.paused is not None and existing.paused is not AutoFetchOutcome.RECONFIRM and not resume:
             # Changing interval alone must not silently resume failed transport.
-            self.settings.set_auto_fetch_consent(replace(existing, interval=interval))
-            self.settings.sync()
+            saved = persist(replace(existing, interval=interval))
             self._reset()
+            report(saved, "" if saved else storage_error)
             return
 
         self._revoke()
@@ -267,38 +340,43 @@ class AutoFetchCoordinator(QObject):
         self._reset()
 
         def current():
-            return (not self.closed and pane in self.host.panes and self._configuring.get(pane) is token
+            return (owner_valid() and self._configuring.get(pane) is token
                     and pane.controller.location == location)
 
-        def finish():
+        def finish(saved, message=""):
             if self._configuring.get(pane) is token:
                 del self._configuring[pane]
                 self._reset()
+            report(saved, message)
 
         def failed():
+            message = "Безопасность назначения не подтверждена. Проверьте настройки или используйте ручной Fetch."
             if current():
                 old = self._record(pane)
                 if old is not None:
                     self._pause(pane, old, AutoFetchOutcome.RECONFIRM)
                 else:
                     self._status(pane, "Авто-Fetch не включён: используйте ручной Fetch.", error=True)
-                pane.action_problem("Безопасность назначения не подтверждена. Проверьте настройки или используйте ручной Fetch.", title="Авто-Fetch не включён")
-            finish()
+                pane.action_problem(message, title="Авто-Fetch не включён")
+            finish(False, message)
 
         def checked(evidence):
-            if not current() or pane is not self.pane:
-                finish()
+            if not current():
+                finish(False, unavailable)
                 return
-            if QApplication.activeModalWidget() is not None:
+            if not modal_allows_proof():
+                phase("Ожидаем закрытия диалога…", "Ожидаем закрытия диалога")
                 self._defer(100, lambda: checked(evidence))
                 return
             old = self._record(pane)
             same_evidence = (old is not None and old.matches(location) and old.remote == remote
                              and old.fingerprint == evidence.fingerprint
-                             and old.paused is not AutoFetchOutcome.RECONFIRM)
+                             and old.paused is not AutoFetchOutcome.RECONFIRM
+                             and identity_key not in self._storage_blocked)
             if not same_evidence:
                 if old is not None:
                     self._pause(pane, old, AutoFetchOutcome.RECONFIRM)
+                phase("Ожидаем подтверждение авто-Fetch…", "Ожидаем подтверждение")
                 accepted = self.host._confirm(
                     "Включить автоматический Fetch?",
                     f"Разрешить фоновый Fetch remote «{remote}» для этой рабочей копии?\n"
@@ -307,26 +385,29 @@ class AutoFetchCoordinator(QObject):
                     "Pull, Push, Prune и теги автоматически не выполняются. "
                     "Первый запуск после полного интервала.",
                 )
-                if not accepted or not current() or pane is not self.pane:
-                    finish()
+                if not accepted or not current():
+                    finish(False, "Согласие на авто-Fetch не дано." if not accepted else unavailable)
                     return
-            self.settings.set_auto_fetch_consent(AutoFetchConsent(
+            phase("Сохраняем согласие авто-Fetch…", "Сохраняем согласие")
+            saved = persist(AutoFetchConsent(
                 location=location, remote=remote, fingerprint=evidence.fingerprint,
                 interval=interval,
             ))
-            self.settings.sync()
-            self._status(pane, "Авто-Fetch включён. Первый запуск после полного интервала.")
-            finish()
+            if saved:
+                self._status(pane, "Авто-Fetch включён. Первый запуск после полного интервала.")
+            finish(saved, "" if saved else storage_error)
 
         def begin_inspection():
-            if not current() or pane is not self.pane:
-                finish()
+            if not current():
+                finish(False, unavailable)
                 return
             # A local refresh or another common-directory reservation may have
             # won the slot after Save. This is contention, not changed consent.
-            if (QApplication.activeModalWidget() is None
+            if (modal_allows_proof()
                     and pane.controller.inspect_auto_fetch(remote, on_checked=checked, on_failed=failed)):
+                phase("Проверяем назначение авто-Fetch…", "Проверяем назначение Fetch", "Ждём ответ Git")
                 return
+            phase("Ожидаем завершения текущей задачи…", "Ожидаем завершения задачи")
             pane.statusBar().show_important_message("Проверка назначения авто-Fetch ожидает завершения текущей задачи…")
             self._defer(250, begin_inspection)
 

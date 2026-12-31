@@ -1513,34 +1513,97 @@ class MainWindow(QMainWindow):
                                 auto_refresh_enabled=self._settings.auto_refresh_enabled(),
                                 show_status_messages=self._settings.show_status_messages(),
                                 **fetch_context)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        dialog.save_requested.connect(lambda: self._save_settings_dialog(dialog))
+        dialog.exec()
+        dialog.deleteLater()
+
+    def _save_settings_dialog(self, dialog):
+        """Persist the local draft before applying it, keeping the dialog alive."""
+        from git_visualizer.presentation.accent import ACCENTS
+        from git_visualizer.presentation.settings import MIN_HISTORY_LIMIT, MAX_HISTORY_LIMIT
+
+        if self._closing or not self._active_tab():
+            dialog.finish_apply(saved=False, message="Контекст окна изменился. Откройте настройки заново.")
             return
-        self._apply_history_limit(dialog.history_limit())
-        enabled = dialog.auto_refresh_enabled()
-        self._settings.set_auto_refresh_enabled(enabled)
-        show_status = dialog.show_status_messages()
-        self._settings.set_show_status_messages(show_status)
-        if self._tab_host is not None:
-            self._tab_host.apply_status_message_visibility(show_status)
-        else:
-            self.statusBar().set_routine_visible(show_status)
-            self.workspace_page.changes_panel.set_routine_visible(show_status)
-        self._settings.set_theme(dialog.theme_combo.currentData())
-        self._settings.set_accent(dialog.accent_combo.currentData())
-        apply_theme(self._settings.theme(), self._settings.accent())
-        self._settings.sync()
-        if self._tab_host is not None:
-            self._tab_host.refresh_coordinator.set_enabled(enabled)
-            self._tab_host.auto_fetch_coordinator.configure(self, dialog.auto_fetch_selection())
+        target = dialog.general_selection()
+        limit, enabled, show_status, theme, accent = target
+        if not (MIN_HISTORY_LIMIT <= limit <= MAX_HISTORY_LIMIT and theme in ("light", "dark") and accent in ACCENTS):
+            dialog.finish_apply(saved=False, message="Проверьте значения настроек.")
+            return
+        old = (self._settings.history_limit(), self._settings.auto_refresh_enabled(),
+               self._settings.show_status_messages(), self._settings.theme(), self._settings.accent())
+
+        def write(values):
+            history, refresh, routine, appearance, color = values
+            self._settings.set_history_limit(history)
+            self._settings.set_auto_refresh_enabled(refresh)
+            self._settings.set_show_status_messages(routine)
+            self._settings.set_theme(appearance)
+            self._settings.set_accent(color)
+
+        if target != old:
+            write(target)
+            if not self._settings.sync_checked():
+                # Do not apply a draft that could not be persisted. Restore
+                # the previous in-memory preference values as well.
+                write(old)
+                self._settings.sync()
+                dialog.finish_apply(saved=False, message="Не удалось записать настройки. Проверьте доступ к хранилищу.")
+                return
+
+        dialog.set_apply_phase("Применяем настройки…", "Применяем настройки")
+        dialog.queue_apply(lambda: self._apply_saved_settings(dialog, target, old))
+
+    def _apply_saved_settings(self, dialog, target, old):
+        """Run QWidget operations on the GUI thread after the real save boundary."""
+        limit, enabled, show_status, theme, accent = target
+
+        def appearance_failed(error):
+            import logging
+            logging.getLogger(__name__).error("Failed to apply saved interface preferences",
+                                             exc_info=(type(error), error, error.__traceback__))
+            dialog.finish_apply(saved=False, message="Настройки записаны, но не удалось применить их. Перезапустите приложение.")
+
+        def complete(saved=True, message=""):
+            if self._tab_host is not None:
+                dialog.adopt_auto_fetch_context(**self._tab_host.auto_fetch_coordinator.settings_context(self))
+            dialog.finish_apply(saved=saved, message=(
+                "" if saved else "Остальные настройки сохранены. " + message))
+
+        def after_appearance():
+            choice = dialog.auto_fetch_selection()
+            if self._tab_host is None or choice is None:
+                complete()
+                return
+            # The coordinator may genuinely need a background destination proof
+            # and a separate explicit confirmation while the Settings dialog stays open.
+            dialog.set_apply_phase("Сохраняем настройки авто-Fetch…", "Сохраняем авто-Fetch")
+            dialog.queue_apply(lambda: self._tab_host.auto_fetch_coordinator.configure(
+                self, choice, settings_dialog=dialog, on_finished=complete))
+
+        try:
+            if limit != old[0]:
+                self._apply_history_limit(limit, persist=False)
+            if self._tab_host is not None:
+                self._tab_host.apply_status_message_visibility(show_status)
+                self._tab_host.refresh_coordinator.set_enabled(enabled)
+            else:
+                self.statusBar().set_routine_visible(show_status)
+                self.workspace_page.changes_panel.set_routine_visible(show_status)
+            apply_theme(theme, accent, schedule_refresh=dialog.queue_apply,
+                        on_finished=after_appearance, on_failed=appearance_failed)
+        except Exception as error:
+            appearance_failed(error)
 
     def invalidate_auto_fetch_lease(self):
         if isinstance(self._branch_review_dialog, LeaseDialog):
             self._branch_review_dialog.close()
 
-    def _apply_history_limit(self, limit: int) -> None:
+    def _apply_history_limit(self, limit: int, *, persist=True) -> None:
         """Сохраняет лимит загрузки коммитов и передаёт его контроллеру."""
-        self._settings.set_history_limit(limit)
-        self._settings.sync()
+        if persist:
+            self._settings.set_history_limit(limit)
+            self._settings.sync()
         if self._tab_host is not None:
             self._tab_host.apply_history_limit(limit)
         else:

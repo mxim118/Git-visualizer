@@ -24,14 +24,28 @@ def wait(app, predicate, timeout=40):
 def choose_theme(pane,name,qt_app):
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
+    errors = []
     def accept():
         dialog = QApplication.activeModalWidget()
         assert isinstance(dialog,SettingsDialog)
         dialog.theme_combo.setCurrentIndex(dialog.theme_combo.findData(name))
-        dialog.accept()
+        dialog.save_button.click()
+        deadline = time.monotonic() + 60
+        def close_after_save():
+            if dialog.applying and time.monotonic() >= deadline:
+                errors.append("Settings Save did not finish")
+                QDialog.done(dialog, QDialog.DialogCode.Rejected)
+            elif dialog.applying:
+                QTimer.singleShot(20, close_after_save)
+            else:
+                if not dialog.isVisible():
+                    errors.append("Save closed Settings")
+                dialog.reject()
+        QTimer.singleShot(20, close_after_save)
     QTimer.singleShot(20,accept)
     pane._open_settings_dialog()
     qt_app.processEvents()
+    assert not errors, errors
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
