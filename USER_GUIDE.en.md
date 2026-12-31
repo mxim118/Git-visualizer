@@ -2,47 +2,13 @@
 
 > Russian version: [USER_GUIDE.md](USER_GUIDE.md)
 
-## Development branch interface
-
-This source update follows 1.0.0. The published installer uses the previous interface. Git operations and their safety checks are unchanged.
-
-- The launcher shows the last project's name and path. Recent and Favorite rows show names and paths directly, eliding long paths; the trailing arrow opens the repository. The ellipsis menu contains Clone, Create, Settings and the Git command journal. Click an empty star in Recents to verify and save the working copy as a favorite without opening a tab. A filled star in either list removes the saved entry. Space performs the same action; the open repository tab menu remains available as well. Delete and the row context menu remove saved entries, not files. An empty Recent list shows the first-run actions without hiding existing favorites.
-- With a repository tab already open, “+” or Ctrl+O opens a compact repository chooser with Recent and Favorite lists. Click a row or press Enter to open it; click the star to add or remove a favorite without opening a tab. “Open folder…” continues to the native folder picker. Esc or Cancel leaves the current tab unchanged. An already open repository is not duplicated. The initial launcher and its direct folder picker are unchanged.
-- Opening from the launcher keeps its animated illustration visible until the initial history canvas is laid out. Older history is still loaded on demand. History, changes, diff and network operations use a shimmering text loader with short, truthful indeterminate phrases, not a percentage. Routine successful Fetch/Pull/Push feedback fades away after about 2.5 seconds; important errors and warnings remain. The leftmost ellipsis in the tab row contains the former Actions menu and its shortcuts. The separate ellipsis next to Fetch/Pull/Push retains Refresh, Remote Settings, Git Identity and Close. Middle-click a repository tab to close it through the same safety checks and confirmations as its close button. Compact window controls sit to the right of the tabs. Drag the free upper area to move the window, or double-click it to maximize/restore. Dialogs retain their native frames. Application action menus have consistent outline icons; dangerous commands are marked red, with the original warnings and confirmations unchanged.
-- Next to the repository name, the toolbar groups the current branch, ↑ (Ahead), ↓ (Behind) and the Remote selector for Fetch and the first Push. Tooltips explain the values and retain full names; narrow windows elide long names. Tag badges retain their lane tint and `(tag)` marker when zooming. The main Fetch button performs ordinary Fetch without forced `--tags`; the arrow on its right opens the one-shot “Fetch with tags” action. The next ordinary Fetch is unchanged.
-- In **History**, drag the canvas, zoom at the cursor with the wheel or choose Fit graph. The minimap shows the viewport. The Branches button is overlaid on the upper-left canvas and smoothly slides the branch/tag drawer in or out without changing the graph camera. The right-pointing arrow opens it, and the left-pointing arrow on the same button closes it. Every local branch has a round marker and each remote branch has an icon matching the lane of its tip; a neutral marker means that its tip is not loaded. The magnifying glass opens commit search; Filters includes themed date checkboxes, a calendar and the branch selector.
-- Click a branch badge or a graph line to emphasize its actual trace and dim the rest of the history. The first click emphasizes the entire unambiguous visible route of connected edges: through a node, follow a sole edge or a clearly straight continuation of the same lane. Stop at an ambiguous merge or fork; a shared color alone does not connect branches. Ref badges along the same route choose it identically. Click any part or badge of that route again, click empty space or press Esc to clear the trace without changing the selected commit; clicking another branch replaces the route rather than extending it. This is purely visual and does not change Git.
-- Comparison point A has a small marker next to the node at a fixed screen size. The themed top-bar chip shows its short SHA and a clear reset button. Select a node for the commit card. The copy icon next to the short SHA offers both short and full SHA. **Commit details** expands the list of files; **Open diff** opens the selected file. Closing the diff returns to the same selection and camera.
-- In **Changes**, select a staged or unstaged file in the compact sections (conflicts are marked separately). The Files and Stash tabs share the current theme, and the Files ellipsis contains diff, discard and refresh. Read the file's diff on the right, or use the action next to an eligible hunk to stage that hunk. Write the commit message on the left. Only the index is committed. Moving to History and back preserves the selected file and draft.
-- In **Settings → General**, set the initial history limit and toggle automatic local refresh and “Fetch updates automatically” (the Fetch operation). “Show status messages” is off by default and hides routine messages in the bottom-left status bar and the Changes summary (such as the clean working-directory message). Important warnings, errors and necessary operation progress remain visible; the older-history loading bar is unaffected. Enabling auto-fetch reveals Remote and Interval; turning it off hides the subsection while retaining its draft values until the dialog closes. Auto-fetch is still configured for the current repository and is unavailable without a configured remote. In **Settings → Appearance**, choose light or dark and an accent color (purple by default; blue, teal, green, pink and orange are also available). The accent changes interface highlights, not Git lane colors or semantic status colors. Save persists and applies preferences without a restart or closing the dialog, retaining the selected section. A shimmering text indicator appears during actual application or destination verification; duplicate saves are temporarily blocked, and enabling auto-fetch still requires separate consent. After a successful Save, Cancel or the window close button discards only subsequent unsaved edits. Tab moves between controls, Space activates a button or switch, and keyboard focus uses the same highlight as hover.
-
-## Published release
-
-The remainder of this guide covers **v1.0.0**. Large histories and submodule operations are faster, graph lanes remain stable at merges, and the application has a new icon. The main interface and operations are preserved. The [README](README.en.md#installation) explains installation and running from source.
-
-> Note: the application interface is currently in Russian. Interface element names in this
-> guide are English translations of the Russian labels.
+This guide describes the current 1.1.0 source interface and workflows. For published installers and source setup, see [README](README.en.md#installation).
 
 ## 1. Before you start
 
-- The application runs on Windows 10/11 x64. Git 2.23 or newer must be installed
-  separately and available in `PATH`; it is not included in the installer.
-  Python is not needed for the ready-made application.
-- Download the installer only from **Assets** of the selected published version on [Releases](https://github.com/mxim118/Git-visualizer/releases).
-  For v1.0.0, select [`GitVisualizer-Setup-1.0.0-x64.exe`](https://github.com/mxim118/Git-visualizer/releases/download/v1.0.0/GitVisualizer-Setup-1.0.0-x64.exe). Source code and a Git tag are not an installer.
-  Run the installer and choose a language and installation folder. By default,
-  it installs for the current user without requiring administrator rights in
-  `%LOCALAPPDATA%\Programs\GitVisualizer`.
-- Choose shortcuts (Start menu is selected by default; desktop is optional).
-  When installation finishes, launch Git Visualizer using a shortcut or
-  `GitVisualizer.exe` from the installation folder.
-- On startup the application checks Git. If Git is not found or its version is lower than
-  2.23, the start screen shows a message offering to install or update Git
-  (<https://git-scm.com/downloads>). The application does not close in that case.
-- The application never asks for or stores passwords and tokens. Manual network actions
-  use Git's standard authentication (SSH, Git Credential Manager, credential helpers).
-  [Automatic Fetch](#automatic-fetch) is separate, off by default, and restricted to
-  verified non-interactive transport.
+Windows 10/11 x64 with separately installed [Git 2.23+](https://git-scm.com/downloads) in PATH. System Python is not required for the installer. Download `GitVisualizer-Setup-<version>-x64.exe` from the Assets of a published [release](https://github.com/mxim118/Git-visualizer/releases), install and launch it. The default per-user location is `%LOCALAPPDATA%\Programs\GitVisualizer`, without administrator rights. A source archive or tag is not an installer.
+
+If a suitable Git cannot be found, the application shows installation instructions. The application does not store passwords or tokens; manually initiated network operations use Git authentication (SSH, Git Credential Manager, credential helpers). Automatic Fetch is off by default and requires separate consent.
 
 ### Trust boundaries
 
@@ -69,35 +35,13 @@ as described in the [README](README.en.md), section "Installation", then run
 
 ## 2. Opening and creating a repository
 
-1. On the start screen click **"Open repository"**.
-2. Select the project folder in the standard dialog.
-3. If you select a nested folder inside a repository, the application finds and opens the
-   repository root by itself.
-4. Previously opened repositories are available in **"Recent repositories"** on the
-   start screen; double-click an entry or press Enter to reopen it.
+1. On the start screen click **Open folder** (Choose folder on first launch) or select a Recent/Favorite entry.
+2. Select a directory in Explorer; a nested folder also works, because the application finds the repository root. Click a list entry or press Enter to open it.
+3. The animated mini-graph remains visible until the initial history scene is ready. Directory verification failures leave the start screen/previous tab intact; if repository identity is verified but history cannot be read, the workspace shows an explicit history error rather than an empty repository. A `.git` directory, bare repository, file or unsuitable path is not opened.
 
-If the folder is not suitable, the application shows a clear message. The already-open
-tab stays active; if no tabs are open, the start screen remains:
+**Create:** use Create or the start-screen ellipsis → Create repository. Select the folder and confirm a regular non-bare repository with no initial commit. Existing files are not deleted; a nonempty directory requires separate confirmation of its full path. Init inside or over an existing working tree is rejected. An ordinary folder may offer Create a repository here.
 
-- the folder is not found, or a file was selected instead of a folder;
-- there is no Git repository in the folder;
-- the `.git` directory or a bare repository was selected (bare repositories are not
-  supported).
-
-**Creating a new repository.** On the start screen click **"Create repository"**, select a
-folder and confirm. The application creates a regular non-bare repository without an
-initial commit. Existing files are not deleted or overwritten. A non-empty folder requires
-a separate confirmation showing the full path. You cannot create a repository inside or on
-top of an existing working tree. If opening a regular folder shows that it is not a
-repository, the error dialog offers **"Create a repository here"**, which runs the same
-Init scenario.
-
-**Cloning a repository.** On the start screen click **"Clone repository"**. Enter a
-local source path or a Git URL and the full path of a new destination folder. You can
-use **"Choose parent folder…"** and edit the suggested destination. Click **"Clone"**.
-The dialog stays open while cloning is in progress. On success, the new working copy
-opens and appears in Recent. If cloning times out, the dialog shows the destination. Check any partial directory before retrying with a
-new destination.
+**Clone:** use Clone or the start-screen ellipsis → Clone repository. Enter a Git URL/local source and a new destination (optionally choose the parent and edit the suggested path). Click Clone. A successful working copy opens and appears in Recent. On timeout inspect any partial folder and retry only with a new destination.
 
 ### Advanced Clone
 
@@ -107,9 +51,7 @@ The advanced workflow obtains Git data only from the explicitly chosen source, v
 
 ### Repository tabs
 
-- Opening the first repository creates a tab. Click **"+"** on the tab row or press
-  `Ctrl+O` to open another working copy. Select a tab to switch; its tooltip shows
-  the full path.
+- Opening the first repository creates a tab. Click **"+"** on the tab row or press `Ctrl+O` to open the Recent/Favorites chooser. Click a row or press Enter to open it, use a star to toggle favorites without opening, or use Open folder to browse. Esc/Cancel leaves the active tab unchanged. Select a tab to switch; its tooltip shows the full path.
 - Each tab has independent graph view, selection, comparison point A, search, commit/Stash
   drafts and owned dialogs. A result or operation confirmation is never transferred to
   a different working copy by switching tabs.
@@ -118,8 +60,7 @@ The advanced workflow obtains Git data only from the explicitly chosen source, v
   separate tabs; writes involving shared refs are serialized.
 - Up to **12** tabs can be open at once. Close one to open a new object past the limit;
   activating an existing duplicate still works at the limit.
-- To close the active tab, click **"Close"** in the top panel, its tab close button,
-  or press `Ctrl+W`. The right neighbor is selected, or the left if there is no
+- To close the active tab, choose **Close** from the ellipsis near Pull/Push, click the tab cross or middle-click it, or press `Ctrl+W`. The right neighbor is selected, or the left if there is no
   right neighbor. Closing the last tab returns to the start screen; no files are deleted.
   A nonempty draft requires confirmation, and a tab with a running write cannot be closed.
   If an external Git operation is in progress, closing its view requires a warning and
@@ -133,7 +74,7 @@ If an action cannot proceed (for example, all 12 slots are used, or a write is s
 
 When opening the window or refreshing the list, an existing safe local read may delay loading for up to 12 seconds. Wait for the fresh list; no second click is needed. Closing the window or switching tabs cancels the wait; an actual conflicting write/network operation or timeout requires an explicit new read.
 
-In an open repository choose **Действия → Рабочие деревья** (Actions → Working trees). The table shows current, main and linked trees, path, branch/OID and state. Open selects the exact working copy (or its existing tab); refresh reloads the registry. To add a tree, select a free existing local branch or detached with a full local commit OID, enter an absolute absent destination outside working trees and Git metadata, click **Добавить рабочее дерево** and confirm. No branch is created from the folder name.
+In an open repository choose **… → Рабочие деревья** (leftmost ellipsis → Working trees). The table shows current, main and linked trees, path, branch/OID and state. Open selects the exact working copy (or its existing tab); refresh reloads the registry. To add a tree, select a free existing local branch or detached with a full local commit OID, enter an absolute absent destination outside working trees and Git metadata, click **Добавить рабочее дерево** and confirm. No branch is created from the folder name.
 
 To remove a linked tree, close its tab, select its row and click **Удалить выбранное дерево**. Confirmation warns that the directory is deleted, but the branch and commits are retained. Only a proven clean, accessible, unlocked linked tree without untracked/ignored data, nested repositories or submodules may be removed; a detached OID needs a stable named ref. The main tree and locked/prunable/unavailable or uncertain trees cannot be removed. No force/prune/move/repair or cleanup of someone else's files.
 
@@ -141,36 +82,25 @@ To remove a linked tree, close its tab, select its row and click **Удалит�
 
 After any already-running safe local read, the list loads automatically (up to 12 seconds of waiting), including on a freshly opened tab. Inspecting the selected module and confirming checkout remain separate actions; conflicting writes and network operations are not queued.
 
-**Действия → Подмодули** (Actions → Submodules) lists direct gitlinks from HEAD and the index, including mismatches and conflict stages. Select a row and click **Проверить выбранный** (Inspect selected); only the selected module is checked, showing its own HEAD and the pinned stage-0 OID. **Открыть** opens the exact already initialized module in a separate tab. **Перейти к закреплённому коммиту** (Check out pinned commit) explicitly checks out a clean module to the exact local commit from the superproject's index, provided the object exists and the previous detached commit is retained by a named ref. The superproject index/HEAD and neighboring modules are preserved. No initialization, fetching, recursion or staging of the parent gitlink. Uninitialized, dirty, nested, conflicted or uncertain modules require inspection.
+**… → Подмодули** (leftmost ellipsis → Submodules) lists direct gitlinks from HEAD and the index, including mismatches and conflict stages. Select a row and click **Проверить выбранный** (Inspect selected); only the selected module is checked, showing its own HEAD and the pinned stage-0 OID. **Открыть** opens the exact already initialized module in a separate tab. **Перейти к закреплённому коммиту** (Check out pinned commit) explicitly checks out a clean module to the exact local commit from the superproject's index, provided the object exists and the previous detached commit is retained by a named ref. The superproject index/HEAD and neighboring modules are preserved. No initialization, fetching, recursion or staging of the parent gitlink. Uninitialized, dirty, nested, conflicted or uncertain modules require inspection.
 
 ### Git Config
 
-**Действия → Git Config** shows common-local configuration and actual effective values separately, including inheritance/overrides in linked trees. Only diff.context (0–99) and log.date (short, iso, iso-strict, relative) are editable. Select the key and value, choose Add/Change or **Снять локальное значение** (Unset local value), and confirm the common scope. Unsetting returns to inheritance; another effective override can remain. Duplicate, empty or unsupported local values, a stale snapshot or config.lock block writes. Other keys, refs, index and working files are preserved. Affected common-directory views reread their state. The **Имя и email (Git Identity)…** button opens the existing Identity dialog.
+**… → Git Config** shows common-local configuration and actual effective values separately, including inheritance/overrides in linked trees. Only diff.context (0–99) and log.date (short, iso, iso-strict, relative) are editable. Select the key and value, choose Add/Change or **Снять локальное значение** (Unset local value), and confirm the common scope. Unsetting returns to inheritance; another effective override can remain. Duplicate, empty or unsupported local values, a stale snapshot or config.lock block writes. Other keys, refs, index and working files are preserved. Affected common-directory views reread their state. The **Имя и email (Git Identity)…** button opens the existing Identity dialog.
 
 ### Root .gitignore editor
 
-**Действия → Редактор .gitignore** edits only the active tree's root file. If absent, enter the rules and explicitly click **Создать .gitignore** (Create .gitignore); otherwise click Save. Ordinary UTF-8 and UTF-8 BOM, original line endings and trailing newline are preserved; up to 256 KiB and 10,000 lines. Saving never stages the file. Enter a relative path and click **Проверить путь** (Check path): the result uses saved rules, showing tracked paths, negative-rule inclusion or no matching rule separately. If another process changed/created the file, the write is refused and your draft remains; reread explicitly. Nested ignore files, links and arbitrary files are not edited.
+**… → Редактор .gitignore** edits only the active tree's root file. If absent, enter the rules and explicitly click **Создать .gitignore** (Create .gitignore); otherwise click Save. Ordinary UTF-8 and UTF-8 BOM, original line endings and trailing newline are preserved; up to 256 KiB and 10,000 lines. Saving never stages the file. Enter a relative path and click **Проверить путь** (Check path): the result uses saved rules, showing tracked paths, negative-rule inclusion or no matching rule separately. If another process changed/created the file, the write is refused and your draft remains; reread explicitly. Nested ignore files, links and arbitrary files are not edited.
 
 ### Git LFS
 
-**Действия → Git LFS** shows locally indexed paths with the filter=lfs attribute, payload SHA-256, size, state and the separate client's version. Browsing does not require the LFS client; the writer was verified with LFS 3.8.1. Select a file and click **Проверить выбранный файл** (Inspect selected file): the pointer, cache and current context are checked without downloading. If the canonical unchanged pointer and standard local cache are proven, **Восстановить из локального LFS** (Restore from local LFS) confirms and verifies payload SHA-256 and size up to 256 MiB before replacing only that file. Index, HEAD, neighbors and cache stay unchanged. A corrupt hash, unsupported pointer, missing client/cache, custom/linked checkout or changed context allows overview only. The app does not install LFS, stage, fetch/push/track or invoke native LFS checkout. Inspect changes manually before later Git operations; the external filter is not invoked by automatic local refresh.
+**… → Git LFS** shows locally indexed paths with the filter=lfs attribute, payload SHA-256, size, state and the separate client's version. Browsing does not require the LFS client; the writer was verified with LFS 3.8.1. Select a file and click **Проверить выбранный файл** (Inspect selected file): the pointer, cache and current context are checked without downloading. If the canonical unchanged pointer and standard local cache are proven, **Восстановить из локального LFS** (Restore from local LFS) confirms and verifies payload SHA-256 and size up to 256 MiB before replacing only that file. Index, HEAD, neighbors and cache stay unchanged. A corrupt hash, unsupported pointer, missing client/cache, custom/linked checkout or changed context allows overview only. The app does not install LFS, stage, fetch/push/track or invoke native LFS checkout. Inspect changes manually before later Git operations; the external filter is not invoked by automatic local refresh.
 
 ### Favorite repositories
 
-The start screen shows only the folder name in both lists. Long names are elided; hover over a row to see its full path. Repositories with the same name retain separate paths and actions.
+Recent and Favorites show separate name/path columns; long paths are elided. Click an empty star to add the verified physical working copy without opening a tab, or a filled star to remove it. Space and the tab menu provide the same action. Delete/context menus remove list entries only, never repository files.
 
-Right-click a particular repository tab and select **"Add to favorites"** (also
-available for the active tab in the **"Actions"** menu). On the start screen select
-a row in **"Favorite repositories"** and click **"Open"**, press Enter, or double-click.
-Favorites (up to 50) persist across launches independently of Recent. Reopening the
-same verified object does not duplicate its favorite.
-
-A missing or unverifiable saved directory is marked **"Unavailable"** with a reason.
-The entry remains; opening a different physical repository at the old path requires
-explicit confirmation of replacement. Select **"Remove"** or Delete while the favorite
-list has focus, or **"Remove from favorites"** in the tab's menu. This does not delete
-files or the corresponding Recent entry and does not enable or transfer automatic Fetch
-consent.
+Up to 50 favorites persist independently of Recent. Unavailable entries retain their reason; replacement by a different physical repository at the same path requires confirmation. Removing a favorite does not change Recent or transfer automatic Fetch consent.
 
 ### Drag and drop folders
 
@@ -183,50 +113,22 @@ Up to 12 input items per batch are accepted; exceeding this number rejects the
 **whole batch**. Local directories are inspected in order. A duplicate selects an
 existing tab, a new working copy opens if capacity remains, and the last successful
 remaining tab is active at the end. If none succeeds, the previous tab stays active.
-The bottom status line reports counts and reasons for skipped items; hover for the
+The drop summary reports counts and reasons for skipped items; hover for the
 full summary. Files, URLs, UNC/network paths, bare repositories and plain text are
 not opened. Dropping never stages, clones, initializes or copies files.
 
 ## 3. Overview of the main window
 
-- **Actions menu:** open/close tabs, next/previous tab, local refresh, search, favorites,
-  settings and the Git command journal. Unavailable actions are disabled.
-- **Tab row:** open working copies, path tooltips, the "+" button and tab close buttons.
-- **Top panel:** application name, repository name (full path in the tooltip), current
-  branch (or `detached HEAD`, or a "no commits" mark), the list of configured remotes,
-  the **Fetch**, **Pull**, **Push** buttons, the **"Tags"** checkbox for Fetch Tags,
-  **"Remote settings"**, **"Git Identity"**, **"Refresh"** and **"Close"**, an operation
-  progress indicator and, when comparison point A is selected, a compact `A: <hash>` label
-  with a reset button.
-- **Left panel "Branches and remotes":** local and remote-tracking branches, the tags
-  section, the highlighted current branch, the **"Create branch"** and **"Create tag"**
-  buttons; switching, upstream setup, rename, branch deletion and tag actions are in the
-  context menu (right click).
-- **Center:** the interactive history graph.
-- **Right panel "Commit details":** the **"Search commits"** button at the top,
-  information about the selected commit and the list of changed files.
-- **Bottom panel "Changes":** Unstaged/Staged lists, the **"Changes"** and **"Stash"**
-  tabs, the Diff, Stage/Unstage, Partial Stage, Commit and Discard Changes buttons and
-  status refresh.
-
-Panels can be widened and narrowed with the mouse by dragging the splitters. If the
-"Changes" panel or the graph area is moved completely off the edge, a button to bring the
-panel back appears in the freed space.
+- **Tab row:** the leftmost ellipsis contains the former Actions menu, including open, navigation, settings, favorites, search and journal. Window controls are at the right; drag the free area or double-click it to maximize/restore.
+- **Repository toolbar:** name, current branch, ↑ ahead / ↓ behind, Remote selector, comparison A, Fetch with dropdown, Pull and Push. The separate right-hand ellipsis contains Refresh, Remote settings, Git Identity and Close. Unavailable actions are disabled.
+- **History:** interactive graph canvas. Branches opens a drawer over the left edge; the magnifying glass opens search. Selecting a node opens a closable commit card on the right.
+- **Changes:** separate mode within the same tab, with files and commit message on the left and wide diff on the right. Files/Stash and the local ellipsis expose existing operations. Switching modes retains camera, selected commit/file and draft.
+- **In-progress Git operation:** its button is available alongside History/Changes, or within the Changes files view. Both open the same guarded dialog.
+- Shimmering text signals real waiting, not percentages. Ordinary successful network messages disappear after about 2.5 seconds; important errors/warnings remain. Destructive menu commands are red and keep their confirmations.
 
 ### Large windows
 
-Search, comparison and file history use the same overlay cards inside the
-dimmed workspace. Their **Close** action (**Close comparison** for comparisons)
-is at the bottom; the full-size Diff has a close cross in its panel header.
-Separate large dialogs use ordinary Windows styling with a single native title
-bar and no extra decorative card. Read-only and management windows (Git command
-journal, HEAD reflog, Git Identity, remote settings, operation status, commit
-tree, file/Blame) close with the system window cross or Esc; there is no second
-Close button. A busy operation may block closing and explain why. Closing a
-window does not abort a Git operation. Forms retain meaningful Save, Confirm
-and Cancel actions; the conflict editor also protects its draft. Forms scroll
-at smaller sizes, plan and group-message actions wrap into rows, and long
-paths/OIDs wrap without altering the selectable text.
+Search, comparison and file history use overlay cards; full-size Diff closes with its cross or Esc. Separate dialogs (journal, identity, remotes, operation state, commit tree, Blame and others) use one native title bar with themed contents. Closing a view never aborts a Git operation; an active write or unsaved draft retains its normal guard.
 
 ## 4. History and graph
 
@@ -241,7 +143,9 @@ paths/OIDs wrap without altering the selectable text.
   node; remote branches have a dashed border; tags have their own appearance. The lane
   color helps to tell the lines apart but is not the only indication.
 - **Zoom** — the mouse wheel: the zoom changes around the point under the cursor.
-- **Panning** — dragging with the mouse.
+- **Panning** — drag with the mouse; the minimap shows the visible area.
+- **Branches** in the upper-left canvas opens a drawer without changing the camera. Local circular markers and remote glyphs match their actual graph lanes; neutral denotes an unloaded tip.
+- **Branch route focus:** click a branch label or line to highlight its full unambiguous loaded route and dim the rest. The route ends at ambiguous merges; sharing a color does not mean sharing a route. Click any part of the same route again, Esc or empty canvas to clear; another branch replaces it. Commit selection and Git state remain unchanged.
 - **"Fit graph"** (or `Ctrl+0`) — adjust zoom and position so that the entire loaded
   history is visible.
 - **Limited history.** The application loads the latest commits within the limit (3000 by
@@ -290,21 +194,9 @@ Check the remote, destination branch, full source OID and expected remote OID (f
 
 ## 5. Commit details and diff
 
-For the selected commit the right panel shows:
+Select a node. The right-hand card shows message, short SHA, author and file count; the copy control offers short and full SHA. **Commit details** expands the author/committer metadata, refs and changed files with their statuses. **Open diff** opens the selected file in a wide view. Close it with the cross or Esc to return to the same node and zoom.
 
-- the full commit message;
-- what the changes are compared with: a root commit — with an empty tree, a merge commit —
-  with its **first** parent, a regular commit — with its own parent;
-- short and full hash, author and author date, committer and commit date, refs (including
-  tags);
-- the list of changed files with statuses: added, modified, deleted, renamed, copied, type
-  changed.
-
-To view a diff, select a file in the list. The diff opens in a large panel over the window;
-close it with the **✕** button or the `Esc` key. The panel header states what the file is
-compared with (for a merge — the first parent). Added and removed lines are highlighted in
-different colors. For a binary file a message is shown that a text diff is unavailable; a
-too large diff is truncated with a message about it.
+Root commits compare against an empty tree, merges against their first parent, and ordinary commits against their parent. Additions/deletions use different colors and signs. Binary files have a notice; oversized diffs are truncated with an explanation.
 
 ### Side-by-side historical diff
 
@@ -353,7 +245,7 @@ cannot guarantee no lazy fetching.
 
 ## 6. Commit search
 
-The **"Search commits"** button is at the top of the right panel, above the commit details.
+The magnifying-glass **Search commits** control is on the right of the History/Changes row.
 It opens a non-modal search window over the workspace; `Esc` closes it.
 
 - For a basic search enter a literal substring of the full message (subject/body)
@@ -379,12 +271,11 @@ It opens a non-modal search window over the workspace; `Esc` closes it.
   **"Refresh"** clears results; run a new search against the updated refs. Fields
   are preserved when closing and reopening the overlay within the session.
 
-
 ## 7. Comparing two commits
 
 1. In the graph node context menu choose **"Select as A"**. A compact `A: <hash>` label
    appears in the top panel; the button next to it clears the selection. Node A is
-   highlighted on the graph with a separate violet ring — this highlight does not replace
+   highlighted on the graph with a compact A badge next to the node — this highlight does not replace
    the normal commit selection and remains until the A mark is cleared.
 2. On another node choose **"Compare with A"**. Comparing a commit with itself is not
    allowed — the item is unavailable for the selected point A.
@@ -437,9 +328,9 @@ followed (`--follow`); copies (`C`) do not continue the chain.
 
 The panel shows two lists:
 
-- **Unstaged** — working directory changes not yet added to the index (including untracked
+- **Unstaged (Вне индекса)** — working directory changes not yet added to the index (including untracked
   files and conflicting files marked "conflict");
-- **Staged** — changes already added to the index.
+- **Staged (В индексе)** — changes already added to the index.
 
 A single file can be in both lists: for example, the file was added to the index and then
 modified again.
@@ -447,9 +338,9 @@ modified again.
 Actions:
 
 - **Selecting files** — a single click selects a row; `Shift` + arrows, `Shift` + click
-  and `Ctrl` + click select multiple files. The diff does not open by itself. Selection
+  and `Ctrl` + click select multiple files. For a single selected file the diff opens in the right-hand view. Selection
   applies to one section: selecting in the other section clears it.
-- **"Diff"** in the panel header — open the diff of the selected file for its section
+- **"Diff"** in the ellipsis menu — reopen the diff of the selected file for its section
   (staged — index against HEAD, unstaged — working directory against the index). The
   button is available only with exactly one file selected. For an untracked file the diff
   is unavailable until it is added to the index, and the application shows an explanation.
@@ -509,19 +400,9 @@ The **"Stash"** tab in the "Changes" panel:
 
 ## 10. Creating a commit
 
-1. Add the files that should go into the commit to the index (Stage / Stage All).
-2. Click **"Commit"** in the header of the "Changes" panel. The button is available only
-   when there are staged files.
-3. In the **"New commit"** window type the message. The Commit button in the window is
-   disabled if the message is empty or consists of whitespace; the hint shows how many
-   files will be included in the commit.
-4. Click **"Commit"**. `Esc` or **"Cancel"** close the window without committing.
-
-Only staged changes go into the commit: unstaged and untracked files stay in the working
-directory. After a successful commit the window closes, the message is cleared, and the
-history, graph, branches and status are reloaded. If Git refuses (for example, the commit
-author is not configured, a hook failed, or there are unresolved conflicts), the window
-stays open with the typed text, and a clear message with technical details is shown.
+1. Stage the files or hunks you want to commit (Stage / Stage All / Stage hunk).
+2. Enter a message in the left-hand field and click **Create commit** (available when files are staged). If the field is empty, the New commit dialog opens; enter a nonempty message and confirm or cancel.
+3. Only the index goes into the commit; unstaged/untracked files remain. After success the message is cleared and history, branches and status refresh. If Git refuses (e.g. identity, hook or conflict), the draft stays and the error is displayed.
 
 ### Amend, Revert and Cherry-pick
 
@@ -720,7 +601,7 @@ The tags section is in the left branch panel; no separate panel is created.
   tag is sent; `--tags` and `--force` are not used.
 - **Deleting a remote tag:** requires confirmation with the remote and tag name; only the
   selected tag on the server is deleted, the local tag and other refs are unchanged.
-- **Fetch tags:** tick the **"Tags"** checkbox next to Fetch. A regular Fetch runs without
+- **Fetch tags:** click the arrow beside Fetch and choose **Fetch with tags**. A regular Fetch runs without
   `--tags`. On a local/remote tag conflict Git refuses and the local tag is not overwritten.
 - **Going to a tag:** select a tag in the list and click "Show on graph", or click a tag
   label in the graph. If the commit is not loaded yet, the history is loaded with the
@@ -728,7 +609,7 @@ The tags section is in the left branch panel; no separate panel is created.
 
 ## 13. Git Identity
 
-The **"Git Identity"** button in the top panel opens a non-modal window with fields:
+The **"Git Identity"** command in the ellipsis near Pull/Push opens a non-modal window with fields:
 
 - **Local** — `user.name`/`user.email` of the current repository;
 - **Global** — values of the user's Git configuration;
@@ -745,7 +626,7 @@ there is no automatic rollback.
 
 ### Setting up remotes
 
-1. Click **"Remote settings"** in the top panel.
+1. Choose **"Remote settings"** in the ellipsis near Pull/Push.
 2. In the window with the remote list, the actions **"Add"**, **"Edit"**, **"Delete"** and
    **"Close"** are available (they are also in the list's context menu).
 3. When adding or editing, specify the remote name and URL: HTTPS, SSH and local paths are
@@ -756,14 +637,14 @@ there is no automatic rollback.
 
 > Remote management works on Git 2.23 too: `git remote rename`/`remove` are called without
 > the `--` separator; remote names starting with a dash are rejected before Git
-> (decision 62).
+> .
 
 ### Fetch, Pull, Push
 
 - In the top panel select a remote from the list (for Fetch and the first Push).
 - **Fetch** retrieves changes from the selected remote; remote-tracking branches and the
   graph are updated. A regular Fetch can also pick up tags that point into the fetched history.
-- **Fetch Tags** is an explicit option: tick the **"Tags"** checkbox and click Fetch. All
+- **Fetch Tags** is an explicit option: click the arrow beside Fetch and choose **Fetch with tags**. All
   tags of the selected remote are fetched, including tags unreachable from fetched branches.
 - **Pull** is available only in a repository with commits and with a regular (not
   `detached`) `HEAD`. The app runs `git pull --ff-only --no-rebase`. If the branches have
@@ -778,7 +659,7 @@ there is no automatic rollback.
   errors are shown with a clear message, and the full Git output is available in the
   tooltip or under "Details".
 
-- Starting with v0.7.1, if a local refresh is already running when you request regular Fetch, Pull,
+- If a local refresh is already running when you request regular Fetch, Pull,
   Push (including the first Push), or Push tag, do not click again. The
   **Waiting for local refresh** notice means the original request may proceed
   once, within 12 seconds of the click, only if the tab, HEAD, refs and
@@ -791,12 +672,11 @@ there is no automatic rollback.
 
 ### Automatic Fetch
 
-This is off by default. In the active tab open **"Actions" → "Settings…"**. Enable
-**"Automatically retrieve changes"** (Автоматически получать изменения), choose a
+This is off by default. In the active tab open **"…" → "Settings…" → General**. Enable
+**"Automatically retrieve updates (Fetch)"** (Автоматически получать обновления (Fetch)), choose a
 configured remote and an interval of **5, 15, 30 or 60 minutes** (15 by default).
 Click **"Save"**, wait for the local destination check, and separately confirm the
-possible network access and tracking-ref changes. The switch is unavailable without
-a configured remote.
+possible network access and tracking-ref changes. The switch is unavailable without a configured remote. Turning it off hides the Remote and interval fields, keeping their draft values.
 
 The first run is after a full interval, only for an open, active, visible tab.
 Switching tabs or returning focus starts a fresh interval; missed intervals do not
@@ -807,7 +687,7 @@ Automatic Fetch only refreshes branch tracking refs in the selected remote's own
 namespace; Git may also update `FETCH_HEAD`, the object store and tracking reflogs.
 **It never pulls, pushes, prunes or automatically obtains tags**, and does not change
 local branches, the index or working files. A branch deleted on the remote is not
-automatically pruned; manual Fetch and the Tags option work as before.
+automatically pruned; regular Fetch and one-shot Fetch with tags remain independent.
 
 Only proven local file transport and verified non-interactive HTTPS without
 unverified helpers, proxies or redirects are allowed. SSH, GCM, private HTTPS
@@ -820,15 +700,14 @@ directory, remote, URL or significant config requires new consent.
 A network error, authentication requirement or timeout pauses automatic Fetch
 without retrying or opening login windows. Inspect the result, use manual Fetch
 if necessary, then choose **"Resume" → "Save"** (Возобновить → Сохранить) in that
-tab's settings. A changed destination requires separate new confirmation. Uncheck
-the option and save to turn it off. After an ambiguous error, tracking refs are
+tab's settings. A changed destination requires separate new confirmation. Turn the switch off and save to turn it off. After an ambiguous error, tracking refs are
 re-read; an atomic rollback is not promised.
 
 ## 15. Refreshing data and settings
 
 ### Automatic local refresh
 
-Starting with v0.7.2, if a local read is in progress, an explicit manual action
+If a local read is in progress, an explicit manual action
 (branch/tag, stage/unstage, commit/amend, Stash, Git operation or configuration)
 can wait once for it to finish, for **up to 12 seconds**. The close button on the
 "Waiting for local refresh" notice cancels the request. Normal confirmations
@@ -839,8 +718,7 @@ proof is unavailable (for example because of a large change), wait for refresh
 to finish and repeat the action manually. Actual competing writes and network
 operations are not queued.
 
-
-In **"Actions" → "Settings…"** on the start screen or in a repository tab,
+In **"…" → "Settings…" → General** on the start screen or in a repository tab,
 **"Automatically refresh local state"** is on by default. This is not Fetch: it only
 reads local data. Working-file and Git metadata changes and focus return schedule a
 rate-limited refresh. The active tab also polls every 10 seconds even if a filesystem
@@ -852,23 +730,15 @@ Use the top-panel **"Refresh"**, `F5`, or the Changes panel refresh for an expli
 manual update. If a safe local read cannot be guaranteed (for example, an external
 fsmonitor/filter applies, or an older Git cannot guarantee no lazy fetching), an
 **"Automatic refresh unavailable"** status leaves the last known data visible.
-The automatic reader makes no hidden network access. Starting with v1.0.0, switching tabs stops further steps of an obsolete read after an already-running command actually finishes; it cannot publish into the new context or release the reservation early. A genuine read error still cancels a waiting writer. The existing explicit manual refresh is a separate, ordinary native operation only for a trusted repository after you inspect its configuration, not an automatic fallback from a protected reader.
+The automatic reader makes no hidden network access. Switching tabs stops further steps of an obsolete read after an already-running command actually finishes; it cannot publish into the new context or release the reservation early. A genuine read error still cancels a waiting writer. The existing explicit manual refresh is a separate, ordinary native operation only for a trusted repository after you inspect its configuration, not an automatic fallback from a protected reader.
 
 ### Other settings
 
-- **"Settings…"** is available on the start screen and in active tabs. The commit load
-  limit is 100–20,000 (step 100; default 3000); the same amount is loaded by
-  "Load more". A new limit applies to subsequent history loads.
-- Window size/position, splitters and graph position (zoom and center) persist.
-  The graph position is stored per repository; tabs and drafts are not restored.
-- When closing the app during a Git write, let it actually finish and close again.
-  Drafts and active Git operations require warnings; closing the view never aborts
-  the operation on disk. Closing with background readers stops new cycles, waits for
-  tasks and ignores late results.
-- Recent is limited to 10 entries. Select a row and click **"Remove from recent"**
-  or Delete to remove only that list entry; files and favorites are unaffected. A
-  moved/deleted recent folder is removed with a message when opening fails, whereas
-  an unavailable favorite remains in its separate list.
+- **General:** history limit 100–20,000 (step 100; default 3000), applied on the next load; Load more uses the same page size. Show service messages is off by default and hides routine lower-left status and Changes summaries. Errors, warnings, important progress and history paging notices remain visible.
+- **Appearance:** light/dark theme and accent (purple default; blue, turquoise, green, pink, orange). Accent does not replace Git semantic or lane colors. Appearance changes apply without restarting or resetting the graph/selection.
+- **Save** applies settings without closing the dialog or switching sections. Real checks show a shimmer and temporarily disable repeated Save. After successful saving, Cancel/the close button discard only subsequent unsaved changes. Tab moves focus; Space activates buttons/switches.
+- Window size/position and per-repository graph camera persist. Tabs/drafts are not restored on restart. Closing with background readers stops new cycles and ignores late results; wait for any active write before closing.
+- Recent is limited to 10. Delete/menu removal does not delete files or favorites; an unavailable recent folder is removed with a message when opening fails.
 
 ## 16. Errors and technical details
 
@@ -895,7 +765,7 @@ The application does not lock out independent Git processes. Do not run competin
 
 ### Git command journal
 
-Open **"Actions" → "Git command journal"** on the start screen or in the active tab.
+Open **"…" → "Git command journal"** on the start screen or in the active tab.
 This modeless window has **"Current repository"** and **"All in session"** filters.
 It shows the time, duration, repository name and scope, safe operation description,
 manual/background source and outcome (exit code, timeout, not started, etc.).
@@ -929,7 +799,7 @@ invoke Git repeatedly.
 
 ## 18. Limitations
 
-See [Known limitations](README.en.md#known-limitations) for the full list. Even in v1.0.0, Bisect and submodule checkout can take several seconds because of independent pre- and post-write state checks. Occasional Diff/search requests can take longer when a local refresh overlaps. Wait for fresh results rather than retrying a write or disabling protections.
+See [Known limitations](README.en.md#known-limitations) for the full list.  Bisect and submodule checkout can take several seconds because of independent pre- and post-write state checks. Occasional Diff/search requests can take longer when a local refresh overlaps. Wait for fresh results rather than retrying a write or disabling protections.
 Pull uses fast-forward only. Partial Stage and Unstage operate on whole hunks.
 The built-in conflict editor and owned interactive Rebase/Bisect manage only the
 proven workflows described above; unsupported files and other Git operations use
