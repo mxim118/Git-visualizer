@@ -1836,8 +1836,8 @@ class GraphView(QGraphicsView):
         """Меняет масштаб, оставляя точку под ``anchor`` на месте.
 
         ``anchor`` — точка окна (для колеса — позиция курсора). С явной точкой
-        масштаб меняется вокруг неё: если она внутри границ узлов графа,
-        точка остаётся на месте. Вне этих границ (в том числе на выступающих
+        масштаб меняется вокруг неё: если она внутри или непосредственно рядом
+        с границами узлов графа, точка остаётся на месте. Вне этих границ (в том числе на выступающих
         длинных метках refs) граф удерживается так же, как при перетаскивании. Без точки
         масштабируется центр окна с прежним ограничением.
         """
@@ -1857,7 +1857,8 @@ class GraphView(QGraphicsView):
         before = self.mapToScene(anchor)
         # Long ref badges may extend far beyond every commit/edge. Anchoring
         # there must not progressively zoom all actual history out of view.
-        on_graph = explicit_anchor and self._graph_rect.contains(before)
+        anchor_rect = self._graph_rect.adjusted(-NODE_RADIUS, -NODE_RADIUS, NODE_RADIUS, NODE_RADIUS)
+        on_graph = explicit_anchor and anchor_rect.contains(before)
         self.scale(ratio, ratio)
         self._update_scene_rect()
         # translate сдвигает сцену ровно настолько, чтобы точка под курсором
