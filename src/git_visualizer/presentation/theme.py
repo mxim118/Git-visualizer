@@ -196,6 +196,109 @@ def apply_theme(name, accent=None):
         #commit_drawer QPushButton#commit_card_close:enabled:hover,
         #commit_drawer QPushButton#commit_card_close:enabled:focus { background: %(hover)s; }
         #commit_drawer QPushButton#commit_card_close:enabled:pressed { background: %(selected)s; }
+
+        /* Search filters: native editing, quiet thematic indicators and calendar. */
+        #search_overlay_card QLineEdit, #search_overlay_card QComboBox,
+        #search_overlay_card QDateEdit { background: %(raised)s; color: %(text)s;
+            border: none; border-radius: 5px; padding: 6px 8px; }
+        #search_overlay_card QLineEdit:focus, #search_overlay_card QComboBox:focus,
+        #search_overlay_card QDateEdit:focus { background: %(hover)s; border: none; }
+        #search_overlay_card QComboBox[quietArrow="true"],
+        #search_overlay_card QDateEdit[quietDate="true"] { padding-right: 26px; }
+        #search_overlay_card QDateEdit[quietDate="true"]::drop-down {
+            subcontrol-origin: border; subcontrol-position: top right;
+            width: 24px; background: transparent; border: none; }
+        #search_overlay_card QDateEdit[quietDate="true"]::down-arrow {
+            image: none; width: 0; height: 0; }
+        #search_overlay_card QDateEdit QLineEdit, #search_overlay_card QDateEdit QLineEdit:focus {
+            background: transparent; padding: 0; border: none; }
+        #search_overlay_card QLineEdit:disabled, #search_overlay_card QComboBox:disabled,
+        #search_overlay_card QDateEdit:disabled { background: %(canvas)s; color: %(disabled)s; }
+        #search_overlay_card QDateEdit QLineEdit:disabled { background: transparent; color: %(disabled)s; }
+        QCheckBox[quietCheck="true"] { background: transparent; spacing: 6px; padding: 3px; }
+        QCheckBox[quietCheck="true"]:enabled:hover, QCheckBox[quietCheck="true"]:enabled:focus {
+            background: %(hover)s; }
+        QCheckBox[quietCheck="true"]::indicator { width: 16px; height: 16px;
+            border: 1px solid %(line)s; border-radius: 4px; background: %(raised)s; image: none; }
+        QCheckBox[quietCheck="true"]::indicator:checked { background: %(selected)s; border-color: %(accent)s; }
+        QCheckBox[quietCheck="true"]::indicator:disabled { background: %(canvas)s; border-color: %(grid)s; }
+        #search_filters_panel QLabel { color: %(muted)s; }
+        #search_calendar, #search_calendar QWidget#qt_calendar_navigationbar {
+            background: %(surface)s; color: %(text)s; border: none; }
+        #search_calendar QToolButton { font-family: "%(body_family)s"; font-weight: 500;
+            background: %(surface)s; color: %(text)s; border: none; padding: 4px 6px; }
+        #search_calendar QToolButton:enabled:hover, #search_calendar QToolButton:enabled:focus {
+            background: %(hover)s; }
+        #search_calendar QToolButton::menu-indicator { image: none; width: 0; height: 0; }
+        #search_calendar QSpinBox { background: %(raised)s; color: %(text)s; border: none; padding: 3px; }
+        #search_calendar QAbstractItemView { background: %(surface)s; color: %(text)s;
+            selection-background-color: %(selected)s; selection-color: %(text)s;
+            alternate-background-color: %(raised)s; border: none; outline: none; }
+        #search_calendar QAbstractItemView:disabled { color: %(disabled)s; }
+
+        /* Flat, continuous content surfaces in Search and Changes. */
+        #search_overlay_card QPushButton, #changes_panel QPushButton, #changes_panel QToolButton {
+            background: %(raised)s; color: %(text)s; border: none; border-radius: 5px; }
+        #search_overlay_card QPushButton:enabled:hover, #search_overlay_card QPushButton:enabled:focus,
+        #changes_panel QPushButton:enabled:hover, #changes_panel QPushButton:enabled:focus,
+        #changes_panel QToolButton:enabled:hover, #changes_panel QToolButton:enabled:focus {
+            background: %(hover)s; }
+        #search_overlay_card QPushButton:checked, #search_overlay_card QPushButton[primary="true"],
+        #changes_panel QPushButton:checked, #changes_panel QPushButton[primary="true"],
+        #changes_panel QPushButton:enabled:pressed, #changes_panel QToolButton:enabled:pressed,
+        #search_overlay_card QPushButton:enabled:pressed { background: %(selected)s; }
+        #search_overlay_card QPushButton:checked:enabled:hover,
+        #search_overlay_card QPushButton:checked:enabled:focus,
+        #search_overlay_card QPushButton[primary="true"]:enabled:hover,
+        #search_overlay_card QPushButton[primary="true"]:enabled:focus,
+        #changes_panel QPushButton:checked:enabled:hover, #changes_panel QPushButton:checked:enabled:focus,
+        #changes_panel QPushButton[primary="true"]:enabled:hover,
+        #changes_panel QPushButton[primary="true"]:enabled:focus { background: %(selected_focus)s; }
+        #search_overlay_card QPushButton:disabled, #changes_panel QPushButton:disabled,
+        #changes_panel QToolButton:disabled { color: %(disabled)s; background: %(raised)s; }
+        #changes_panel QToolButton#changes_more_actions { background: transparent; padding: 0; }
+        #changes_panel QToolButton#changes_more_actions::menu-indicator {
+            image: none; width: 0; height: 0; }
+        #changes_panel QToolButton#changes_more_actions:enabled:hover,
+        #changes_panel QToolButton#changes_more_actions:enabled:focus { background: %(hover)s; }
+        #changes_panel QToolButton#changes_more_actions:enabled:pressed { background: %(selected)s; }
+        #changes_tabs::pane, #changes_tabs QTabBar { background: %(canvas)s; border: none; outline: none; }
+        #changes_tabs QTabBar::tab { background: transparent; border: none; border-radius: 5px;
+            font-family: "%(mono_family)s"; font-weight: 500; padding: 6px 12px; margin-right: 4px; }
+        #changes_tabs QTabBar::tab:selected { background: %(selected)s; color: %(text)s; }
+        #changes_tabs QTabBar::tab:hover, #changes_tabs QTabBar::tab:focus { background: %(hover)s; }
+        #changes_tabs QTabBar::tab:selected:hover, #changes_tabs QTabBar::tab:selected:focus {
+            background: %(selected_focus)s; }
+        #changes_conflicts_count { color: %(danger)s; font-weight: 600; }
+        #changes_panel QWidget#changes_files_page, #stash_panel { background: %(canvas)s; border: none; }
+        #changes_panel #changes_preview { background: %(surface)s; border: none; border-radius: 6px; }
+        #changes_panel QSplitter::handle { background: transparent; }
+        #changes_panel QSplitter::handle:horizontal { border-right: 1px solid %(grid)s; }
+        #changes_panel QSplitter::handle:vertical { border-bottom: 1px solid %(grid)s; }
+        #changes_panel QSplitter::handle:hover { background: %(hover)s; }
+        #changes_panel QLineEdit, #changes_panel QPlainTextEdit#changes_commit_message,
+        #changes_panel QComboBox { background: %(raised)s; color: %(text)s; border: none;
+            border-radius: 5px; padding: 5px 7px; }
+        #changes_panel QLineEdit:focus, #changes_panel QPlainTextEdit#changes_commit_message:focus,
+        #changes_panel QComboBox:focus { background: %(hover)s; border: none; }
+        #changes_panel QComboBox[quietArrow="true"] { padding-right: 26px; }
+        #changes_panel #diff_text, #changes_panel #diff_text:focus,
+        #changes_panel QTableView, #changes_panel QTableView:focus {
+            background: %(surface)s; border: none; outline: none; }
+        #changes_panel QTreeWidget[quietList="true"], #changes_panel QTreeWidget[quietList="true"]:focus,
+        #search_overlay_card QTreeWidget[quietList="true"], #search_overlay_card QTreeWidget[quietList="true"]:focus {
+            background: transparent; border: none; outline: none; alternate-background-color: transparent; }
+        QTreeWidget[quietList="true"]::item { padding: 4px 5px; border: none; }
+        QTreeWidget[quietList="true"]::item:hover:!selected { background: %(hover)s; border: none; }
+        QTreeWidget[quietList="true"]::item:selected, QTreeWidget[quietList="true"]::item:selected:hover,
+        QTreeWidget[quietList="true"]::item:selected:focus { background: %(selected)s; border: none; }
+        QTreeWidget[quietList="true"] QHeaderView, QTreeWidget[quietList="true"] QHeaderView::section {
+            background: transparent; border: none; color: %(muted)s; }
+        QTreeWidget[quietList="true"] QHeaderView::section { border-bottom: 1px solid %(grid)s; padding: 5px; }
+        #changes_panel QPushButton#inline_hunk_action { background: %(selected)s; padding: 1px 5px; }
+        #changes_panel QPushButton#inline_hunk_action:enabled:hover,
+        #changes_panel QPushButton#inline_hunk_action:enabled:focus { background: %(selected_focus)s; }
+        #changes_panel QPushButton#inline_hunk_action:disabled { background: %(raised)s; color: %(disabled)s; }
         #workspace_status_bar { background: %(canvas)s; color: %(muted)s; border: none; }
         #workspace_status_bar::item { border: none; }
         QLineEdit { padding: 4px; } QHeaderView::section { background: %(raised)s; color: %(muted)s;

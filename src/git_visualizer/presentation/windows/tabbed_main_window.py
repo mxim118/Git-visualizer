@@ -529,6 +529,7 @@ class TabbedMainWindow(QMainWindow):
         for pane in [*self._tabs, self._start_pane]:
             if pane is not None:
                 pane.statusBar().set_routine_visible(visible)
+                pane.workspace_page.changes_panel.set_routine_visible(visible)
 
     def apply_history_limit(self, limit: int) -> None:
         for pane in [*self._tabs, self._start_pane]:

@@ -16,6 +16,7 @@ from __future__ import annotations
 from git_visualizer.presentation.theme import toned_style
 
 from PySide6.QtCore import Signal
+from git_visualizer.presentation.widgets.quiet_inputs import QuietComboBox
 from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
@@ -67,9 +68,9 @@ class HunkSelectionPanel(QWidget):
         self.title_label.setProperty("typographyRole", "heading")
         self.title_label.setStyleSheet("font-weight: 600;")
 
-        self.combo = QComboBox(self)
+        self.combo = QuietComboBox(self)
         self.combo.setObjectName("hunk_selection_combo")
-        self.combo.setMinimumContentsLength(24)
+        self.combo.setMinimumContentsLength(12)
         self.combo.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )

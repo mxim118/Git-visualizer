@@ -107,14 +107,14 @@ class DiffOverlay(QWidget):
         содержимом и не запускает Git. ``None`` убирает слой.
         """
         if self._accessory_widget is not None:
-            self._layout.removeWidget(self._accessory_widget)
+            self.diff_view.layout().removeWidget(self._accessory_widget)
             self._accessory_widget.hide()
             self._accessory_widget.setParent(None)
             self._accessory_widget = None
         if widget is None:
             return
-        # Индекс 1 — сразу после layout заголовка и перед текстом diff.
-        self._layout.insertWidget(1, widget)
+        # После имени файла и базы сравнения, перед самим diff.
+        self.diff_view.layout().insertWidget(2, widget)
         self._accessory_widget = widget
         from git_visualizer.presentation.widgets.hunk_selection_panel import HunkSelectionPanel
         if isinstance(widget,HunkSelectionPanel):
@@ -333,6 +333,8 @@ class DiffOverlay(QWidget):
         if target is None or self.parentWidget() is target:
             return
         self.setParent(target)
+        toned_style(self, "#diff_overlay { background: palette(base); border: "
+                    + ("none; }" if embedded else "1px solid palette(mid); }"))
         if embedded:
             target.layout().addWidget(self)
         self.close_button.setVisible(not embedded)

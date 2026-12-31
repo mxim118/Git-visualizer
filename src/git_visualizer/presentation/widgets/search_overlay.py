@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from git_visualizer.presentation.theme import toned_style
 from git_visualizer.presentation.widgets.shimmer_label import ShimmerLabel
+from git_visualizer.presentation.widgets.quiet_inputs import QuietCheckBox, QuietComboBox, QuietDateEdit
 
 from git_visualizer.presentation.widgets.window_style import (
     style_backdrop, style_card, style_title, card_layout as make_card_layout, fit_overlay,
@@ -29,9 +30,7 @@ from PySide6.QtCore import QDate, QEvent, Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QCheckBox,
     QComboBox,
-    QDateEdit,
     QFormLayout,
     QFrame,
     QHBoxLayout,
@@ -115,6 +114,7 @@ class SearchOverlay(QWidget):
 
         self.search_button = QPushButton("Найти", self.card)
         self.search_button.setObjectName("search_overlay_search")
+        self.search_button.setProperty("primary", True)
         self.search_button.clicked.connect(self._submit)
 
         self.filters_button = QPushButton("Фильтры", self.card)
@@ -139,13 +139,13 @@ class SearchOverlay(QWidget):
         self.author_edit.setClearButtonEnabled(True)
         self.author_edit.returnPressed.connect(self._submit)
         self.author_edit.textChanged.connect(self._update_state)
-        self.from_check = QCheckBox("С", self.filters_panel)
+        self.from_check = QuietCheckBox("С", self.filters_panel)
         self.from_check.setObjectName("search_date_from_enabled")
-        self.to_check = QCheckBox("По", self.filters_panel)
+        self.to_check = QuietCheckBox("По", self.filters_panel)
         self.to_check.setObjectName("search_date_to_enabled")
-        self.from_date = QDateEdit(QDate.currentDate(), self.filters_panel)
+        self.from_date = QuietDateEdit(QDate.currentDate(), self.filters_panel)
         self.from_date.setObjectName("search_date_from")
-        self.to_date = QDateEdit(QDate.currentDate(), self.filters_panel)
+        self.to_date = QuietDateEdit(QDate.currentDate(), self.filters_panel)
         self.to_date.setObjectName("search_date_to")
         for check, edit in ((self.from_check, self.from_date), (self.to_check, self.to_date)):
             edit.setCalendarPopup(True)
@@ -156,20 +156,23 @@ class SearchOverlay(QWidget):
             check.toggled.connect(self._update_state)
             edit.dateChanged.connect(self._update_state)
         dates = QHBoxLayout()
+        dates.setSpacing(6)
         dates.addWidget(self.from_check)
         dates.addWidget(self.from_date)
         dates.addSpacing(10)
         dates.addWidget(self.to_check)
         dates.addWidget(self.to_date)
         dates.addStretch(1)
-        self.branch_combo = QComboBox(self.filters_panel)
+        self.branch_combo = QuietComboBox(self.filters_panel)
         self.branch_combo.setObjectName("search_branch")
         self.branch_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.branch_combo.setMinimumContentsLength(25)
         self.branch_combo.addItem("Все ветки и теги", None)
         self.branch_combo.currentIndexChanged.connect(self._update_state)
         form = QFormLayout(self.filters_panel)
-        form.setContentsMargins(0, 0, 0, 0)
+        form.setContentsMargins(0, 4, 0, 2)
+        form.setHorizontalSpacing(12)
+        form.setVerticalSpacing(6)
         form.addRow("Автор:", self.author_edit)
         form.addRow("Дата коммитера:", dates)
         form.addRow("Ветка:", self.branch_combo)
@@ -197,7 +200,10 @@ class SearchOverlay(QWidget):
         self.results_tree.setHeaderLabels(list(_RESULT_COLUMNS))
         self.results_tree.setRootIsDecorated(False)
         self.results_tree.setUniformRowHeights(True)
-        self.results_tree.setAlternatingRowColors(True)
+        self.results_tree.setProperty('quietList', True)
+        self.results_tree.setMouseTracking(True)
+        self.results_tree.setAlternatingRowColors(False)
+        self.results_tree.setIndentation(0)
         self.results_tree.setSelectionMode(
             QAbstractItemView.SelectionMode.SingleSelection
         )

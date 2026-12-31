@@ -154,7 +154,7 @@ class SettingsDialog(QDialog):
         self.status_messages_check = SettingSwitch("Показывать служебные сообщения", general)
         self.status_messages_check.setObjectName("show_status_messages")
         self.status_messages_check.setChecked(show_status_messages)
-        self.status_messages_check.setToolTip("Строка состояния в левом нижнем углу. Важные предупреждения и ошибки видны всегда.")
+        self.status_messages_check.setToolTip("Строка состояния в левом нижнем углу и обычная сводка файлов в «Изменениях». Важные предупреждения и ошибки видны всегда.")
         general_layout.addWidget(self.status_messages_check)
 
         remotes = auto_fetch_remotes or ()

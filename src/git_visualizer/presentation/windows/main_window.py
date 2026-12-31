@@ -428,6 +428,7 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.workspace_page)
         self.setCentralWidget(self.stack)
         self.setStatusBar(WorkspaceStatusBar(self, show_routine=settings.show_status_messages()))
+        self.workspace_page.changes_panel.set_routine_visible(settings.show_status_messages())
         self.stack.currentChanged.connect(
             lambda _: self.statusBar().set_workspace_visible(self.stack.currentWidget() is self.workspace_page)
         )
@@ -1523,6 +1524,7 @@ class MainWindow(QMainWindow):
             self._tab_host.apply_status_message_visibility(show_status)
         else:
             self.statusBar().set_routine_visible(show_status)
+            self.workspace_page.changes_panel.set_routine_visible(show_status)
         self._settings.set_theme(dialog.theme_combo.currentData())
         self._settings.set_accent(dialog.accent_combo.currentData())
         apply_theme(self._settings.theme(), self._settings.accent())

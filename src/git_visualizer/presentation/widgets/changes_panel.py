@@ -6,8 +6,8 @@
 списках (``MM``/``AM``): выбор строки сообщает не только файл, но и секцию — от неё
 зависит, какой diff запрашивать и какое действие доступно. Клик по файлу только
 выбирает его; diff открывается отдельной кнопкой ``Diff``, поэтому выбранный файл
-можно сначала добавить в индекс или убрать из него. Сам diff показывается большой
-панелью поверх окна (``DiffOverlay``), встроенного diff здесь нет.
+можно сначала добавить в индекс или убрать из него. DiffOverlay размещается в
+широкой правой области Changes; те же действия и проверки остаются в контроллере.
 
 Кнопки ``Stage``/``Unstage`` действуют на выделенные файлы (их может быть
 несколько), ``Stage All``/``Unstage All`` — на всю секцию. Выделение в списке
@@ -32,18 +32,17 @@ Stash — вкладка внутри этой же панели (решение
 
 from __future__ import annotations
 
-from git_visualizer.presentation.theme import toned_style
+from git_visualizer.presentation.theme import colors, toned_style
 from git_visualizer.presentation.widgets.shimmer_label import ShimmerLabel
 
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from git_visualizer.presentation.widgets.action_menu import ActionMenu
-from PySide6.QtCore import Qt, Signal, QSignalBlocker
+from git_visualizer.presentation.widgets.action_menu import ActionMenu, command_icon
+from PySide6.QtCore import QSize, Qt, Signal, QSignalBlocker
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel, QPlainTextEdit, QToolButton,
@@ -83,10 +82,6 @@ _SCOPE_CATEGORY_ORDER: tuple[tuple[FileChangeType, str], ...] = (
 _UNTRACKED_CATEGORY = "не отслеживаются"
 
 # Цвет статуса — вспомогательный признак: секции уже разделены заголовками и списком.
-_STAGED_COLOR = "#15803d"
-_UNSTAGED_COLOR = "#b45309"
-_CONFLICT_COLOR = "#b91c1c"
-_UNTRACKED_COLOR = "#64748b"
 
 _NOT_LOADED_TEXT = "Изменения не загружены"
 _LOADING_TEXT = "Загрузка изменений…"
@@ -105,6 +100,31 @@ _OPERATION_BLOCKED_HINT = (
     "Пока Git-операция не завершена, изменять индекс, файлы и refs нельзя. "
     "Доступны Diff, обновление статуса и действия с конфликтами."
 )
+
+
+class _FileSection(QWidget):
+    """Plain section heading instead of a native framed group box."""
+
+    def __init__(self, title):
+        super().__init__()
+        self.heading = QLabel(title, self)
+        self.heading.setProperty("typographyRole", "heading")
+        self.heading.setStyleSheet("font-size: 13px; font-weight: 600;")
+        self.conflicts_label = QLabel(self)
+        self.conflicts_label.setObjectName("changes_conflicts_count")
+        self.conflicts_label.hide()
+        self.setTitle(title)
+
+    def title(self):
+        return self.heading.text()
+
+    def setTitle(self, title):  # match existing group API
+        self.heading.setText(title)
+        self.setAccessibleName(title)
+
+    def set_conflicts(self, count):
+        self.conflicts_label.setText(f"Конфликты: {count}" if count else "")
+        self.conflicts_label.setVisible(bool(count))
 
 
 class ChangesPanel(QWidget):
@@ -156,6 +176,8 @@ class ChangesPanel(QWidget):
         self._selected_is_staged = False
         self._loaded = False
         self._busy = False
+        self._show_routine_status = False
+        self._status_important = False
         # Состояние незавершённой операции приходит из Application. Любое
         # состояние (включая UNSUPPORTED/UNKNOWN) блокирует действия записи.
         self._operation_state: GitOperationState | None = None
@@ -185,6 +207,7 @@ class ChangesPanel(QWidget):
         self.discard_button.clicked.connect(self._write_request(self._request_discard_selected))
 
         self.message_edit = QPlainTextEdit(self)
+        self.message_edit.setObjectName("changes_commit_message")
         self.message_edit.setPlaceholderText("Сообщение коммита")
         self.message_edit.setAccessibleName("Сообщение коммита")
         self.message_edit.setMaximumHeight(78)
@@ -198,12 +221,13 @@ class ChangesPanel(QWidget):
         self.operation_button.clicked.connect(self.operation_dialog_requested)
         self.operation_button.hide()
 
-        header = QHBoxLayout()
-        header.setContentsMargins(0, 0, 0, 0)
-        header.setSpacing(8)
-        header.addWidget(self.status_label, 1)
         overflow = self.more_actions = QToolButton(self)
-        overflow.setText("⋯")
+        overflow.setObjectName("changes_more_actions")
+        overflow.setIcon(command_icon("more"))
+        overflow.setIconSize(QSize(19, 19))
+        overflow.setFixedSize(34, 30)
+        overflow.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        overflow.setToolTip("Другие действия с изменениями")
         overflow.setAccessibleName("Другие действия с изменениями")
         overflow.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         menu = ActionMenu(overflow)
@@ -216,7 +240,6 @@ class ChangesPanel(QWidget):
                 action.setEnabled(button.isEnabled())
         menu.aboutToShow.connect(sync_menu)
         overflow.setMenu(menu)
-        header.addWidget(overflow)
         for button in listed:
             button.hide()
 
@@ -275,6 +298,7 @@ class ChangesPanel(QWidget):
         self.splitter = QSplitter(Qt.Orientation.Vertical, self)
         self.splitter.setObjectName("changes_splitter")
         self.splitter.setChildrenCollapsible(False)
+        self.splitter.setHandleWidth(7)
         self.splitter.addWidget(self.unstaged_group)
         self.splitter.addWidget(self.staged_group)
         self.splitter.setStretchFactor(0, 1)
@@ -287,24 +311,31 @@ class ChangesPanel(QWidget):
         changes_layout.setContentsMargins(0, 0, 0, 0)
         changes_layout.setSpacing(6)
         left = QWidget(self.changes_page)
+        left.setMinimumWidth(250)
         left_layout = QVBoxLayout(left)
-        left_layout.setContentsMargins(0,0,0,0)
-        left_layout.addLayout(header)
+        left_layout.setContentsMargins(0,2,5,0)
+        left_layout.setSpacing(7)
+        left_layout.addWidget(self.status_label)
         left_layout.addWidget(self.splitter,1)
+        left_layout.addStretch(0)
         label = QLabel("Сообщение коммита", left)
         label.setBuddy(self.message_edit)
         left_layout.addWidget(label)
         left_layout.addWidget(self.message_edit)
         left_layout.addWidget(self.commit_button)
         self.preview = QWidget(self.changes_page)
+        self.preview.setObjectName("changes_preview")
+        self.preview.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         right_layout = QVBoxLayout(self.preview)
         right_layout.setContentsMargins(0,0,0,0)
         self.preview_hint = QLabel("Выберите файл, чтобы увидеть изменения.", self.preview)
         self.preview_hint.setWordWrap(True)
+        toned_style(self.preview_hint, "color: #64748b;")
         self.preview_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         right_layout.addWidget(self.preview_hint)
         self.columns = QSplitter(Qt.Orientation.Horizontal,self.changes_page)
         self.columns.setChildrenCollapsible(False)
+        self.columns.setHandleWidth(7)
         self.columns.addWidget(left)
         self.columns.addWidget(self.preview)
         self.columns.setStretchFactor(0,0)
@@ -315,7 +346,14 @@ class ChangesPanel(QWidget):
         self.stash_panel = StashPanel(self)
         self.tabs = QTabWidget(self)
         self.tabs.setObjectName("changes_tabs")
-        self.tabs.setCornerWidget(self.operation_button, Qt.Corner.TopRightCorner)
+        self.tabs.tabBar().setDrawBase(False)
+        corner = QWidget(self.tabs)
+        corner_layout = QHBoxLayout(corner)
+        corner_layout.setContentsMargins(0, 0, 0, 0)
+        corner_layout.setSpacing(5)
+        corner_layout.addWidget(self.operation_button)
+        corner_layout.addWidget(self.more_actions)
+        self.tabs.setCornerWidget(corner, Qt.Corner.TopRightCorner)
         self.operation_button.hide()
         self.tabs.addTab(self.changes_page, "Файлы")
         self._stash_tab_index = self.tabs.addTab(self.stash_panel, "Stash")
@@ -337,6 +375,26 @@ class ChangesPanel(QWidget):
 
         self.clear()
 
+    def set_routine_visible(self, visible: bool) -> None:
+        self._show_routine_status = bool(visible)
+        self._sync_status_visibility()
+
+    def _sync_status_visibility(self) -> None:
+        self.status_label.setVisible(self._show_routine_status or self._status_important or self._busy)
+
+    def refresh_appearance(self) -> None:
+        self.more_actions.setIcon(command_icon("more"))
+        icon = command_icon("file")
+        for tree, files, staged in ((self.unstaged_tree, self._unstaged_files, False),
+                                    (self.staged_tree, self._staged_files, True)):
+            for index, change in enumerate(files):
+                item = tree.topLevelItem(index)
+                if item is not None:
+                    item.setIcon(0, icon)
+                    item.setForeground(1, QBrush(QColor(_status_color(change, staged=staged))))
+            if not files and tree.topLevelItemCount():
+                tree.topLevelItem(0).setForeground(0, QBrush(QColor(colors()["muted"])))
+
     # --- публичный интерфейс ---
 
     def set_loading(self) -> None:
@@ -348,7 +406,10 @@ class ChangesPanel(QWidget):
         self._replace_tree(self.staged_tree, (), staged=True, text=_LOADING_TEXT)
         self._update_group_titles(loaded=False)
         self._update_action_buttons()
+        self._status_important = True
+        toned_style(self.status_label, "color: #64748b;")
         self.status_label.start_loading(_LOADING_TEXT,"Читаем изменения","Ждём ответ Git")
+        self._sync_status_visibility()
         self.refresh_button.setEnabled(False)
 
     def set_changes(self, changes: Sequence[ChangedFile], *, preserve_selection: bool = False) -> None:
@@ -400,7 +461,10 @@ class ChangesPanel(QWidget):
                 self._selected_is_staged = staged
         self._update_group_titles(loaded=True)
         self._update_action_buttons()
+        self._status_important = False
+        toned_style(self.status_label, "color: #64748b;")
         self.status_label.setText(_summary_text(self._unstaged_files, self._staged_files))
+        self._sync_status_visibility()
         self.refresh_button.setEnabled(True)
 
     def set_error(self, message: str) -> None:
@@ -416,7 +480,10 @@ class ChangesPanel(QWidget):
         )
         self._update_group_titles(loaded=False)
         self._update_action_buttons()
+        self._status_important = True
+        toned_style(self.status_label, "color: #b91c1c;")
         self.status_label.setText(message)
+        self._sync_status_visibility()
         self.refresh_button.setEnabled(True)
 
     def set_busy(self, busy: bool) -> None:
@@ -427,6 +494,7 @@ class ChangesPanel(QWidget):
             self.status_label.start_loading(self.status_label.text(),"Выполняем операцию","Ожидаем завершения")
         elif not busy and self._loaded:
             self.status_label.stop_loading()
+        self._sync_status_visibility()
         self._update_action_buttons()
 
     def set_operation_state(self, state: GitOperationState | None) -> None:
@@ -495,7 +563,10 @@ class ChangesPanel(QWidget):
         self._replace_tree(self.staged_tree, (), staged=True, text=_NOT_LOADED_TEXT)
         self._update_group_titles(loaded=False)
         self._update_action_buttons()
+        self._status_important = False
+        toned_style(self.status_label, "color: #64748b;")
         self.status_label.setText(_NOT_LOADED_TEXT)
+        self._sync_status_visibility()
         self.refresh_button.setEnabled(True)
         self.stash_panel.clear()
         self._update_stash_tab_title()
@@ -561,6 +632,7 @@ class ChangesPanel(QWidget):
         return self.stash_panel.selected_entry
 
     def _on_tab_changed(self, index: int) -> None:
+        self.more_actions.setVisible(index == 0)
         if index == self._stash_tab_index:
             self.stash_tab_activated.emit()
 
@@ -634,8 +706,8 @@ class ChangesPanel(QWidget):
         bulk_object_name: str,
         bulk_tooltip: str,
         bulk_slot,
-    ) -> tuple[QGroupBox, QTreeWidget, QPushButton, QPushButton]:
-        group = QGroupBox(title)
+    ) -> tuple[_FileSection, QTreeWidget, QPushButton, QPushButton]:
+        group = _FileSection(title)
         group.setObjectName(object_name)
 
         hint = QLabel(hint_text)
@@ -647,7 +719,13 @@ class ChangesPanel(QWidget):
         tree.setHeaderLabels(["Файл", "Статус"])
         tree.setRootIsDecorated(False)
         tree.setUniformRowHeights(True)
-        tree.setAlternatingRowColors(True)
+        tree.setMinimumHeight(28)
+        tree.setAlternatingRowColors(False)
+        tree.setProperty("quietList", True)
+        tree.setMouseTracking(True)
+        tree.setIconSize(QSize(15, 15))
+        tree.setIndentation(0)
+        tree.setHeaderHidden(True)
         tree.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         tree.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         header = tree.header()
@@ -668,8 +746,15 @@ class ChangesPanel(QWidget):
         actions.addStretch(1)
 
         layout = QVBoxLayout(group)
-        layout.setContentsMargins(4, 4, 4, 4)
-        layout.setSpacing(2)
+        layout.setContentsMargins(2, 5, 2, 5)
+        layout.setSpacing(6)
+        heading = QHBoxLayout()
+        heading.setContentsMargins(0, 0, 0, 0)
+        heading.setSpacing(6)
+        heading.addWidget(group.heading)
+        heading.addStretch(1)
+        heading.addWidget(group.conflicts_label)
+        layout.addLayout(heading)
         group.setToolTip(hint.text())
         hint.setParent(group)
         hint.hide()
@@ -700,11 +785,16 @@ class ChangesPanel(QWidget):
             item = QTreeWidgetItem([text, ""])
             item.setFlags(Qt.ItemFlag.NoItemFlags)
             tree.addTopLevelItem(item)
+            item.setFirstColumnSpanned(True)
+            item.setForeground(0, QBrush(QColor(colors()["muted"])))
+            item.setToolTip(0, text)
         else:
+            icon = command_icon("file")
             for index, change in enumerate(files):
                 item = QTreeWidgetItem(
                     [_display_path(change), _change_label(change, staged=staged)]
                 )
+                item.setIcon(0, icon)
                 item.setToolTip(0, _display_path(change))
                 item.setToolTip(1, _status_hint(change, staged=staged))
                 item.setForeground(
@@ -714,13 +804,37 @@ class ChangesPanel(QWidget):
                 tree.addTopLevelItem(item)
         tree.blockSignals(False)
 
+    def _fit_file_sections(self) -> None:
+        """Keep short lists adjacent at the top; only long lists consume spare height."""
+        heights = []
+        for group, tree in ((self.unstaged_group, self.unstaged_tree),
+                            (self.staged_group, self.staged_tree)):
+            # Use logical font metrics, not the current viewport size. If there are
+            # many rows the splitter can still shrink either scrollable section.
+            step = max(28, tree.sizeHintForRow(0) + 2, tree.fontMetrics().height() + 12)
+            tree_height = max(30, tree.topLevelItemCount() * step + 5)
+            tree.setMaximumHeight(tree_height)
+            group.layout().invalidate()
+            # The title and action row have fixed sizes; reserve their space.
+            fixed = max(60, max(group.heading.sizeHint().height(), group.conflicts_label.sizeHint().height())
+                        + max(self.stage_button.sizeHint().height(), self.unstage_button.sizeHint().height())
+                        + 22)
+            limit = tree_height + fixed
+            group.setMaximumHeight(limit)
+            heights.append(limit)
+        self.splitter.setMaximumHeight(sum(heights) + self.splitter.handleWidth())
+        self.splitter.setSizes(heights)
+
     def _update_group_titles(self, *, loaded: bool) -> None:
         if loaded:
             self.unstaged_group.setTitle(f"Вне индекса ({len(self._unstaged_files)})")
             self.staged_group.setTitle(f"В индексе ({len(self._staged_files)})")
+            self.unstaged_group.set_conflicts(len(self._conflicted_files))
         else:
             self.unstaged_group.setTitle("Вне индекса")
             self.staged_group.setTitle("В индексе")
+            self.unstaged_group.set_conflicts(0)
+        self._fit_file_sections()
 
     def _update_action_buttons(self) -> None:
         """Доступность действий: выбрана подходящая секция и нет операции."""
@@ -946,11 +1060,12 @@ def _status_hint(change: ChangedFile, *, staged: bool) -> str:
 
 
 def _status_color(change: ChangedFile, *, staged: bool) -> str:
+    c = colors()
     if change.is_conflicted:
-        return _CONFLICT_COLOR
+        return c["danger"]
     if change.is_untracked:
-        return _UNTRACKED_COLOR
-    return _STAGED_COLOR if staged else _UNSTAGED_COLOR
+        return c["muted"]
+    return c["add_text"] if staged else c["warning"]
 
 
 # --- описание области действия массовой операции (для подтверждения в UI) ---

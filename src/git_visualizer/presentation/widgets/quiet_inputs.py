@@ -1,11 +1,13 @@
 """Compact drawn arrows over native Qt combo and spinbox subcontrols."""
 
-from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import (QAbstractSpinBox, QComboBox, QSpinBox, QStyle,
-                               QStyleOptionComboBox, QStyleOptionSpinBox, QStylePainter)
+from PySide6.QtCore import QPointF, QRect, Qt
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QTextCharFormat
+from PySide6.QtWidgets import (QAbstractSpinBox, QCalendarWidget, QCheckBox, QComboBox,
+                               QDateEdit, QSpinBox, QStyle, QStyleOptionButton,
+                               QStyleOptionComboBox, QStyleOptionSpinBox, QStylePainter, QToolButton)
 
 from git_visualizer.presentation.theme import colors
+from git_visualizer.presentation.widgets.action_menu import command_icon
 
 
 def _chevron(painter, rect, down=True, enabled=True):
@@ -44,6 +46,72 @@ class QuietComboBox(QComboBox):
         p.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, option)
         rect = self.style().subControlRect(control, option, QStyle.SubControl.SC_ComboBoxArrow, self)
         _chevron(p,rect,enabled=self.isEnabled())
+        p.end()
+
+
+class QuietCheckBox(QCheckBox):
+    """Native checkable control, with a quiet, theme-aware checkmark."""
+
+    def __init__(self, text="", parent=None):
+        super().__init__(text, parent)
+        self.setProperty("quietCheck", True)
+
+    def paintEvent(self, event):  # noqa: N802
+        super().paintEvent(event)
+        if not self.isChecked():
+            return
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        rect = self.style().subElementRect(QStyle.SubElement.SE_CheckBoxIndicator, option, self)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        c = colors()
+        p.setPen(QPen(QColor(c["accent" if self.isEnabled() else "disabled"]), 1.7,
+                      Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        x, y = rect.center().x()+.5, rect.center().y()+.5
+        path = QPainterPath(QPointF(x-4, y))
+        path.lineTo(QPointF(x-1, y+3))
+        path.lineTo(QPointF(x+4, y-3))
+        p.drawPath(path)
+        p.end()
+
+
+class QuietCalendar(QCalendarWidget):
+    """Existing Qt date selection, with thematic navigation and day colors."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("search_calendar")
+        self.refresh_appearance()
+
+    def refresh_appearance(self):
+        for name, glyph in (("qt_calendar_prevmonth", "previous"),
+                            ("qt_calendar_nextmonth", "next")):
+            button = self.findChild(QToolButton, name)
+            if button is not None:
+                button.setIcon(command_icon(glyph))
+        for day in (Qt.DayOfWeek.Saturday, Qt.DayOfWeek.Sunday):
+            fmt = QTextCharFormat()
+            fmt.setForeground(QColor(colors()["muted"]))
+            self.setWeekdayTextFormat(day, fmt)
+
+
+class QuietDateEdit(QDateEdit):
+    """Theme the native calendar popup arrow without changing its hit target."""
+
+    def __init__(self, date, parent=None):
+        super().__init__(date, parent)
+        self.setProperty("quietDate", True)
+        self.setCalendarPopup(True)
+        self.setCalendarWidget(QuietCalendar(self))
+
+    def paintEvent(self, event):  # noqa: N802
+        super().paintEvent(event)
+        if not self.calendarPopup():
+            return
+        p = QPainter(self)
+        # Same 24 logical px right-hand subcontrol as the scoped QSS.
+        _chevron(p, QRect(self.width()-24, 0, 24, self.height()), enabled=self.isEnabled())
         p.end()
 
 

@@ -108,6 +108,7 @@ class StashPanel(QWidget):
 
         self.create_button = QPushButton("Сохранить в Stash", self)
         self.create_button.setObjectName("stash_create_button")
+        self.create_button.setProperty("primary", True)
         self.create_button.setToolTip(_CREATE_TOOLTIP)
         self.create_button.clicked.connect(self._write_request(self._request_create))
 
@@ -133,7 +134,11 @@ class StashPanel(QWidget):
         self.tree.setHeaderLabels(["Stash", "Сообщение", "Дата", "Hash"])
         self.tree.setRootIsDecorated(False)
         self.tree.setUniformRowHeights(True)
-        self.tree.setAlternatingRowColors(True)
+        self.tree.setAlternatingRowColors(False)
+        self.tree.setProperty("quietList", True)
+        self.tree.setMouseTracking(True)
+        self.tree.setIndentation(0)
+        self.tree.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.tree.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         header = self.tree.header()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
@@ -336,6 +341,7 @@ class StashPanel(QWidget):
             item = QTreeWidgetItem([text, "", "", ""])
             item.setFlags(Qt.ItemFlag.NoItemFlags)
             self.tree.addTopLevelItem(item)
+            item.setFirstColumnSpanned(True)
         else:
             for index, entry in enumerate(entries):
                 item = QTreeWidgetItem(
