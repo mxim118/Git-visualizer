@@ -1836,9 +1836,9 @@ class GraphView(QGraphicsView):
         """Меняет масштаб, оставляя точку под ``anchor`` на месте.
 
         ``anchor`` — точка окна (для колеса — позиция курсора). С явной точкой
-        масштаб меняется вокруг неё: если она на видимой части графа (узлы,
-        рёбра, подписи), точка остаётся на месте; если вне содержимого, граф
-        удерживается в окне так же, как при перетаскивании. Без точки
+        масштаб меняется вокруг неё: если она внутри границ узлов графа,
+        точка остаётся на месте. Вне этих границ (в том числе на выступающих
+        длинных метках refs) граф удерживается так же, как при перетаскивании. Без точки
         масштабируется центр окна с прежним ограничением.
         """
         if not self._node_items:
@@ -1855,7 +1855,9 @@ class GraphView(QGraphicsView):
         if anchor is None:
             anchor = self.viewport().rect().center()
         before = self.mapToScene(anchor)
-        on_content = explicit_anchor and self._content_rect.contains(before)
+        # Long ref badges may extend far beyond every commit/edge. Anchoring
+        # there must not progressively zoom all actual history out of view.
+        on_graph = explicit_anchor and self._graph_rect.contains(before)
         self.scale(ratio, ratio)
         self._update_scene_rect()
         # translate сдвигает сцену ровно настолько, чтобы точка под курсором
@@ -1863,8 +1865,9 @@ class GraphView(QGraphicsView):
         after = self.mapToScene(anchor)
         delta = after - before
         self.translate(delta.x(), delta.y())
-        if not on_content:
-            # Точка вне содержимого: якорить нечего, зато граф нельзя потерять.
+        if not on_graph:
+            # On the empty canvas / overhanging label, preserve the anchor
+            # where possible but retain the same visible-graph bounds as pan.
             self._apply_origin(self.mapToScene(QPoint(0, 0)), strict=True)
         self._apply_level_of_detail()
 

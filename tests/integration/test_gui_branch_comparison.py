@@ -183,6 +183,16 @@ def test_restored_ref_then_close_returns_to_start(qt_app,app_settings,make_repo,
         where=button.mapTo(w,button.rect().center())
         assert w.childAt(where) is button and button.isEnabled()
         QTest.mouseClick(button,Qt.MouseButton.LeftButton)
+    def close_repository_from_toolbar():
+        top_bar=w.workspace_page.top_bar
+        options=top_bar.options_button
+        assert options.isVisible() and options.isEnabled()
+        menu=options.menu()
+        menu.popup(options.mapToGlobal(options.rect().bottomLeft()))
+        qt_app.processEvents()
+        close_action=next(a for a in menu.actions() if a.text()==top_bar.close_button.text())
+        assert close_action.isEnabled()
+        QTest.mouseClick(menu,Qt.MouseButton.LeftButton,pos=menu.actionGeometry(close_action).center())
     started,release=threading.Event(),threading.Event()
     try:
         menu_compare(w,RA,RB)
@@ -200,15 +210,7 @@ def test_restored_ref_then_close_returns_to_start(qt_app,app_settings,make_repo,
         assert overlay.close_button.text()=="Закрыть сравнение"
         click_visible(overlay.close_button)
         assert overlay.isHidden() and w.stack.currentWidget() is w.workspace_page
-        top_bar=w.workspace_page.top_bar
-        options=top_bar.options_button
-        assert options.isVisible() and options.isEnabled()
-        menu=options.menu()
-        menu.popup(options.mapToGlobal(options.rect().bottomLeft()))
-        qt_app.processEvents()
-        close_action=next(a for a in menu.actions() if a.text()==top_bar.close_button.text())
-        assert close_action.isEnabled()
-        QTest.mouseClick(menu,Qt.MouseButton.LeftButton,pos=menu.actionGeometry(close_action).center())
+        close_repository_from_toolbar()
         assert ctrl.repository is None and w.stack.currentWidget() is w.start_screen
 
         ctrl.open_repository(str(path))
@@ -222,7 +224,7 @@ def test_restored_ref_then_close_returns_to_start(qt_app,app_settings,make_repo,
         menu_compare(w,RA,RB)
         wait_until(qt_app,started.is_set)
         click_visible(overlay.close_button)
-        click_visible(close_repo)
+        close_repository_from_toolbar()
         release.set()
         wait_until(qt_app,lambda:not ctrl.active_task_names())
         assert overlay.isHidden() and w.stack.currentWidget() is w.start_screen and ctrl.repository is None

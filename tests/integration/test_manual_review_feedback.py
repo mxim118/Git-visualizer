@@ -96,8 +96,7 @@ def test_real_thirteenth_tab_refusal_close_shortcut_and_stale_ref(window, qt_app
         qt_app.processEvents()
         assert not win.actions["close"].isEnabled()
         QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(win.actions["close"]).center())
-        assert toast.isHidden() and win.tab_count == 12
-        menu.close()
+        assert feedback(pane) is toast and not menu.isVisible() and win.tab_count == 12
         assert not win.close() and "перед выходом" in toast.body.text()
     pane._on_branch_switch_requested("исчезнувшая")
     assert "Ветка не найдена" in toast.body.text() and QApplication.activeModalWidget() is None
