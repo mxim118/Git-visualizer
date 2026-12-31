@@ -15,7 +15,7 @@ from git_visualizer.domain.models.submodule import (
     SubmoduleSnapshot, SubmoduleState,
 )
 from git_visualizer.infrastructure.git.git_errors import (
-    GitError, GitLocalReadUnavailable, GitReadLimitError, GitTimeoutError,
+    GitError, GitEnvironmentUnverified, GitLocalReadUnavailable, GitReadLimitError, GitTimeoutError,
 )
 from git_visualizer.infrastructure.git.bisect_markers import found_markers
 from git_visualizer.infrastructure.git.local_refresh_reader import records
@@ -49,6 +49,8 @@ def _safe_reason(error):
         return "Вывод Git превысил разрешённый предел; список или проверка не подтверждены."
     if isinstance(error, GitTimeoutError):
         return "Истёк предел времени локальной Git-проверки."
+    if isinstance(error, GitEnvironmentUnverified):
+        return "Среда запуска содержит неподтверждённые параметры Git. Для локальной проверки откройте приложение из обычного терминала; защита не отключается."
     if isinstance(error, GitLocalReadUnavailable):
         return {
             "Unverified repository hooks": "Непроверенные hooks подмодуля: локальное действие запрещено.",

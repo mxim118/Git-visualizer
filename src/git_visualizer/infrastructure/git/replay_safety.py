@@ -15,7 +15,7 @@ from git_visualizer.infrastructure.git.bisect_markers import found_markers
 from git_visualizer.infrastructure.git.repository_location import read_location
 from git_visualizer.infrastructure.git.replay_receipt import _check_path
 from git_visualizer.infrastructure.git.rebase_state import _scalar
-from git_visualizer.infrastructure.git.git_errors import GitLocalReadUnavailable
+from git_visualizer.infrastructure.git.git_errors import GitEnvironmentUnverified, GitLocalReadUnavailable
 from git_visualizer.infrastructure.git.snapshot import LocalObjectReader
 
 OID = re.compile(rb"[0-9a-f]{40}\Z")
@@ -61,24 +61,28 @@ def local_environment():
     # Preserve them exactly; never allow environment-supplied arbitrary config.
     count_text = os.environ.get("GIT_CONFIG_COUNT", "0")
     if not count_text.isdecimal() or int(count_text) > 32:
-        fail("Unverified Git environment config")
+        raise GitEnvironmentUnverified("Unverified Git environment config")
     injected = {"GIT_CONFIG_COUNT"}
     for i in range(int(count_text)):
         key, value = f"GIT_CONFIG_KEY_{i}", f"GIT_CONFIG_VALUE_{i}"
         if os.environ.get(key, "").lower() != "safe.directory" or value not in os.environ:
-            fail("Unverified Git environment config")
+            raise GitEnvironmentUnverified("Unverified Git environment config")
         injected.update((key, value))
     for key, value in os.environ.items():
         upper = key.upper()
-        if upper in injected or upper == "GIT_PAGER" and value in ("", "cat"):
+        # IDEs install an askpass helper even for a completely local repository.
+        # Its inherited command is never used: the child is explicitly pinned to
+        # no askpass below. All other unverified Git environment remains refused.
+        if upper in injected or upper == "GIT_ASKPASS" or upper == "GIT_PAGER" and value in ("", "cat"):
             continue
         if upper.startswith("GIT_") and upper not in SAFE_GIT_ENV:
             if upper.startswith("GIT_TRACE") and value.lower() in ("", "0", "false"):
                 continue
-            fail("Unverified Git environment")
+            raise GitEnvironmentUnverified("Unverified Git environment")
     return {**os.environ, "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1",
             "GIT_NO_REPLACE_OBJECTS": "1", "GIT_TERMINAL_PROMPT": "0",
-            "GIT_SEQUENCE_EDITOR": "true", "GIT_EDITOR": "true"}
+            "GIT_SEQUENCE_EDITOR": "true", "GIT_EDITOR": "true",
+            "GIT_ASKPASS": "", "SSH_ASKPASS": "", "GCM_INTERACTIVE": "Never"}
 
 
 def validate_path(raw):

@@ -12,7 +12,7 @@ from git_visualizer.domain.models.git_config import (
     ConfigApplyResult, ConfigKey, ConfigKind, ConfigObservation, ConfigPlan, ConfigRefusal,
     ConfigRow, ConfigSnapshot, LogDate, native_value, validate_plan,
 )
-from git_visualizer.infrastructure.git.git_errors import GitError, GitReadLimitError, GitTimeoutError
+from git_visualizer.infrastructure.git.git_errors import GitError, GitEnvironmentUnverified, GitReadLimitError, GitTimeoutError
 from git_visualizer.infrastructure.git.replay_safety import local_environment
 from git_visualizer.infrastructure.git.repository_location import read_location
 from git_visualizer.infrastructure.git.replay_receipt import _check_path
@@ -23,6 +23,7 @@ LIMIT = 32 * 1024
 _STALE = "Общий config или его эффективное значение изменились. Перечитайте и подтвердите заново."
 _LOCKED = "Обнаружен config.lock. Дождитесь окончания другой записи и перечитайте значения."
 _UNSAFE = "Не подтверждён собственный физический common-dir/config или локальная конфигурация."
+_ENVIRONMENT = "Среда запуска содержит неподтверждённые параметры Git. Для локальной проверки откройте приложение из обычного терминала; защита не отключается."
 _UNCONFIRMED = "Результат Git Config не подтверждён. Перечитайте состояние; автоматического повтора или отката не будет."
 
 
@@ -170,6 +171,8 @@ class GitConfigStorage:
         except (OSError, ValueError, UnicodeError, GitError) as error:
             if isinstance(error, ConfigRefusal):
                 raise
+            if isinstance(error, GitEnvironmentUnverified):
+                raise ConfigRefusal(_ENVIRONMENT) from None
             if isinstance(error, GitTimeoutError):
                 raise ConfigRefusal("Истёк общий предел времени Git Config (30 с).") from None
             if isinstance(error, GitReadLimitError):
@@ -192,7 +195,8 @@ class GitConfigStorage:
             if self._file_state(config) != (live.config_stamp, False):
                 refuse(_STALE)
         except (OSError, ValueError, UnicodeError, GitError) as error:
-            reason = str(error) if isinstance(error, ConfigRefusal) else _UNSAFE
+            reason = (str(error) if isinstance(error, ConfigRefusal) else
+                      _ENVIRONMENT if isinstance(error, GitEnvironmentUnverified) else _UNSAFE)
             return ConfigApplyResult(snapshot=None, verified=False, message=reason)
 
         # The common-dir reservation is held by Presentation across read,

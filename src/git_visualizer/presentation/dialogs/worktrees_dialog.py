@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 
 from git_visualizer.domain.models.worktree import WorktreeAddPlan, WorktreeRemovePlan, WorktreeRefusal
 from git_visualizer.application.errors import ManualActionCancelled
-from git_visualizer.infrastructure.git.git_errors import GitReadLimitError, GitTimeoutError
+from git_visualizer.infrastructure.git.git_errors import GitEnvironmentUnverified, GitReadLimitError, GitTimeoutError
 from git_visualizer.presentation.controllers.manual_action import dispatch_dialog_action
 from git_visualizer.presentation.widgets.window_style import style_dialog_button, large_dialog_layout
 
@@ -21,6 +21,8 @@ PAGE = 100
 def explain_worktree(error):
     if isinstance(error, (WorktreeRefusal, ManualActionCancelled)):
         return str(error)
+    if isinstance(error, GitEnvironmentUnverified):
+        return "Среда запуска содержит неподтверждённые параметры Git. Для локальной проверки откройте приложение из обычного терминала; защита не отключается."
     if isinstance(error, GitReadLimitError):
         return "Вывод Git превысил допустимый предел. Список не подтверждён, запись недоступна."
     if isinstance(error, GitTimeoutError):

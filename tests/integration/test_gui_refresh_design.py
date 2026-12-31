@@ -21,14 +21,17 @@ def wait(app, predicate, timeout=40):
     assert predicate(), "timed out waiting for the real UI"
 
 
-def choose_theme(pane,name,qt_app):
+def choose_theme(pane,name,qt_app,*,accent=None):
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
     errors = []
     def accept():
         dialog = QApplication.activeModalWidget()
         assert isinstance(dialog,SettingsDialog)
+        dialog.appearance_button.click()
         dialog.theme_combo.setCurrentIndex(dialog.theme_combo.findData(name))
+        if accent is not None:
+            dialog.accent_combo.setCurrentIndex(dialog.accent_combo.findData(accent))
         dialog.save_button.click()
         deadline = time.monotonic() + 60
         def close_after_save():
@@ -38,8 +41,10 @@ def choose_theme(pane,name,qt_app):
             elif dialog.applying:
                 QTimer.singleShot(20, close_after_save)
             else:
-                if not dialog.isVisible():
-                    errors.append("Save closed Settings")
+                if not dialog.isVisible() or dialog.pages.currentIndex() != 1:
+                    errors.append("Save closed Settings or reset its selected section")
+                # Cancel after successful Save discards only later, unsaved edits.
+                dialog.accent_combo.setCurrentIndex(dialog.accent_combo.findData("orange"))
                 dialog.reject()
         QTimer.singleShot(20, close_after_save)
     QTimer.singleShot(20,accept)
@@ -108,6 +113,7 @@ def test_real_history_and_worktree_routes(qt_app, app_settings, make_repo, git, 
     old_head=git(repo,"rev-parse","HEAD").strip()
     app_settings.set_auto_refresh_enabled(False)
     app_settings.set_theme(theme)
+    app_settings.set_accent("purple")
     win=build_main_window(app_settings)
     win.resize(1160,740)
     win.show()
@@ -159,9 +165,12 @@ def test_real_history_and_worktree_routes(qt_app, app_settings, make_repo, git, 
         pane.diff_overlay.close_button.click()
         assert page.selected_commit_hash==start and graph.view_state()==initial
         next_theme="dark" if theme=="light" else "light"
-        choose_theme(pane,next_theme,qt_app)
-        assert app_settings.theme()==next_theme and graph.view_state()==initial and page.selected_commit_hash==start
-        choose_theme(pane,theme,qt_app)
+        choose_theme(pane,next_theme,qt_app,accent="teal")
+        assert app_settings.theme()==next_theme and app_settings.accent()=="teal"
+        assert graph.view_state()==initial and page.selected_commit_hash==start
+        assert colors()["accent"] == ("#64d5d4" if next_theme=="dark" else "#0a6063")
+        choose_theme(pane,theme,qt_app,accent="purple")
+        assert app_settings.accent()=="purple"
         assert graph.view_state()==initial
 
         text=(repo/"lines.txt").read_text(encoding="utf-8")

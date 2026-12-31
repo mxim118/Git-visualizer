@@ -397,6 +397,10 @@ class GitLocalReadUnavailable(GitError):
     """Local-only reading cannot be guaranteed for this repository."""
 
 
+class GitEnvironmentUnverified(GitLocalReadUnavailable):
+    """The inherited Git environment cannot be used for a protected local action."""
+
+
 class GitAutoFetchUnavailable(GitError):
     """Automatic Fetch destination or effective configuration cannot be proven safe."""
 

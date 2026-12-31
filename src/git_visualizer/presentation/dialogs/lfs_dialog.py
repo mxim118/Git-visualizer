@@ -3,11 +3,20 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QAbstractItemView, QDialog, QHeaderView, QLabel, QMessageBox,
                               QPushButton,QTableWidget,QTableWidgetItem)
 from git_visualizer.domain.models.worktree_file import ProtectedFileError
+from git_visualizer.infrastructure.git.git_errors import GitEnvironmentUnverified
 from git_visualizer.presentation.controllers.ignore_flow import IgnorePermit
 from git_visualizer.presentation.controllers.manual_action import dispatch_dialog_action
 from git_visualizer.presentation.widgets.window_style import action_row, large_dialog_layout
 
 PAGE=100
+
+
+def explain_lfs_error(error):
+    if isinstance(error, GitEnvironmentUnverified):
+        return "Среда запуска содержит неподтверждённые параметры Git. Для локальной проверки откройте приложение из обычного терминала; защита не отключается."
+    if isinstance(error, (ProtectedFileError, ValueError)):
+        return str(error)
+    return "Безопасная локальная проверка не подтверждена."
 
 
 class LFSDialog(QDialog):
@@ -143,8 +152,7 @@ class LFSDialog(QDialog):
                 if entry is not None:
                     self.details.pop(entry,None)
                 self.detail=None
-                self.message.setText(str(error) if isinstance(error,(ProtectedFileError,ValueError)) else
-                                     "Безопасная локальная проверка не подтверждена.")
+                self.message.setText(explain_lfs_error(error))
             elif kind=="list":
                 self.overview=value
                 self.details.clear()
