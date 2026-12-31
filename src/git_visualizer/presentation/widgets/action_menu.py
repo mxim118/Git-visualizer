@@ -10,6 +10,9 @@ from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QMenu, QStyle, QStyleOptionMenuItem
 
 from git_visualizer.presentation.theme import colors
+from git_visualizer.presentation.widgets.popup_chrome import (
+    POPUP_RADIUS, fit_popup_to_work_area, prepare_popup_window,
+)
 
 
 # Normalized 16x16 strokes; no system-font glyphs or emoji.
@@ -141,6 +144,7 @@ class ActionMenu(QMenu):
     def __init__(self, *args):
         super().__init__(*args)
         self.setProperty("gitActionMenu",True)
+        prepare_popup_window(self, translucent=True)
         self.aboutToShow.connect(self.refresh_appearance)
 
     def command(self, *args, glyph, danger=False):
@@ -157,15 +161,43 @@ class ActionMenu(QMenu):
             _refresh_action_icon(action)
         self.update()
 
+    def showEvent(self, event):  # noqa: N802
+        super().showEvent(event)
+        fit_popup_to_work_area(self)
+
+    def _panel_rect(self):
+        # Reserve only a few logical pixels for a very short soft shadow; the
+        # native menu geometry/hit tests still include the ordinary QSS padding.
+        return QRectF(self.rect()).adjusted(3, 2, -3, -5)
+
     def paintEvent(self,event):
-        # Qt paints the rounded frame, scrolling controls and any section
-        # headers; native QAction geometry, shortcuts and hit tests stay intact.
-        super().paintEvent(event)
         c = colors()
+        panel = self._panel_rect()
+        # Clear the layered popup backing store on every repaint. The window
+        # is truly transparent outside the drawn rounded surface, even where
+        # it overlaps another widget or a differently colored window.
+        p = QPainter(self)
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        p.fillRect(event.rect(), Qt.GlobalColor.transparent)
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        shadow = QColor(0, 0, 0, 7 if QColor(c["canvas"]).lightness() > 128 else 10)
+        for spread in (2.5, 1.5, .5):
+            r = panel.translated(0, 1.5).adjusted(-spread, -spread, spread, spread)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(shadow)
+            p.drawRoundedRect(r, POPUP_RADIUS+spread, POPUP_RADIUS+spread)
+        p.setPen(QPen(QColor(c["line"]), 1))
+        p.setBrush(QColor(c["surface"]))
+        p.drawRoundedRect(panel.adjusted(.5,.5,-.5,-.5), POPUP_RADIUS, POPUP_RADIUS)
+        p.end()
+        # Qt paints any native scrolling controls, using a transparent panel.
+        # QAction geometry, dispatch, keyboard and hit tests stay intact.
+        super().paintEvent(event)
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         try:
-            visible = self.rect().adjusted(2,2,-2,-2)
+            visible = panel.toAlignedRect().adjusted(1,1,-1,-1)
             for action in self.actions():
                 rect = self.actionGeometry(action)
                 if not action.isVisible() or rect.isEmpty() or not visible.contains(rect):

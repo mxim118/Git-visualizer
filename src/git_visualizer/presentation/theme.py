@@ -81,6 +81,8 @@ def apply_theme(name, accent=None):
     app = QApplication.instance()
     if app is None:
         return
+    from git_visualizer.presentation.widgets.popup_chrome import install_popup_chrome
+    install_popup_chrome(app)
     name = "dark" if name == "dark" else "light"
     accent = normalize_accent(app.property("gitVisualAccent") if accent is None else accent)
     if app.property("gitVisualTheme") == name and app.property("gitVisualAccent") == accent:
@@ -102,8 +104,15 @@ def apply_theme(name, accent=None):
     app.setStyleSheet("""
         QMainWindow, QDialog, #start_screen, #workspace_page { background: %(canvas)s; color: %(text)s; }
         QToolTip, QMenu { background: %(surface)s; color: %(text)s; border: 1px solid %(line)s; padding: 4px; }
-        QMenu::item { padding: 5px 18px; } QMenu::item:selected { background: %(selected)s; }
-        QMenu[gitActionMenu="true"] { background: %(surface)s; border: 1px solid %(line)s; border-radius: 8px; padding: 5px; font-family: "%(body_family)s"; font-weight: 400; }
+        QMenu { border-radius: 8px; }
+        QMenu::item { padding: 5px 18px; border-radius: 5px; } QMenu::item:selected { background: %(selected)s; }
+        /* Only the ActionMenu paint routine draws the real translucent panel and shadow. */
+        QMenu[gitActionMenu="true"] { background: transparent; border: none; padding: 8px 9px 11px 9px;
+            font-family: "%(body_family)s"; font-weight: 400; }
+        QWidget[quietRoundedPopup="true"] { background: %(surface)s; color: %(text)s;
+            border: 1px solid %(line)s; border-radius: 8px; }
+        QWidget[quietRoundedPopup="true"] QAbstractItemView { background: %(surface)s;
+            border: none; outline: none; selection-background-color: %(selected)s; selection-color: %(text)s; }
         QMenu[gitActionMenu="true"]::item { padding: 5px 24px 5px 12px; min-height: 18px; border-radius: 5px; }
         QMenu[gitActionMenu="true"]::separator { height: 7px; margin: 0 6px; background: transparent; }
         QMenu::item:disabled, QPushButton:disabled, QToolButton:disabled { color: %(disabled)s; }
