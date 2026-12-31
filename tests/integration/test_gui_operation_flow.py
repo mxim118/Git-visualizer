@@ -129,19 +129,20 @@ def test_operation_dialog_opens_above_graph_and_blocked_actions_show_popups(
         workspace = window.workspace_page
         panel = workspace.changes_panel
         dialog = window.operation_dialog
-        workspace.main_splitter.setSizes([650, 90])
         qt_app.processEvents()
-        split_sizes = workspace.main_splitter.sizes()
+        camera = workspace.graph_view.capture_camera()
+        graph_geometry = workspace.graph_view.geometry()
 
         assert panel.operation_state.kind is GitOperationKind.MERGE
-        assert panel.operation_button.isVisible()
+        assert workspace.operation_button.isVisible()
         assert not dialog.isVisible()
-        panel.operation_button.click()
+        workspace.operation_button.click()
         assert dialog.isVisible()
         assert dialog.parentWidget() is window
         assert not dialog.isModal()
         assert workspace.graph_view.isVisible()
-        assert workspace.main_splitter.sizes() == split_sizes
+        assert workspace.graph_view.capture_camera() == camera
+        assert workspace.graph_view.geometry() == graph_geometry
         assert "Слияние" in dialog.operation_title_label.text()
         assert dialog.conflicts_tree.topLevelItem(0).text(0) == "a.txt"
         assert "UU" in dialog.conflicts_tree.topLevelItem(0).text(1)
@@ -158,6 +159,8 @@ def test_operation_dialog_opens_above_graph_and_blocked_actions_show_popups(
             return QMessageBox.StandardButton.Ok
 
         monkeypatch.setattr(QMessageBox, "exec", capture_message)
+        workspace.changes_button.click()
+        assert panel.operation_button.isVisible() and workspace.operation_button.isHidden()
         panel.stage_all_button.click()
         window.workspace_page.branch_create_requested.emit("blocked", None)
         assert len(messages) == 2
@@ -342,11 +345,12 @@ def test_operation_dialog_is_available_after_reopen(
     start_conflicted_merge(git, path)
     first = open_window(qt_app, app_settings, path)
     try:
-        first.workspace_page.changes_panel.operation_button.click()
+        first.workspace_page.operation_button.click()
         assert first.operation_dialog.isVisible()
         first.controller.close_repository()
         assert not first.operation_dialog.isVisible()
         assert first.workspace_page.changes_panel.operation_button.isHidden()
+        assert first.workspace_page.operation_button.isHidden()
         assert first.operation_dialog.conflicts_tree.topLevelItemCount() == 0
     finally:
         first.close()
@@ -355,9 +359,9 @@ def test_operation_dialog_is_available_after_reopen(
     try:
         panel = second.workspace_page.changes_panel
         assert panel.operation_state is not None
-        assert panel.operation_button.isVisible()
+        assert second.workspace_page.operation_button.isVisible()
         assert not second.operation_dialog.isVisible()
-        panel.operation_button.click()
+        second.workspace_page.operation_button.click()
         assert second.operation_dialog.isVisible()
     finally:
         second.close()

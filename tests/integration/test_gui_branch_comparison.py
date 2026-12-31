@@ -200,8 +200,15 @@ def test_restored_ref_then_close_returns_to_start(qt_app,app_settings,make_repo,
         assert overlay.close_button.text()=="Закрыть сравнение"
         click_visible(overlay.close_button)
         assert overlay.isHidden() and w.stack.currentWidget() is w.workspace_page
-        close_repo=w.workspace_page.top_bar.close_button
-        click_visible(close_repo)
+        top_bar=w.workspace_page.top_bar
+        options=top_bar.options_button
+        assert options.isVisible() and options.isEnabled()
+        menu=options.menu()
+        menu.popup(options.mapToGlobal(options.rect().bottomLeft()))
+        qt_app.processEvents()
+        close_action=next(a for a in menu.actions() if a.text()==top_bar.close_button.text())
+        assert close_action.isEnabled()
+        QTest.mouseClick(menu,Qt.MouseButton.LeftButton,pos=menu.actionGeometry(close_action).center())
         assert ctrl.repository is None and w.stack.currentWidget() is w.start_screen
 
         ctrl.open_repository(str(path))

@@ -176,10 +176,7 @@ def test_graph_is_rendered_with_nodes_edges_and_labels(qt_app) -> None:
     assert "origin/main" in texts
     assert "v1 (tag)" in texts
 
-    node_items = [
-        item for item in view.scene().items() if hasattr(item, "commit_hash")
-    ]
-    merge_item = next(item for item in node_items if item.commit_hash == MERGE)
+    merge_item = view._node_items[MERGE]
     assert "Merge subject" in merge_item.toolTip()
     assert "Test Author" in merge_item.toolTip()
 
@@ -710,9 +707,8 @@ def test_scrollbars_are_hidden(qt_app) -> None:
 def _graph_rect(view: GraphView) -> QRectF:
     """Границы узлов графа без подписей ref."""
     rect = QRectF()
-    for item in view.scene().items():
-        if getattr(item, "commit_hash", None) is not None:
-            rect = rect.united(item.sceneBoundingRect())
+    for item in view._node_items.values():
+        rect = rect.united(item.sceneBoundingRect())
     return rect
 
 
@@ -776,11 +772,7 @@ def test_dragging_from_a_node_pans_and_keeps_the_click_selection(qt_app) -> None
     after = view.mapToScene(center)
     assert after.x() < before.x()
     assert after.y() < before.y()
-    node_item = next(
-        item
-        for item in view.scene().items()
-        if getattr(item, "commit_hash", None) == MERGE
-    )
+    node_item = view._node_items[MERGE]
     assert node_item.pos() == QPointF(0.0, 0.0)
     view.close()
 
@@ -983,6 +975,8 @@ def test_long_ref_labels_do_not_push_the_graph_out_of_view(qt_app) -> None:
     content = view.scene().itemsBoundingRect()
     graph = _graph_rect(view)
     assert content.width() > graph.width() * 1.5
+    assert any(item.toolTip() == make_long_label_refs()[h("narrow0")][0].full_name
+               for item in view._label_items)
 
     wheel_at(view, QPoint(80, 120), steps=12)
     _assert_graph_in_view(view)

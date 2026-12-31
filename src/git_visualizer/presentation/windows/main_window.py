@@ -2481,20 +2481,18 @@ class MainWindow(QMainWindow):
                 short_text="История не обновлена",error=True)
         self.search_overlay.finish_refresh(False)
         self.statusBar().showMessage("Не удалось загрузить историю.")
+        if self.workspace_page.workspace_data is None:
+            self.workspace_page.graph_view.show_history_unavailable()
         if self._initial_workspace_waiting:
             self._stop_initial_workspace_wait()
-            self._controller.close_repository()
-            if self._controller.repository is None:
-                self.start_screen.set_open_enabled(True)
-                self.start_screen.set_opening(False)
-                self.initial_workspace_failed.emit()
-            else:
-                # A finishing Init/Clone write cannot be cancelled by closing
-                # its view. Keep the existing retryable workspace/error path.
+            # Repository identity was already proven. Failed history reading
+            # must not hide the guarded workspace (e.g. Git Config needed to
+            # diagnose an invalid log setting). Do not advertise graph_ready.
+            if self._controller.repository is not None and not self._closing:
                 self.stack.setCurrentWidget(self.workspace_page)
-                self.start_screen.set_open_enabled(True)
-                self.start_screen.set_opening(False)
-                self.initial_workspace_ready.emit()
+            self.start_screen.set_open_enabled(True)
+            self.start_screen.set_opening(False)
+            self.initial_workspace_failed.emit()
         self._show_error("Не удалось загрузить историю", failure.exception)
 
     def _on_load_older_history(self) -> None:
@@ -3357,7 +3355,9 @@ class MainWindow(QMainWindow):
     def _operation_dialog_finished(self, _result: int) -> None:
         self._controller.close_operation_view(id(self.operation_dialog))
         if self._operation_state and self._operation_state.rebase:
-            self.workspace_page.changes_panel.operation_button.setFocus(Qt.FocusReason.OtherFocusReason)
+            page = self.workspace_page
+            button = page.operation_button if page.mode_stack.currentIndex() == 0 else page.changes_panel.operation_button
+            button.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _refresh_operation_dialog(self) -> None:
         if self._operation_state and (self._operation_state.rebase or self._operation_state.bisect):
@@ -3401,7 +3401,7 @@ class MainWindow(QMainWindow):
                       or proof[0] != self._controller.conflict_editor_session):
             self._edited_conflict_proof = None
         panel = self.workspace_page.changes_panel
-        panel.set_operation_state(state)
+        self.workspace_page.set_operation_state(state)
         amend_blocked = state is not None or bool(panel.conflicted_files)
         self.commit_overlay.set_amend_blocked(amend_blocked)
         self.workspace_page.graph_view.set_amend_enabled(

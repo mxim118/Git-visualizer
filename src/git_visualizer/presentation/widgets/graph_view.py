@@ -202,6 +202,7 @@ class GraphView(QGraphicsView):
         self._label_items: list[_RefLabelItem] = []
         self._content_rect = QRectF()
         self._graph_rect = QRectF()
+        self._history_unavailable = False
         self._selected_hash: str | None = None
         self._highlighted_label: _RefLabelItem | None = None
         # Выбранная точка сравнения A: нужна только для доступности действия
@@ -391,6 +392,7 @@ class GraphView(QGraphicsView):
         :param fit: вписать историю в окно после загрузки.
         """
         focus_view = self.view_state() if self._focus_target is not None else None
+        self._history_unavailable = False
         self._reset_scene()
         self._pending_view_state = focus_view
         if not layout.nodes:
@@ -601,6 +603,7 @@ class GraphView(QGraphicsView):
 
     def clear(self) -> None:
         """Очищает сцену и показывает пустое состояние."""
+        self._history_unavailable = False
         self._focus_target = None
         self._compare_base_hash = None
         self._amend_head = None
@@ -609,6 +612,10 @@ class GraphView(QGraphicsView):
         self._reset_scene()
         self._show_empty_state()
         self.mini_map.rebuild()
+
+    def show_history_unavailable(self) -> None:
+        self._history_unavailable = True
+        self.viewport().update()
 
     def fit_graph(self) -> None:
         """Вписывает загруженную историю в окно с сохранением пропорций."""
@@ -1179,7 +1186,7 @@ class GraphView(QGraphicsView):
         painter.drawText(
             self.viewport().rect(),
             int(Qt.AlignmentFlag.AlignCenter),
-            EMPTY_STATE_TEXT,
+            "Не удалось загрузить историю. Обновите репозиторий." if self._history_unavailable else EMPTY_STATE_TEXT,
         )
         painter.end()
 

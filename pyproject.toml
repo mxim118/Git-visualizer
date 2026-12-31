@@ -31,5 +31,5 @@ git_visualizer = ["assets/GitVisualizer.ico", "assets/fonts/*.ttf", "assets/font
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# Позволяет запускать pytest и без установки пакета (pip install -e).
-pythonpath = ["src"]
+# Явно доступны исходники и пакет тестовых helpers при обоих способах запуска.
+pythonpath = ["src", "."]

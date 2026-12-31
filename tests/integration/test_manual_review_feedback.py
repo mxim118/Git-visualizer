@@ -32,7 +32,9 @@ def test_one_visible_name_long_paths_same_names_and_hover(window, qt_app, monkey
     qt_app.processEvents()
     for listing in (screen.favorite_list, screen.recent_list):
         item = listing.item(0)
-        assert item.text() == name and str(a) in item.toolTip()
+        assert item.text() == name and not item.toolTip()
+        value = item.data(Qt.ItemDataRole.UserRole)
+        assert (value.path if isinstance(value, FavoriteRepository) else value) == str(a)
         assert not listing.horizontalScrollBar().isVisible()
         assert listing.viewport().height() >= listing.visualItemRect(item).height() > 0
         assert 1 < listing.visualItemRect(item).width() <= listing.viewport().width()
@@ -41,7 +43,10 @@ def test_one_visible_name_long_paths_same_names_and_hover(window, qt_app, monkey
     screen.set_favorite_repositories(favorites)
     for listing in (screen.recent_list, screen.favorite_list):
         assert [listing.item(i).text() for i in range(2)] == [name, name]
-        assert str(b) in listing.item(1).toolTip()
+        item = listing.item(1)
+        assert not item.toolTip()
+        value = item.data(Qt.ItemDataRole.UserRole)
+        assert (value.path if isinstance(value, FavoriteRepository) else value) == str(b)
     screen.recent_list.setCurrentRow(1)
     QTest.keyClick(screen.recent_list, Qt.Key.Key_Return)
     wait_until(qt_app,lambda: win.tab_count == 1 and win.controller.workspace is not None,timeout=45)
@@ -74,18 +79,25 @@ def test_real_thirteenth_tab_refusal_close_shortcut_and_stale_ref(window, qt_app
         assert toast.isHidden()
         QTest.keyClick(win.tab_bar,Qt.Key.Key_W,Qt.KeyboardModifier.ControlModifier)
         assert feedback(pane) is toast and "запись" in toast.body.text()
-        top_close = pane.workspace_page.top_bar.close_button
-        top_close.setEnabled(False)
+        top_bar = pane.workspace_page.top_bar
+        top_bar.close_button.setEnabled(False)
         toast.findChild(QToolButton).click()
-        QTest.mouseClick(top_close, Qt.MouseButton.LeftButton)
-        assert feedback(pane) is toast and win.tab_count == 12
-        toast.findChild(QToolButton).click()
+        options = top_bar.options_button
+        repo_menu = options.menu()
+        repo_menu.popup(options.mapToGlobal(options.rect().bottomLeft()))
+        qt_app.processEvents()
+        close_action = next(a for a in repo_menu.actions() if a.text()==top_bar.close_button.text())
+        assert not close_action.isEnabled()
+        QTest.mouseClick(repo_menu, Qt.MouseButton.LeftButton, pos=repo_menu.actionGeometry(close_action).center())
+        assert toast.isHidden() and win.tab_count == 12
+        repo_menu.close()
         menu = win.action_registry.menu
         menu.popup(win.tab_bar.mapToGlobal(win.tab_bar.rect().center()))
         qt_app.processEvents()
         assert not win.actions["close"].isEnabled()
         QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(win.actions["close"]).center())
-        assert feedback(pane) is toast and not menu.isVisible() and win.tab_count == 12
+        assert toast.isHidden() and win.tab_count == 12
+        menu.close()
         assert not win.close() and "перед выходом" in toast.body.text()
     pane._on_branch_switch_requested("исчезнувшая")
     assert "Ветка не найдена" in toast.body.text() and QApplication.activeModalWidget() is None

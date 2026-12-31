@@ -928,7 +928,7 @@ def test_gui_merge_conflict_uses_changes_panel_workflow(
         merge_menu_action(window, monkeypatch).trigger()
         wait_until(qt_app, lambda: not controller.active_task_names())
         assert not errors
-        assert panel.operation_button.isVisible() and dialog.isVisible()
+        assert window.workspace_page.operation_button.isVisible() and dialog.isVisible()
         assert panel.operation_state.kind is GitOperationKind.MERGE
         assert panel.operation_state.conflicted_paths == ("file0.txt",)
         assert not dialog.continue_operation_button.isEnabled()
@@ -958,7 +958,7 @@ def test_gui_merge_conflict_uses_changes_panel_workflow(
         head = rev(git, path, "HEAD")
         assert_merge_workspace(window, head, source)
         assert panel.operation_state is None and panel.is_clean
-        assert panel.operation_button.isHidden() and not dialog.isVisible()
+        assert panel.operation_button.isHidden() and window.workspace_page.operation_button.isHidden() and not dialog.isVisible()
         assert rev(git, path, MERGE_SOURCE_REF) == source and not errors
         if finish_action == "continue":
             assert git(path, "rev-list", "--parents", "-1", "HEAD").split() == [head, before, source]
@@ -1027,7 +1027,7 @@ def test_gui_merge_timeout_refreshes_or_rejects_stale_session(
                 assert_merge_workspace(window, before, source)
                 assert state.kind is GitOperationKind.MERGE
                 assert state.conflicted_paths == ("file0.txt",)
-                assert window.workspace_page.changes_panel.operation_button.isVisible()
+                assert window.workspace_page.operation_button.isVisible()
             else:
                 assert_merge_workspace(window, source, source)
                 assert state is None

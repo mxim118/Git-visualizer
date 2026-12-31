@@ -922,10 +922,14 @@ class TabbedMainWindow(QMainWindow):
             self._open_problem("Создание не началось: дождитесь завершения текущей операции и повторите.")
 
     def _initial_workspace_failed(self, pane) -> None:
+        # A proven repository with unavailable history remains a usable tab.
+        # Do not report the failed first drop as a successful graph load.
         pending = self._deferred_first_drop
         if pending is not None and pending[1] is pane:
             self._deferred_first_drop = None
             self._record_drop(pending[0],None,"не удалось загрузить историю",False)
+        if pane is self._start_pane and pane.controller.repository is not None:
+            self._register_opened(pane)
         self._sync_open_controls()
 
     def _register_opened(self, pane: RepositoryPane) -> None:

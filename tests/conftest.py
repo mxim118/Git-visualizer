@@ -57,7 +57,7 @@ def release_closed_test_windows(request):
             if widget._accepted_close and not widget.runner.active_tasks():
                 widget.deleteLater()
         elif isinstance(widget, MainWindow) and widget._tab_host is None:
-            if widget._closing and not widget.controller.active_task_names():
+            if getattr(widget, "_closing", False) and not widget.controller.active_task_names():
                 widget.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     app.processEvents()

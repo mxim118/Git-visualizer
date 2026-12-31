@@ -67,11 +67,13 @@ def test_reference_launcher_states(qt_app,tmp_path,theme):
         assert screen.last_project.isVisible() and screen.last_project.toolTip()==paths[0]
         assert not screen._empty_box.isVisible() and not screen.clone_button.isVisible()
         assert screen.lists.isVisible() and screen.recent_list.count()==len(paths)
-        assert screen.recent_list.item(3).toolTip()==paths[3]
+        assert not screen.recent_list.item(3).toolTip()
+        assert screen.recent_list.item(3).data(Qt.ItemDataRole.UserRole)==paths[3]
         capture("recents")
         screen.lists.setCurrentIndex(1)
         qt_app.processEvents()
-        assert screen.favorite_list.isVisible() and screen.favorite_list.item(0).toolTip()==str(atlas)
+        assert screen.favorite_list.isVisible() and not screen.favorite_list.item(0).toolTip()
+        assert screen.favorite_list.item(0).data(Qt.ItemDataRole.UserRole)==favorite
         capture("favorites")
 
         opened=[]; removed=[]; added=[]; created=[]; settings=[]

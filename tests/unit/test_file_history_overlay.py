@@ -167,7 +167,8 @@ def test_error_state_is_visible_and_clears_previous_entries(qt_app) -> None:
     assert overlay.entries_tree.topLevelItemCount() == 0
     assert overlay.entries == ()
     assert "Не удалось загрузить" in overlay.status_label.text()
-    assert "#b91c1c" in overlay.status_label.styleSheet()
+    from git_visualizer.presentation.theme import colors
+    assert colors()["delete_text"] in overlay.status_label.styleSheet()
     assert not overlay.load_more_button.isVisible()
     overlay.close()
 

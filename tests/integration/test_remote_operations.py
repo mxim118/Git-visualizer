@@ -650,7 +650,10 @@ def test_gui_delete_remote_branch_does_not_widen_window(
         # ширину полного текста операции.
         assert window.minimumSizeHint().width() <= before_min_width + 50
         assert window.width() <= before_width + 50
-        details = window.workspace_page.details_panel
+        page = window.workspace_page
+        page.graph_view.select_commit(page.workspace_data.repository.head_commit, emit_signal=True)
+        qt_app.processEvents()
+        details = page.details_panel
         assert details.isVisible()
         assert details.geometry().right() <= window.workspace_page.width()
         assert (

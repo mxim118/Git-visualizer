@@ -75,8 +75,6 @@ from git_visualizer.presentation.error_texts import user_message
 from git_visualizer.presentation.settings import AppSettings
 from git_visualizer.presentation.widgets.commit_details_panel import _format_refs
 from git_visualizer.presentation.widgets.diff_view import (
-    ADDED_BACKGROUND,
-    DELETED_BACKGROUND,
     DiffLineKind,
     DiffView,
     classify_diff_line,
@@ -1014,8 +1012,11 @@ class MemorySettingsStorage:
             self._prefix.rsplit("/", 1)[0] if "/" in self._prefix else ""
         )
 
-    def value(self, key: str, default: object = None) -> object:
-        return self._values.get(self._key(key), default)
+    def value(self, key: str, default: object = None, *, type=None) -> object:
+        value = self._values.get(self._key(key), default)
+        if type is bool and isinstance(value, str):
+            return value.lower() not in ("", "0", "false")
+        return type(value) if type is not None else value
 
     def setValue(self, key: str, value: object) -> None:  # noqa: N802 (QSettings API)
         self._values[self._key(key)] = value
@@ -1047,6 +1048,9 @@ class MemorySettingsStorage:
 
     def sync(self) -> None:
         pass
+
+    def status(self):
+        return QSettings.Status.NoError
 
 
 def memory_settings() -> AppSettings:
@@ -1256,8 +1260,10 @@ def test_open_repository_through_folder_dialog_shows_workspace(
         assert workspace.top_bar.pull_button.isEnabled()
         assert workspace.top_bar.push_button.isEnabled()
         assert workspace.graph_view.commit_count == 2
-        assert workspace.main_splitter.count() == 2
-        assert workspace.body_splitter.count() == 3
+        assert workspace.mode_stack.count() == 2
+        assert workspace.mode_stack.currentWidget() is workspace.graph_area
+        assert workspace.history_button.isChecked() and not workspace.changes_button.isChecked()
+        assert workspace.graph_view.parentWidget() is workspace.graph_area
         assert workspace.branches_panel.tree.topLevelItemCount() == 4
         assert workspace.details_panel.current_commit is None
         assert workspace.details_panel.placeholder_text == "Коммит не выбран"
@@ -1624,8 +1630,9 @@ def test_diff_view_paints_added_and_deleted_lines_differently(qt_app) -> None:
         assert formats
         return formats[0].format.background().color().name()
 
-    assert background(1) == DELETED_BACKGROUND.name()
-    assert background(2) == ADDED_BACKGROUND.name()
+    from git_visualizer.presentation.theme import colors
+    assert background(1) == colors()["delete"]
+    assert background(2) == colors()["add"]
     assert background(1) != background(2)
 
 
@@ -1761,8 +1768,8 @@ def test_changes_panel_shows_staged_and_unstaged_and_routes_diff(
             "staged.txt",
             "both.txt",
         ]
-        assert panel.unstaged_group.title() == "Unstaged (3)"
-        assert panel.staged_group.title() == "Staged (2)"
+        assert panel.unstaged_group.title() == "Вне индекса (3)"
+        assert panel.staged_group.title() == "В индексе (2)"
         assert "Вне индекса: 3" in panel.status_label.text()
         assert "В индексе: 2" in panel.status_label.text()
 
@@ -1871,8 +1878,8 @@ def test_changes_empty_state_is_explicit(
         assert panel.status_label.text() == "Изменений нет — рабочая директория чиста."
         assert panel.unstaged_tree.topLevelItem(0).text(0) == "Нет незакоммиченных изменений"
         assert panel.staged_tree.topLevelItem(0).text(0) == "Нет файлов в индексе"
-        assert panel.unstaged_group.title() == "Unstaged (0)"
-        assert panel.staged_group.title() == "Staged (0)"
+        assert panel.unstaged_group.title() == "Вне индекса (0)"
+        assert panel.staged_group.title() == "В индексе (0)"
         assert "Изменений нет" in window.statusBar().currentMessage()
     finally:
         window.close()
@@ -5328,9 +5335,11 @@ def test_search_button_opens_overlay_and_restores_query(
     try:
         panel = window.workspace_page.details_panel
         overlay = window.search_overlay
-        assert panel.search_button.text() == "Поиск коммитов"
+        assert panel.search_button.text() == ""
+        assert panel.search_button.accessibleName() == "Поиск коммитов"
+        assert not panel.search_button.icon().isNull()
         assert panel.search_button.isEnabled()
-        assert panel.search_button.parentWidget() is panel
+        assert panel.search_button.parentWidget().objectName() == "workspace_navigation"
         assert not hasattr(window.workspace_page.branches_panel, "search_button")
 
         panel.search_button.click()
@@ -6100,7 +6109,8 @@ def test_comparison_failure_shows_error_state(
 
         assert not overlay.isHidden()
         assert overlay.files_tree.topLevelItemCount() == 0
-        assert "#b91c1c" in overlay.status_label.styleSheet()
+        from git_visualizer.presentation.theme import colors
+    assert colors()["delete_text"] in overlay.status_label.styleSheet()
     finally:
         window.close()
 
@@ -6407,7 +6417,8 @@ def test_file_history_error_shows_error_state(
 
         assert not overlay.isHidden()
         assert overlay.entries_tree.topLevelItemCount() == 0
-        assert "#b91c1c" in overlay.status_label.styleSheet()
+        from git_visualizer.presentation.theme import colors
+    assert colors()["delete_text"] in overlay.status_label.styleSheet()
     finally:
         window.close()
 

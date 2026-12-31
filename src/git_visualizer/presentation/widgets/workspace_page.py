@@ -163,6 +163,11 @@ class WorkspacePage(QWidget):
         bar.setSpacing(6)
         for button in (self.history_button,self.changes_button):
             bar.addWidget(button)
+        self.operation_button = QPushButton(self)
+        self.operation_button.setObjectName("history_operation_button")
+        self.operation_button.clicked.connect(self.operation_dialog_requested)
+        self.operation_button.hide()
+        bar.addWidget(self.operation_button)
         bar.addStretch()
         search = self.details_panel.search_button
         search.setText("")
@@ -400,6 +405,7 @@ class WorkspacePage(QWidget):
         self.details_panel.clear()
         self.details_panel.set_search_enabled(False)
         self.changes_panel.clear()
+        self._sync_operation_navigation()
         self.changes_panel.message_edit.clear()
 
     @property
@@ -518,6 +524,19 @@ class WorkspacePage(QWidget):
 
     # --- кнопки возврата свернутых панелей ---
 
+    def set_operation_state(self, state) -> None:
+        self.changes_panel.set_operation_state(state)
+        self._sync_operation_navigation()
+
+    def _sync_operation_navigation(self) -> None:
+        # The same operation view remains accessible while reading history.
+        source = self.changes_panel.operation_button
+        self.operation_button.setText(source.text())
+        self.operation_button.setEnabled(source.isEnabled())
+        self.operation_button.setVisible(
+            self.mode_stack.currentIndex() == 0 and self.changes_panel.operation_state is not None
+        )
+
     def set_mode(self, mode):
         history = mode == "history"
         was_history = self.mode_stack.currentIndex() == 0
@@ -528,6 +547,7 @@ class WorkspacePage(QWidget):
         self.changes_button.setChecked(not history)
         self.branch_button.setVisible(history)
         self.details_panel.search_button.setVisible(history)
+        self._sync_operation_navigation()
         if history and not was_history and getattr(self,'_history_view',None):
             self.layout().activate()
             self.graph_view.restore_camera(self._history_view)

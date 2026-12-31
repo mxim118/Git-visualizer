@@ -258,13 +258,15 @@ def test_retired_reader_cannot_update_closed_or_reopened_tab(
         return result
     monkeypatch.setattr(GitRepository, "get_history", slow_history)
     try:
-        ui_open(win, qt_app, monkeypatch, a, 1, wait_loaded=False)
+        # The launcher intentionally waits for the first graph. A subsequent
+        # tab is visible while loading and can be retired independently.
+        ui_open(win, qt_app, monkeypatch, b, 1)
+        pane_b = win.active_pane
+        ui_open(win, qt_app, monkeypatch, a, 2, wait_loaded=False)
         old = win.active_pane
         wait_until(qt_app, entered.is_set, timeout=30)
-        ui_open(win, qt_app, monkeypatch, b, 2)
-        pane_b = win.active_pane
         old_id = old.controller.task_scope.owner_id
-        win.tab_bar.tabCloseRequested.emit(0)
+        win.tab_bar.tabCloseRequested.emit(1)
         wait_until(qt_app, lambda: win.tab_count == 1, timeout=30)
         assert old in win._retired
         (a/"new.txt").write_bytes(b"new")

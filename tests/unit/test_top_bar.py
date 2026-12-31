@@ -512,11 +512,11 @@ def test_clear_hides_compare_base_indicator(qt_app) -> None:
     assert bar.compare_base_label.text() == ""
 
 
-def test_compare_base_indicator_follows_identity_button_in_layout(qt_app) -> None:
+def test_compare_base_indicator_follows_remote_selector_in_layout(qt_app) -> None:
     bar = TopBar()
     layout = bar.layout()
     assert layout is not None
 
     assert layout.indexOf(bar.compare_base_indicator) == (
-        layout.indexOf(bar.identity_settings_button) + 1
+        layout.indexOf(bar.remote_combo) + 1
     )

@@ -129,6 +129,7 @@ def test_drop_workspace_background_and_protected_graph_and_text_editor(
                             Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
     QApplication.sendEvent(pane.workspace_page, enter)
     assert not enter.isAccepted() and not win.drop_in_progress
+    pane.workspace_page.changes_button.click()
     changes = pane.workspace_page.changes_panel
     changes.tabs.setCurrentWidget(changes.stash_panel)
     qt_app.processEvents()

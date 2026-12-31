@@ -78,6 +78,10 @@ def test_gui_unknown_duplicate_values_never_shown_or_editable(window,qt_app,monk
     pane=win.active_pane
     wait_until(qt_app,lambda:pane.controller.location is not None and
         not pane.controller.active_task_names() and bool(errors),timeout=45)
+    assert pane.stack.currentWidget() is pane.workspace_page
+    assert pane.workspace_page.workspace_data is None
+    assert pane.workspace_page.graph_view._history_unavailable
+    assert not pane.initial_workspace_waiting and not pane.start_screen._busy_label.loading
     prior_errors=len(errors)
     d=show_config(win,qt_app,pane)
     assert "Несколько" in d.table.item(0,1).text()

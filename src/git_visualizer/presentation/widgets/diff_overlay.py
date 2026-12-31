@@ -340,7 +340,7 @@ class DiffOverlay(QWidget):
 
     def _open(self) -> None:
         self._fit_parent()
-        if self.parentWidget() is self.worktree_host:
+        if self.worktree_host is not None and self.parentWidget() is self.worktree_host:
             self.worktree_host.layout().itemAt(0).widget().hide()
         self.show()
         self.raise_()

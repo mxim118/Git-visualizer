@@ -158,7 +158,8 @@ def test_error_state_keeps_search_available(qt_app) -> None:
     overlay.set_error("Git не ответил")
 
     assert overlay.status_label.text() == "Git не ответил"
-    assert "#b91c1c" in overlay.status_label.styleSheet()
+    from git_visualizer.presentation.theme import colors
+    assert colors()["delete_text"] in overlay.status_label.styleSheet()
     assert overlay.search_button.isEnabled()
     overlay.close()
 

@@ -69,15 +69,17 @@ def test_mark_resolved_menu_uses_unmerged_path_and_waits_for_current_status(
 
     class FakeMenu:
         def __init__(self, _parent: QWidget) -> None:
-            self.action = object()
+            self.actions = {}
 
-        def addAction(self, _text: str) -> object:
-            return self.action
+        def command(self, _text: str, *, glyph: str) -> object:
+            action = object()
+            self.actions[glyph] = action
+            return action
 
         def exec(self, _position) -> object:
-            return self.action
+            return self.actions["check"]
 
-    monkeypatch.setattr(git_operation_dialog, "QMenu", FakeMenu)
+    monkeypatch.setattr(git_operation_dialog, "ActionMenu", FakeMenu)
     tree = dialog.conflicts_tree
     position = tree.visualItemRect(tree.topLevelItem(0)).center()
     try:
