@@ -1,4 +1,5 @@
 """Read the latest confirmed pair of branch tips off the GUI thread."""
+from git_visualizer.localization import tr
 
 from functools import partial
 
@@ -11,7 +12,7 @@ class RebaseFlow:
         if reason:
             return reason
         if self.displayed_operation.changes:
-            return "Для Rebase нужны чистые индекс и рабочее дерево."
+            return tr('Для Rebase нужны чистые индекс и рабочее дерево.')
         return ""
 
     def open_branch_review(self, ref, *, kind="rebase"):

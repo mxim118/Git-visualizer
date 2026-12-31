@@ -1,6 +1,7 @@
 """Окно незавершённой Git-операции и конфликтующих файлов."""
 
 from __future__ import annotations
+from git_visualizer.localization import tr
 
 from git_visualizer.presentation.theme import toned_style
 
@@ -53,7 +54,7 @@ class GitOperationDialog(QDialog):
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
         self.setObjectName("git_operation_dialog")
-        self.setWindowTitle("Операция Git и конфликты")
+        self.setWindowTitle(tr('Операция Git и конфликты'))
         self.resize(760, 500)
         self._state: GitOperationState | None = None
         self._files: tuple[ChangedFile, ...] = ()
@@ -74,7 +75,7 @@ class GitOperationDialog(QDialog):
         self.operation_status_label.hide()
 
         self.conflicts_tree = QTreeWidget(self)
-        self.conflicts_tree.setHeaderLabels(["Файл", "Конфликт"])
+        self.conflicts_tree.setHeaderLabels([tr('Файл'), tr('Конфликт')])
         self.conflicts_tree.setRootIsDecorated(False)
         self.conflicts_tree.setUniformRowHeights(True)
         self.conflicts_tree.setAlternatingRowColors(True)
@@ -90,18 +91,18 @@ class GitOperationDialog(QDialog):
         self.bisect_evidence.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.bisect_evidence.hide()
 
-        self.mark_resolved_button = QPushButton(_MARK_RESOLVED_TEXT, self)
+        self.mark_resolved_button = QPushButton(tr(_MARK_RESOLVED_TEXT), self)
         self.mark_resolved_button.clicked.connect(self._request_mark_resolved)
-        self.refresh_button = QPushButton("Обновить статус", self)
+        self.refresh_button = QPushButton(tr('Обновить статус'), self)
         self.refresh_button.clicked.connect(self.refresh_requested)
-        self.continue_operation_button = QPushButton("Продолжить", self)
+        self.continue_operation_button = QPushButton(tr('Продолжить'), self)
         self.continue_operation_button.clicked.connect(self.continue_requested)
-        self.skip_operation_button = QPushButton("Пропустить", self)
+        self.skip_operation_button = QPushButton(tr('Пропустить'), self)
         self.skip_operation_button.clicked.connect(self.skip_requested)
-        self.abort_operation_button = QPushButton("Отменить операцию", self)
+        self.abort_operation_button = QPushButton(tr('Отменить операцию'), self)
         self.abort_operation_button.clicked.connect(self.abort_requested)
         file_actions = action_row()
-        self.edit_conflict_button = QPushButton("Редактировать конфликт…", self)
+        self.edit_conflict_button = QPushButton(tr('Редактировать конфликт…'), self)
         self.edit_conflict_button.clicked.connect(self._request_edit)
         file_actions.addWidget(self.edit_conflict_button)
         file_actions.addWidget(self.mark_resolved_button)
@@ -115,10 +116,10 @@ class GitOperationDialog(QDialog):
             self.abort_operation_button,
         ):
             operation_actions.addWidget(button)
-        self.bisect_good_button = QPushButton("Работает (good)", self)
-        self.bisect_bad_button = QPushButton("Не работает (bad)", self)
-        self.bisect_skip_button = QPushButton("Не могу проверить (skip)", self)
-        self.bisect_finish_button = QPushButton("Завершить Bisect", self)
+        self.bisect_good_button = QPushButton(tr('Работает (good)'), self)
+        self.bisect_bad_button = QPushButton(tr('Не работает (bad)'), self)
+        self.bisect_skip_button = QPushButton(tr('Не могу проверить (skip)'), self)
+        self.bisect_finish_button = QPushButton(tr('Завершить Bisect'), self)
         for button, mark in ((self.bisect_good_button, BisectMark.GOOD),
                              (self.bisect_bad_button, BisectMark.BAD),
                              (self.bisect_skip_button, BisectMark.SKIP)):
@@ -144,11 +145,11 @@ class GitOperationDialog(QDialog):
         if not self._locked_rebase():
             super().reject()
         else:
-            show_action_feedback(self, "Окно нельзя закрыть", "Дождитесь завершения текущего действия Git и обновления состояния.")
+            show_action_feedback(self, tr('Окно нельзя закрыть'), tr('Дождитесь завершения текущего действия Git и обновления состояния.'))
 
     def closeEvent(self, event) -> None:  # noqa: N802
         if self._locked_rebase():
-            show_action_feedback(self, "Окно нельзя закрыть", "Дождитесь завершения текущего действия Git и обновления состояния.")
+            show_action_feedback(self, tr('Окно нельзя закрыть'), tr('Дождитесь завершения текущего действия Git и обновления состояния.'))
             event.ignore()
         else:
             super().closeEvent(event)
@@ -188,13 +189,13 @@ class GitOperationDialog(QDialog):
     def set_loading(self) -> None:
         self._loading = True
         self._status_available = False
-        self.set_status("Загрузка состояния Git…")
+        self.set_status(tr('Загрузка состояния Git…'))
         self._update_actions()
 
     def set_load_error(self) -> None:
         self._loading = False
         self._status_available = False
-        self.set_status("Не удалось загрузить состояние Git.", error=True)
+        self.set_status(tr('Не удалось загрузить состояние Git.'), error=True)
         self._update_actions()
 
     def set_busy(self, busy: bool) -> None:
@@ -278,15 +279,15 @@ class GitOperationDialog(QDialog):
         )
         if state is not None and supported:
             self.continue_operation_button.setToolTip(
-                "Продолжить операцию (без интерактивного редактора)."
+                tr('Продолжить операцию (без интерактивного редактора).')
                 if state.can_continue else operation_continue_unavailable_text(state)
             )
             self.skip_operation_button.setToolTip(
-                "Пропустить текущий шаг без создания пустого коммита."
+                tr('Пропустить текущий шаг без создания пустого коммита.')
                 if state.can_skip else operation_skip_unavailable_text(state)
             )
             self.abort_operation_button.setToolTip(
-                "Отменить операцию штатной командой Git (с подтверждением)."
+                tr('Отменить операцию штатной командой Git (с подтверждением).')
                 if state.can_abort else operation_abort_unavailable_text(state)
             )
 
@@ -318,7 +319,7 @@ class GitOperationDialog(QDialog):
         path = self._item_path(item)
         menu = ActionMenu(self)
         edit = menu.command(self.edit_conflict_button.text(), glyph="edit")
-        mark = menu.command(_MARK_RESOLVED_TEXT, glyph="check")
+        mark = menu.command(tr(_MARK_RESOLVED_TEXT), glyph="check")
         chosen = menu.exec(self.conflicts_tree.viewport().mapToGlobal(position))
         if self._item_path(self.conflicts_tree.currentItem()) == path:
             if chosen is mark:

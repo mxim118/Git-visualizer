@@ -11,6 +11,7 @@
 """
 
 from __future__ import annotations
+from git_visualizer.localization import tr, translated_static
 
 from git_visualizer.presentation.theme import toned_style
 from git_visualizer.presentation.widgets.shimmer_label import ShimmerLabel
@@ -93,9 +94,9 @@ class FileHistoryOverlay(QWidget):
         self.title_label.setObjectName("file_history_overlay_title")
         style_title(self.title_label)
 
-        self.close_button = QPushButton("Закрыть", self.card)
+        self.close_button = QPushButton(tr('Закрыть'), self.card)
         self.close_button.setObjectName("file_history_overlay_close")
-        self.close_button.setToolTip("Закрыть историю файла (Esc)")
+        self.close_button.setToolTip(tr('Закрыть историю файла (Esc)'))
         self.close_button.clicked.connect(self._close)
 
         self.path_label = QLabel(self.card)
@@ -116,7 +117,7 @@ class FileHistoryOverlay(QWidget):
 
         self.entries_tree = QTreeWidget(self.card)
         self.entries_tree.setObjectName("file_history_entries")
-        self.entries_tree.setHeaderLabels(list(_COLUMNS))
+        self.entries_tree.setHeaderLabels(list(translated_static(_COLUMNS)))
         self.entries_tree.setRootIsDecorated(False)
         self.entries_tree.setUniformRowHeights(True)
         self.entries_tree.setAlternatingRowColors(True)
@@ -142,11 +143,11 @@ class FileHistoryOverlay(QWidget):
                 column, QHeaderView.ResizeMode.ResizeToContents
             )
 
-        self.open_diff_button = QPushButton("Открыть diff", self.card)
+        self.open_diff_button = QPushButton(tr('Открыть diff'), self.card)
         self.open_diff_button.setObjectName("file_history_open_diff")
         self.open_diff_button.clicked.connect(self._request_entry_diff)
 
-        self.load_more_button = QPushButton("Загрузить ещё", self.card)
+        self.load_more_button = QPushButton(tr('Загрузить ещё'), self.card)
         self.load_more_button.setObjectName("file_history_load_more")
         self.load_more_button.clicked.connect(self._request_load_more)
         self.load_more_button.hide()
@@ -198,8 +199,8 @@ class FileHistoryOverlay(QWidget):
         self._entries = []
         self._has_more = False
         self.entries_tree.clear()
-        self._set_status("Загрузка истории файла…", error=False,
-                         phrases=("Читаем историю файла","Ждём ответ Git"))
+        self._set_status(tr('Загрузка истории файла…'), error=False,
+                         phrases=(tr('Читаем историю файла'),tr('Ждём ответ Git')))
         self._sync_buttons()
         self._open()
         self._update_state()
@@ -226,7 +227,7 @@ class FileHistoryOverlay(QWidget):
         if self._entries:
             self._set_status(file_history_count_text(len(self._entries)), error=False)
         else:
-            self._set_status(EMPTY_HISTORY_TEXT, error=False)
+            self._set_status(tr(EMPTY_HISTORY_TEXT), error=False)
         self._sync_buttons()
         self._open()
         self._update_state()
@@ -330,7 +331,7 @@ class FileHistoryOverlay(QWidget):
         item.setToolTip(_COMMIT_COLUMN, entry.commit.hash)
         item.setToolTip(_PATH_COLUMN, entry.path)
         if entry.change_type is None:
-            item.setToolTip(_STATUS_COLUMN, NO_DIFF_FOR_MERGE_TEXT)
+            item.setToolTip(_STATUS_COLUMN, tr(NO_DIFF_FOR_MERGE_TEXT))
         self.entries_tree.addTopLevelItem(item)
 
     def _set_status(
@@ -351,9 +352,9 @@ class FileHistoryOverlay(QWidget):
             self._has_more and not self._loading and not self._loading_more
         )
         self.load_more_button.setToolTip(
-            "Загрузить следующую страницу истории файла."
+            tr('Загрузить следующую страницу истории файла.')
             if self._has_more and not self._loading_more
-            else "Следующая страница уже загружается."
+            else tr('Следующая страница уже загружается.')
         )
 
     def _update_state(self) -> None:
@@ -363,11 +364,11 @@ class FileHistoryOverlay(QWidget):
         )
         self.open_diff_button.setEnabled(can_open_diff)
         if entry is None:
-            hint = "Выберите запись в списке."
+            hint = tr('Выберите запись в списке.')
         elif entry.change_type is None:
-            hint = NO_DIFF_FOR_MERGE_TEXT
+            hint = tr(NO_DIFF_FOR_MERGE_TEXT)
         else:
-            hint = "Открыть diff выбранной записи истории файла."
+            hint = tr('Открыть diff выбранной записи истории файла.')
         self.open_diff_button.setToolTip(hint)
 
     def _request_entry_diff(self) -> None:

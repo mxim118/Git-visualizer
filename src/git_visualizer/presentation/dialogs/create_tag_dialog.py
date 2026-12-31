@@ -9,6 +9,7 @@ stdin дословно.
 """
 
 from __future__ import annotations
+from git_visualizer.localization import tr
 
 from git_visualizer.presentation.theme import toned_style
 
@@ -42,17 +43,17 @@ class CreateTagDialog(QDialog):
         super().__init__(parent)
         self._commit = commit
         self.setObjectName("create_tag_dialog")
-        self.setWindowTitle("Новый тег")
+        self.setWindowTitle(tr('Новый тег'))
         self.setModal(True)
         self.setMinimumWidth(520)
 
-        title = QLabel("Имя тега", self)
+        title = QLabel(tr('Имя тега'), self)
         title.setObjectName("create_tag_title")
         title.setProperty("typographyRole", "heading")
         title.setStyleSheet("font-size: 16px; font-weight: 600;")
 
         target = QLabel(
-            f"Коммит: {commit.short_hash} — {commit.subject or 'без сообщения'}",
+            tr('Коммит: {0} — {1}', commit.short_hash, commit.subject or tr('без сообщения')),
             self,
         )
         target.setObjectName("create_tag_target_label")
@@ -62,28 +63,27 @@ class CreateTagDialog(QDialog):
 
         self.name_edit = QLineEdit(self)
         self.name_edit.setObjectName("create_tag_name_edit")
-        self.name_edit.setPlaceholderText("Например, v1.0.0")
-        self.name_edit.setAccessibleName("Имя нового тега")
+        self.name_edit.setPlaceholderText(tr('Например, v1.0.0'))
+        self.name_edit.setAccessibleName(tr('Имя нового тега'))
         self.name_edit.setMaxLength(255)
 
         self.annotated_checkbox = QuietCheckBox(
-            "Annotated-тег с сообщением", self
+            tr('Annotated-тег с сообщением'), self
         )
         self.annotated_checkbox.setObjectName("create_tag_annotated_checkbox")
         self.annotated_checkbox.setToolTip(
-            "Annotated tag — отдельный объект Git с сообщением. "
-            "Lightweight tag — просто ref на коммит."
+            tr('Annotated tag — отдельный объект Git с сообщением. Lightweight tag — просто ref на коммит.')
         )
 
-        self.message_label = QLabel("Сообщение annotated-тега:", self)
+        self.message_label = QLabel(tr('Сообщение annotated-тега:'), self)
         self.message_label.setObjectName("create_tag_message_label")
 
         self.message_edit = QPlainTextEdit(self)
         self.message_edit.setObjectName("create_tag_message_edit")
         self.message_edit.setPlaceholderText(
-            "Текст аннотации сохраняется дословно, включая переводы строк."
+            tr('Текст аннотации сохраняется дословно, включая переводы строк.')
         )
-        self.message_edit.setAccessibleName("Сообщение annotated-тега")
+        self.message_edit.setAccessibleName(tr('Сообщение annotated-тега'))
         self.message_edit.setFixedHeight(130)
 
         self.hint_label = QLabel(self)
@@ -101,9 +101,9 @@ class CreateTagDialog(QDialog):
             QDialogButtonBox.StandardButton.Save
         )
         style_dialog_button(self.create_button, role="primary")
-        self.create_button.setText("Создать")
+        self.create_button.setText(tr('Создать'))
         self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(
-            "Отмена"
+            tr('Отмена')
         )
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
@@ -145,11 +145,9 @@ class CreateTagDialog(QDialog):
         self.create_button.setEnabled(enabled)
         if annotated:
             self.hint_label.setText(
-                "Будет создан объект аннотированного тега. Сообщение обязательно; "
-                "подпись GPG/SSH не выполняется."
+                tr('Будет создан объект аннотированного тега. Сообщение обязательно; подпись GPG/SSH не выполняется.')
             )
         else:
             self.hint_label.setText(
-                "Lightweight-тег — просто ссылка на выбранный коммит, без "
-                "отдельного сообщения."
+                tr('Lightweight-тег — просто ссылка на выбранный коммит, без отдельного сообщения.')
             )

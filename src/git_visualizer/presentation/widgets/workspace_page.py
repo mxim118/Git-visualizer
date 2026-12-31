@@ -1,6 +1,7 @@
 """Рабочая область открытого репозитория: верхняя панель, сплиттеры и панели."""
 
 from __future__ import annotations
+from git_visualizer.localization import tr
 
 from PySide6.QtCore import QByteArray, QEasingCurve, QEvent, QPointF, Qt, Signal, QVariantAnimation
 from PySide6.QtGui import QIcon, QPainter, QPen, QPixmap, QColor
@@ -131,13 +132,13 @@ class WorkspacePage(QWidget):
         self.details_panel.close_requested.connect(self.details_panel.hide)
         self.details_panel.expansion_changed.connect(self._place_drawers)
         self.graph_view.ref_menu_requested.connect(self.branches_panel.show_ref_menu)
-        self.history_button = QPushButton("История", self)
-        self.changes_button = QPushButton("Изменения", self)
+        self.history_button = QPushButton(tr('История'), self)
+        self.changes_button = QPushButton(tr('Изменения'), self)
         # The toggle and drawer are overlays on the graph, never a layout row.
-        self.branch_button = _BranchToggleButton("Ветки", self.graph_area)
+        self.branch_button = _BranchToggleButton(tr('Ветки'), self.graph_area)
         self.branch_button.setObjectName("branch_overlay_button")
-        self.branch_button.setAccessibleName("Ветки")
-        self.branch_button.setToolTip("Показать ветки и теги")
+        self.branch_button.setAccessibleName(tr('Ветки'))
+        self.branch_button.setToolTip(tr('Показать ветки и теги'))
         self.branch_button.setCheckable(True)
         self.branch_button.setFixedSize(98, 30)
         self.branch_button.clicked.connect(self._toggle_branches)
@@ -171,7 +172,7 @@ class WorkspacePage(QWidget):
         bar.addStretch()
         search = self.details_panel.search_button
         search.setText("")
-        search.setAccessibleName("Поиск коммитов")
+        search.setAccessibleName(tr('Поиск коммитов'))
         search.setFixedSize(32,28)
         bar.addWidget(search)
         self.refresh_appearance()
@@ -563,7 +564,7 @@ class WorkspacePage(QWidget):
         self._branch_animation.stop()
         self._branch_open = opened
         self.branch_button.setChecked(opened)
-        self.branch_button.setToolTip("Скрыть ветки и теги" if opened else "Показать ветки и теги")
+        self.branch_button.setToolTip(tr('Скрыть ветки и теги') if opened else tr('Показать ветки и теги'))
         self.branches_panel.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, not opened)
         if opened:
             if self.graph_area.width() < 760:

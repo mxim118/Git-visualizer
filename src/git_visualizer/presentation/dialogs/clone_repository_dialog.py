@@ -1,4 +1,5 @@
 """Ввод источника и назначения Clone с состоянием фоновой задачи."""
+from git_visualizer.localization import tr
 
 from pathlib import Path
 
@@ -36,7 +37,7 @@ class CloneRepositoryDialog(QDialog):
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
         self.setObjectName("clone_repository_dialog")
-        self.setWindowTitle("Клонировать репозиторий")
+        self.setWindowTitle(tr('Клонировать репозиторий'))
         self.setMinimumWidth(550)
         self._running = False
         self._selected_parent: Path | None = None
@@ -45,16 +46,16 @@ class CloneRepositoryDialog(QDialog):
         self.source_edit.setObjectName("clone_source")
         self.destination_edit = QLineEdit(self)
         self.destination_edit.setObjectName("clone_destination")
-        self.destination_edit.setPlaceholderText("Полный путь к новой папке")
-        self.parent_button = QPushButton("Выбрать родительскую папку…", self)
+        self.destination_edit.setPlaceholderText(tr('Полный путь к новой папке'))
+        self.parent_button = QPushButton(tr('Выбрать родительскую папку…'), self)
         self.parent_button.clicked.connect(self._choose_parent)
         destination_row = QHBoxLayout()
         destination_row.addWidget(self.destination_edit, 1)
         destination_row.addWidget(self.parent_button)
 
         form = QFormLayout()
-        form.addRow("URL или путь источника", self.source_edit)
-        form.addRow("Папка назначения", destination_row)
+        form.addRow(tr('URL или путь источника'), self.source_edit)
+        form.addRow(tr('Папка назначения'), destination_row)
 
         self.status_label = QLabel(self)
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
@@ -64,12 +65,12 @@ class CloneRepositoryDialog(QDialog):
 
         self.progress = QProgressBar(self)
         self.progress.setRange(0, 0)
-        self.progress.setAccessibleName("Клонирование репозитория")
+        self.progress.setAccessibleName(tr('Клонирование репозитория'))
         self.progress.hide()
 
         buttons = QDialogButtonBox(self)
-        self.clone_button = buttons.addButton("Клонировать", QDialogButtonBox.ButtonRole.AcceptRole)
-        self.cancel_button = buttons.addButton("Отмена", QDialogButtonBox.ButtonRole.RejectRole)
+        self.clone_button = buttons.addButton(tr('Клонировать'), QDialogButtonBox.ButtonRole.AcceptRole)
+        self.cancel_button = buttons.addButton(tr('Отмена'), QDialogButtonBox.ButtonRole.RejectRole)
         style_dialog_button(self.clone_button, role="primary")
         self.clone_button.setDefault(True)
         buttons.accepted.connect(self._request_clone)
@@ -78,7 +79,7 @@ class CloneRepositoryDialog(QDialog):
         layout = dialog_layout(self)
         layout.addLayout(form)
         self.options_toggle = QToolButton(self)
-        self.options_toggle.setText("Параметры")
+        self.options_toggle.setText(tr('Параметры'))
         self.options_toggle.setCheckable(True)
         self.options_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.refresh_appearance()
@@ -86,17 +87,17 @@ class CloneRepositoryDialog(QDialog):
         self.options_panel = QWidget(self)
         option_form = QFormLayout(self.options_panel)
         self.branch_edit = QLineEdit(self)
-        self.branch_edit.setPlaceholderText("HEAD источника")
+        self.branch_edit.setPlaceholderText(tr('HEAD источника'))
         self.depth_spin = QuietSpinBox(self)
         self.depth_spin.setRange(0, 10000)
-        self.depth_spin.setSpecialValueText("Полная история")
+        self.depth_spin.setSpecialValueText(tr('Полная история'))
         self.scope_combo = QuietComboBox(self)
-        self.scope_combo.addItem("По умолчанию Git", CloneScope.DEFAULT)
-        self.scope_combo.addItem("Только одна ветка", CloneScope.SINGLE)
-        self.scope_combo.addItem("Все ветки", CloneScope.ALL)
-        option_form.addRow("Имя ветки", self.branch_edit)
-        option_form.addRow("Глубина", self.depth_spin)
-        option_form.addRow("Область веток", self.scope_combo)
+        self.scope_combo.addItem(tr('По умолчанию Git'), CloneScope.DEFAULT)
+        self.scope_combo.addItem(tr('Только одна ветка'), CloneScope.SINGLE)
+        self.scope_combo.addItem(tr('Все ветки'), CloneScope.ALL)
+        option_form.addRow(tr('Имя ветки'), self.branch_edit)
+        option_form.addRow(tr('Глубина'), self.depth_spin)
+        option_form.addRow(tr('Область веток'), self.scope_combo)
         self.options_panel.hide()
         layout.addWidget(self.options_panel)
         self.advanced_note = QLabel(self)
@@ -120,7 +121,7 @@ class CloneRepositoryDialog(QDialog):
 
     def start_clone(self, destination: str) -> None:
         self._set_running(True)
-        self.status_label.setText(f"Клонирование репозитория…\n{destination}")
+        self.status_label.setText(tr('Клонирование репозитория…\n{0}', destination))
         self.status_label.show()
 
     def clone_succeeded(self) -> None:
@@ -133,7 +134,7 @@ class CloneRepositoryDialog(QDialog):
             clone_user_message(error, destination=self.destination_edit.text())
         )
         self.status_label.show()
-        show_action_feedback(self, "Не удалось клонировать", self.status_label.text())
+        show_action_feedback(self, tr('Не удалось клонировать'), self.status_label.text())
 
     def done(self, result: int) -> None:
         if not self._running:
@@ -143,11 +144,11 @@ class CloneRepositoryDialog(QDialog):
         if not self._running:
             super().reject()
         else:
-            show_action_feedback(self, "Окно нельзя закрыть", "Дождитесь завершения клонирования.")
+            show_action_feedback(self, tr('Окно нельзя закрыть'), tr('Дождитесь завершения клонирования.'))
 
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt API)
         if self._running:
-            show_action_feedback(self, "Окно нельзя закрыть", "Дождитесь завершения клонирования.")
+            show_action_feedback(self, tr('Окно нельзя закрыть'), tr('Дождитесь завершения клонирования.'))
             event.ignore()
         else:
             super().closeEvent(event)
@@ -165,7 +166,7 @@ class CloneRepositoryDialog(QDialog):
     def _choose_parent(self) -> None:
         parent = QFileDialog.getExistingDirectory(
             self,
-            "Выберите родительскую папку для клона",
+            tr('Выберите родительскую папку для клона'),
             str(self._selected_parent or Path.home()),
         )
         if parent:
@@ -182,7 +183,7 @@ class CloneRepositoryDialog(QDialog):
             if name:
                 destination = str(self._selected_parent / name)
             else:
-                destination = str(self._selected_parent / "новая папка")
+                destination = str(self._selected_parent / tr('новая папка'))
             self.destination_edit.setText(destination)
 
     def _destination_edited(self, _: str) -> None:
@@ -203,13 +204,11 @@ class CloneRepositoryDialog(QDialog):
 
     def _update_options_note(self, *_):
         opts=self.options()
-        self.options_toggle.setText("Параметры (заданы)" if opts.advanced else "Параметры")
-        scope = ("Только одна ветка (в том числе при глубине по умолчанию Git)." if opts.single
-                 else "Все ветки.")
+        self.options_toggle.setText(tr('Параметры (заданы)') if opts.advanced else tr('Параметры'))
+        scope = (tr('Только одна ветка (в том числе при глубине по умолчанию Git).') if opts.single
+                 else tr('Все ветки.'))
         self.advanced_note.setText(
-            scope+" Расширенное клонирование: только Git-данные. LFS-указатели останутся указателями; "
-            "содержимое LFS не скачивается. Без импорта Git-шаблонов; неизвестные hooks/filters отклоняются. "
-            "При невозможности безопасной проверки новая папка может остаться неполной.")
+            scope+tr(' Расширенное клонирование: только Git-данные. LFS-указатели останутся указателями; содержимое LFS не скачивается. Без импорта Git-шаблонов; неизвестные hooks/filters отклоняются. При невозможности безопасной проверки новая папка может остаться неполной.'))
         self.advanced_note.setVisible(opts.advanced)
 
     def _request_clone(self) -> None:

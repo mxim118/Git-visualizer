@@ -1,4 +1,5 @@
 """Choose the directed pair of named branch refs; no Git access."""
+from git_visualizer.localization import tr
 from git_visualizer.presentation.widgets.window_style import dialog_layout
 
 from git_visualizer.presentation.widgets.quiet_inputs import QuietComboBox
@@ -15,7 +16,7 @@ class BranchComparisonDialog(QDialog):
     def __init__(self, base_ref, refs, parent=None):
         super().__init__(parent)
         self.setObjectName("branch_comparison_dialog")
-        self.setWindowTitle("Сравнить ветки")
+        self.setWindowTitle(tr('Сравнить ветки'))
         self.setModal(True)
         self.resize(550, 170)
         self._refs = tuple(dict.fromkeys(r for r in refs if is_comparable_branch_ref(r)))
@@ -26,23 +27,23 @@ class BranchComparisonDialog(QDialog):
         self.base_label.setWordWrap(True)
         self.target_combo = QuietComboBox()
         self.target_combo.setObjectName("branch_comparison_target")
-        self.swap_button = QPushButton("Поменять A и B")
+        self.swap_button = QPushButton(tr('Поменять A и B'))
         self.swap_button.setObjectName("branch_comparison_swap")
         self.swap_button.clicked.connect(self._swap)
-        message = QLabel("Сравниваются два дерева от A к B. Вершины фиксируются при запуске; remote не запрашивается.")
+        message = QLabel(tr('Сравниваются два дерева от A к B. Вершины фиксируются при запуске; remote не запрашивается.'))
         message.setWordWrap(True)
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
                                         QDialogButtonBox.StandardButton.Cancel)
         self.compare_button = self.buttons.button(QDialogButtonBox.StandardButton.Ok)
-        self.compare_button.setText("Сравнить")
+        self.compare_button.setText(tr('Сравнить'))
         self.compare_button.setObjectName("branch_comparison_confirm")
-        self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Отмена")
+        self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(tr('Отмена'))
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         self.target_combo.currentIndexChanged.connect(self._update)
         form = QFormLayout()
-        form.addRow("A (база):",self.base_label)
-        form.addRow("B (результат):",self.target_combo)
+        form.addRow(tr('A (база):'),self.base_label)
+        form.addRow(tr('B (результат):'),self.target_combo)
         form.addRow(self.swap_button)
         layout = dialog_layout(self)
         layout.addWidget(message)

@@ -1,4 +1,5 @@
 """One opt-in timer and network in-flight slot for all repository tabs."""
+from git_visualizer.localization import tr, translated_static
 import math
 import time
 from threading import Event
@@ -158,7 +159,7 @@ class AutoFetchCoordinator(QObject):
             return
         pane.statusBar().showMessage(text,2500 if transient else 0)
         pane.workspace_page.top_bar.show_remote_result(
-            text, short_text="Авто-Fetch: пауза" if error else "Авто-Fetch завершён" if transient else "Авто-Fetch",
+            text, short_text=tr('Авто-Fetch: пауза') if error else tr('Авто-Fetch завершён') if transient else tr('Авто-Fetch'),
             error=error,transient=transient,
         )
 
@@ -166,7 +167,7 @@ class AutoFetchCoordinator(QObject):
         if self._record(pane) == record:
             self.settings.set_auto_fetch_consent(record.pause(reason))
             self.settings.sync()
-        self._status(pane, "Авто-Fetch: " + _PAUSE_TEXT[reason], error=True)
+        self._status(pane, tr('Авто-Fetch: ') + translated_static(_PAUSE_TEXT)[reason], error=True)
 
     def _consent(self, pane):
         record = self._record(pane)
@@ -224,13 +225,13 @@ class AutoFetchCoordinator(QObject):
         status = ""
         if record is not None:
             if not matched or record.remote not in names:
-                status = _PAUSE_TEXT[AutoFetchOutcome.RECONFIRM]
+                status = translated_static(_PAUSE_TEXT)[AutoFetchOutcome.RECONFIRM]
             elif record.paused is not None:
-                status = _PAUSE_TEXT[record.paused]
+                status = translated_static(_PAUSE_TEXT)[record.paused]
             else:
-                status = "Включено. Первый запуск после полного интервала."
+                status = tr('Включено. Первый запуск после полного интервала.')
         if location.worktree.key in self._storage_blocked:
-            status = "Не удалось записать согласие. Авто-Fetch приостановлен в текущем сеансе."
+            status = tr('Не удалось записать согласие. Авто-Fetch приостановлен в текущем сеансе.')
             if matched:
                 record = record.pause(AutoFetchOutcome.ERROR)
         return dict(auto_fetch_remotes=names, auto_fetch_record=record if matched else None,
@@ -272,9 +273,8 @@ class AutoFetchCoordinator(QObject):
             return modal is None or (settings_dialog is not None and modal is settings_dialog
                                      and owner_valid())
 
-        unavailable = "Не удалось подтвердить текущий контекст авто-Fetch."
-        storage_error = ("Не удалось записать согласие авто-Fetch. "
-                         "В текущем сеансе он приостановлен; проверьте настройки после перезапуска.")
+        unavailable = tr('Не удалось подтвердить текущий контекст авто-Fetch.')
+        storage_error = (tr('Не удалось записать согласие авто-Fetch. В текущем сеансе он приостановлен; проверьте настройки после перезапуска.'))
         if choice is None:
             report(True)
             return
@@ -312,12 +312,12 @@ class AutoFetchCoordinator(QObject):
             self._configuring.pop(pane, None)
             saved = persist(None)
             if saved:
-                pane.statusBar().showMessage("Автоматический Fetch выключен.")
+                pane.statusBar().showMessage(tr('Автоматический Fetch выключен.'))
             self._reset()
             report(saved, "" if saved else storage_error)
             return
         if interval not in FETCH_INTERVALS or remote not in (self._names(pane) or ()):
-            message = "Выбранный remote или интервал больше недоступен. Проверьте настройки авто-Fetch."
+            message = tr('Выбранный remote или интервал больше недоступен. Проверьте настройки авто-Fetch.')
             pane.action_problem(message)
             report(False, message)
             return
@@ -350,14 +350,14 @@ class AutoFetchCoordinator(QObject):
             report(saved, message)
 
         def failed():
-            message = "Безопасность назначения не подтверждена. Проверьте настройки или используйте ручной Fetch."
+            message = tr('Безопасность назначения не подтверждена. Проверьте настройки или используйте ручной Fetch.')
             if current():
                 old = self._record(pane)
                 if old is not None:
                     self._pause(pane, old, AutoFetchOutcome.RECONFIRM)
                 else:
-                    self._status(pane, "Авто-Fetch не включён: используйте ручной Fetch.", error=True)
-                pane.action_problem(message, title="Авто-Fetch не включён")
+                    self._status(pane, tr('Авто-Fetch не включён: используйте ручной Fetch.'), error=True)
+                pane.action_problem(message, title=tr('Авто-Fetch не включён'))
             finish(False, message)
 
         def checked(evidence):
@@ -365,7 +365,7 @@ class AutoFetchCoordinator(QObject):
                 finish(False, unavailable)
                 return
             if not modal_allows_proof():
-                phase("Ожидаем закрытия диалога…", "Ожидаем закрытия диалога")
+                phase(tr('Ожидаем закрытия диалога…'), tr('Ожидаем закрытия диалога'))
                 self._defer(100, lambda: checked(evidence))
                 return
             old = self._record(pane)
@@ -376,25 +376,21 @@ class AutoFetchCoordinator(QObject):
             if not same_evidence:
                 if old is not None:
                     self._pause(pane, old, AutoFetchOutcome.RECONFIRM)
-                phase("Ожидаем подтверждение авто-Fetch…", "Ожидаем подтверждение")
+                phase(tr('Ожидаем подтверждение авто-Fetch…'), tr('Ожидаем подтверждение'))
                 accepted = self.host._confirm(
-                    "Включить автоматический Fetch?",
-                    f"Разрешить фоновый Fetch remote «{remote}» для этой рабочей копии?\n"
-                    f"Транспорт: {evidence.transport}. Возможны сетевые обращения; "
-                    "изменятся remote-tracking refs, FETCH_HEAD и хранилище объектов. "
-                    "Pull, Push, Prune и теги автоматически не выполняются. "
-                    "Первый запуск после полного интервала.",
+                    tr('Включить автоматический Fetch?'),
+                    tr('Разрешить фоновый Fetch remote «{0}» для этой рабочей копии?\nТранспорт: {1}. Возможны сетевые обращения; изменятся remote-tracking refs, FETCH_HEAD и хранилище объектов. Pull, Push, Prune и теги автоматически не выполняются. Первый запуск после полного интервала.', remote, evidence.transport),
                 )
                 if not accepted or not current():
-                    finish(False, "Согласие на авто-Fetch не дано." if not accepted else unavailable)
+                    finish(False, tr('Согласие на авто-Fetch не дано.') if not accepted else unavailable)
                     return
-            phase("Сохраняем согласие авто-Fetch…", "Сохраняем согласие")
+            phase(tr('Сохраняем согласие авто-Fetch…'), tr('Сохраняем согласие'))
             saved = persist(AutoFetchConsent(
                 location=location, remote=remote, fingerprint=evidence.fingerprint,
                 interval=interval,
             ))
             if saved:
-                self._status(pane, "Авто-Fetch включён. Первый запуск после полного интервала.")
+                self._status(pane, tr('Авто-Fetch включён. Первый запуск после полного интервала.'))
             finish(saved, "" if saved else storage_error)
 
         def begin_inspection():
@@ -405,10 +401,10 @@ class AutoFetchCoordinator(QObject):
             # won the slot after Save. This is contention, not changed consent.
             if (modal_allows_proof()
                     and pane.controller.inspect_auto_fetch(remote, on_checked=checked, on_failed=failed)):
-                phase("Проверяем назначение авто-Fetch…", "Проверяем назначение Fetch", "Ждём ответ Git")
+                phase(tr('Проверяем назначение авто-Fetch…'), tr('Проверяем назначение Fetch'), tr('Ждём ответ Git'))
                 return
-            phase("Ожидаем завершения текущей задачи…", "Ожидаем завершения задачи")
-            pane.statusBar().show_important_message("Проверка назначения авто-Fetch ожидает завершения текущей задачи…")
+            phase(tr('Ожидаем завершения текущей задачи…'), tr('Ожидаем завершения задачи'))
+            pane.statusBar().show_important_message(tr('Проверка назначения авто-Fetch ожидает завершения текущей задачи…'))
             self._defer(250, begin_inspection)
 
         begin_inspection()
@@ -470,8 +466,8 @@ class AutoFetchCoordinator(QObject):
         self._inflight = token
         self._permit = permit
         pane.workspace_page.top_bar.set_busy(True)
-        pane.workspace_page.top_bar.show_remote_progress("Автоматический Fetch…", short_text="Авто-Fetch",
-                                                        phrases=("Получаем обновления","Ждём ответ Git"))
+        pane.workspace_page.top_bar.show_remote_progress(tr('Автоматический Fetch…'), short_text=tr('Авто-Fetch'),
+                                                        phrases=(tr('Получаем обновления'),tr('Ждём ответ Git')))
 
     def _finished(self, pane, consent, result):
         if self.closed:
@@ -491,7 +487,7 @@ class AutoFetchCoordinator(QObject):
             pane.workspace_page.top_bar.clear_remote_status()
         if still_current:
             if result.outcome is AutoFetchOutcome.SUCCESS:
-                self._status(pane, "Авто-Fetch завершён.", transient=True)
+                self._status(pane, tr('Авто-Fetch завершён.'), transient=True)
             elif result.outcome is not AutoFetchOutcome.DEFERRED:
                 self._pause(pane, consent, result.outcome)
         if pane is self.pane:

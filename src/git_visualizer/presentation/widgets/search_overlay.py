@@ -13,6 +13,7 @@ Git из Presentation не запускается. Состояния окна �
 """
 
 from __future__ import annotations
+from git_visualizer.localization import tr, translated_static
 
 from git_visualizer.presentation.theme import toned_style
 from git_visualizer.presentation.widgets.shimmer_label import ShimmerLabel
@@ -100,27 +101,27 @@ class SearchOverlay(QWidget):
         self.card.setFixedWidth(_CARD_WIDTH)
         self.card.setMinimumHeight(_CARD_MIN_HEIGHT)
 
-        title = QLabel("Поиск коммитов", self.card)
+        title = QLabel(tr('Поиск коммитов'), self.card)
         title.setObjectName("search_overlay_title")
         style_title(title)
 
         self.query_edit = QLineEdit(self.card)
         self.query_edit.setObjectName("search_overlay_query")
-        self.query_edit.setPlaceholderText("Текст сообщения коммита (subject или body)")
-        self.query_edit.setAccessibleName("Запрос поиска коммитов")
+        self.query_edit.setPlaceholderText(tr('Текст сообщения коммита (subject или body)'))
+        self.query_edit.setAccessibleName(tr('Запрос поиска коммитов'))
         self.query_edit.setClearButtonEnabled(True)
         self.query_edit.textChanged.connect(self._update_state)
         self.query_edit.returnPressed.connect(self._submit)
 
-        self.search_button = QPushButton("Найти", self.card)
+        self.search_button = QPushButton(tr('Найти'), self.card)
         self.search_button.setObjectName("search_overlay_search")
         self.search_button.setProperty("primary", True)
         self.search_button.clicked.connect(self._submit)
 
-        self.filters_button = QPushButton("Фильтры", self.card)
+        self.filters_button = QPushButton(tr('Фильтры'), self.card)
         self.filters_button.setObjectName("search_overlay_filters")
         self.filters_button.setCheckable(True)
-        self.reset_button = QPushButton("Сбросить", self.card)
+        self.reset_button = QPushButton(tr('Сбросить'), self.card)
         self.reset_button.setObjectName("search_overlay_reset")
         self.reset_button.clicked.connect(self._reset_controls)
         query_row = QHBoxLayout()
@@ -135,13 +136,13 @@ class SearchOverlay(QWidget):
         self.filters_panel.setObjectName("search_filters_panel")
         self.author_edit = QLineEdit(self.filters_panel)
         self.author_edit.setObjectName("search_author")
-        self.author_edit.setPlaceholderText("Имя или почта автора")
+        self.author_edit.setPlaceholderText(tr('Имя или почта автора'))
         self.author_edit.setClearButtonEnabled(True)
         self.author_edit.returnPressed.connect(self._submit)
         self.author_edit.textChanged.connect(self._update_state)
-        self.from_check = QuietCheckBox("С", self.filters_panel)
+        self.from_check = QuietCheckBox(tr('С'), self.filters_panel)
         self.from_check.setObjectName("search_date_from_enabled")
-        self.to_check = QuietCheckBox("По", self.filters_panel)
+        self.to_check = QuietCheckBox(tr('По'), self.filters_panel)
         self.to_check.setObjectName("search_date_to_enabled")
         self.from_date = QuietDateEdit(QDate.currentDate(), self.filters_panel)
         self.from_date.setObjectName("search_date_from")
@@ -167,18 +168,18 @@ class SearchOverlay(QWidget):
         self.branch_combo.setObjectName("search_branch")
         self.branch_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.branch_combo.setMinimumContentsLength(25)
-        self.branch_combo.addItem("Все ветки и теги", None)
+        self.branch_combo.addItem(tr('Все ветки и теги'), None)
         self.branch_combo.currentIndexChanged.connect(self._update_state)
         form = QFormLayout(self.filters_panel)
         form.setContentsMargins(0, 4, 0, 2)
         form.setHorizontalSpacing(12)
         form.setVerticalSpacing(6)
-        form.addRow("Автор:", self.author_edit)
-        form.addRow("Дата коммитера:", dates)
-        form.addRow("Ветка:", self.branch_combo)
+        form.addRow(tr('Автор:'), self.author_edit)
+        form.addRow(tr('Дата коммитера:'), dates)
+        form.addRow(tr('Ветка:'), self.branch_combo)
         self.filters_panel.hide()
         self.filters_button.toggled.connect(self.filters_panel.setVisible)
-        self.date_warning = QLabel(SEARCH_DATES_WARNING, self.card)
+        self.date_warning = QLabel(tr(SEARCH_DATES_WARNING), self.card)
         self.date_warning.setObjectName("search_dates_warning")
         self.date_warning.setWordWrap(True)
         toned_style(self.date_warning, "color: #92400e;")
@@ -189,7 +190,7 @@ class SearchOverlay(QWidget):
         self.active_query_label.setWordWrap(True)
         self.active_query_label.hide()
 
-        self.status_label = ShimmerLabel(SEARCH_INITIAL_HINT, self.card)
+        self.status_label = ShimmerLabel(tr(SEARCH_INITIAL_HINT), self.card)
         self.status_label.setObjectName("search_overlay_status")
         self.status_label.setWordWrap(True)
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
@@ -197,7 +198,7 @@ class SearchOverlay(QWidget):
 
         self.results_tree = QTreeWidget(self.card)
         self.results_tree.setObjectName("search_overlay_results")
-        self.results_tree.setHeaderLabels(list(_RESULT_COLUMNS))
+        self.results_tree.setHeaderLabels(list(translated_static(_RESULT_COLUMNS)))
         self.results_tree.setRootIsDecorated(False)
         self.results_tree.setUniformRowHeights(True)
         self.results_tree.setProperty('quietList', True)
@@ -224,15 +225,15 @@ class SearchOverlay(QWidget):
         header.setSectionResizeMode(_SUBJECT_COLUMN, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(_PREVIEW_COLUMN, QHeaderView.ResizeMode.Stretch)
 
-        self.show_on_graph_button = QPushButton("Показать на графе", self.card)
+        self.show_on_graph_button = QPushButton(tr('Показать на графе'), self.card)
         self.show_on_graph_button.setObjectName("search_overlay_show_on_graph")
         self.show_on_graph_button.clicked.connect(self._request_show_on_graph)
 
-        self.load_more_button = QPushButton("Загрузить ещё", self.card)
+        self.load_more_button = QPushButton(tr('Загрузить ещё'), self.card)
         self.load_more_button.setObjectName("search_overlay_load_more")
         self.load_more_button.clicked.connect(self._request_load_more)
 
-        self.close_button = QPushButton("Закрыть", self.card)
+        self.close_button = QPushButton(tr('Закрыть'), self.card)
         self.close_button.setObjectName("search_overlay_close")
         self.close_button.clicked.connect(self._close)
 
@@ -284,7 +285,7 @@ class SearchOverlay(QWidget):
         selected = self.branch_combo.currentData()
         previous = self.branch_combo.blockSignals(True)
         self.branch_combo.clear()
-        self.branch_combo.addItem("Все ветки и теги", None)
+        self.branch_combo.addItem(tr('Все ветки и теги'), None)
         for branch in branches:
             if branch.is_comparable:
                 self.branch_combo.addItem(branch.ref_name, branch.ref_name)
@@ -292,7 +293,7 @@ class SearchOverlay(QWidget):
                                               Qt.ItemDataRole.ToolTipRole)
         index = self.branch_combo.findData(selected) if selected is not None else 0
         if preserve_missing and selected is not None and index < 0:
-            self.branch_combo.addItem(f'{selected} (недоступна)', selected)
+            self.branch_combo.addItem(tr('{0} (недоступна)', selected), selected)
             index = self.branch_combo.count() - 1
         self.branch_combo.setCurrentIndex(max(0, index))
         self.branch_combo.blockSignals(previous)
@@ -323,23 +324,23 @@ class SearchOverlay(QWidget):
         self._loading = self._revealing = False
         self._clear_fields()
         self._reset_results()
-        self._set_status(SEARCH_INITIAL_HINT)
+        self._set_status(tr(SEARCH_INITIAL_HINT))
         self._update_state()
         self.query_edit.setFocus()
 
     def invalidate_results(self):
         self._loading = self._revealing = False
         self._reset_results()
-        self._set_status("История обновляется: выполните поиск заново.")
+        self._set_status(tr('История обновляется: выполните поиск заново.'))
         self._update_state()
 
     def finish_refresh(self, success: bool):
-        if self.status_label.text() != "История обновляется: выполните поиск заново.":
+        if self.status_label.text() != tr('История обновляется: выполните поиск заново.'):
             return
         if success:
-            self._set_status("История обновлена: выполните поиск заново.")
+            self._set_status(tr('История обновлена: выполните поиск заново.'))
         else:
-            self._set_status("Не удалось обновить историю. Повторите обновление и поиск.", error=True)
+            self._set_status(tr('Не удалось обновить историю. Повторите обновление и поиск.'), error=True)
 
     def show_overlay(self) -> None:
         """Открывает окно; последний запрос восстанавливается в поле ввода."""
@@ -352,10 +353,10 @@ class SearchOverlay(QWidget):
         self._reset_results()
         if self.query_edit.text().strip() or self._active_filter_count():
             self._set_status(
-                "Запрос восстановлен: нажмите «Найти», чтобы выполнить поиск заново."
+                tr('Запрос восстановлен: нажмите «Найти», чтобы выполнить поиск заново.')
             )
         else:
-            self._set_status(SEARCH_INITIAL_HINT)
+            self._set_status(tr(SEARCH_INITIAL_HINT))
         self._fit_parent()
         self.show()
         self.raise_()
@@ -379,7 +380,7 @@ class SearchOverlay(QWidget):
         self.set_branches(())
         self.filters_button.setChecked(False)
         self._reset_results()
-        self._set_status(SEARCH_INITIAL_HINT)
+        self._set_status(tr(SEARCH_INITIAL_HINT))
         self._update_state()
         self.hide()
 
@@ -388,8 +389,8 @@ class SearchOverlay(QWidget):
         self._loading = True
         self._revealing = False
         self._reset_results()
-        self._set_status("Поиск коммитов по фильтрам…" if advanced else SEARCH_LOADING_TEXT,
-                         phrases=("Ищем коммиты","Ждём ответ Git"))
+        self._set_status(tr('Поиск коммитов по фильтрам…') if advanced else tr(SEARCH_LOADING_TEXT),
+                         phrases=(tr('Ищем коммиты'),tr('Ждём ответ Git')))
         self._update_state()
 
     def set_loading_more(self, loading: bool) -> None:
@@ -397,7 +398,7 @@ class SearchOverlay(QWidget):
         self._loading = loading
         self._revealing = False
         if loading:
-            self._set_status(SEARCH_LOADING_MORE_TEXT,phrases=("Читаем результаты","Ждём ответ Git"))
+            self._set_status(tr(SEARCH_LOADING_MORE_TEXT),phrases=(tr('Читаем результаты'),tr('Ждём ответ Git')))
         else:
             self.status_label.stop_loading()
         self._update_state()
@@ -406,7 +407,7 @@ class SearchOverlay(QWidget):
         """Состояние перехода к коммиту на графе; догрузка истории идёт фоном."""
         self._loading = False
         self._revealing = True
-        self._set_status(SEARCH_REVEALING_TEXT,phrases=("Ищем узел в истории","Читаем данные Git"))
+        self._set_status(tr(SEARCH_REVEALING_TEXT),phrases=(tr('Ищем узел в истории'),tr('Читаем данные Git')))
         self._update_state()
 
     def set_results(
@@ -428,7 +429,7 @@ class SearchOverlay(QWidget):
         self._query = query
         self._prepared_query = prepared
         dated = prepared is not None and (prepared.since is not None or prepared.until is not None)
-        self.results_tree.headerItem().setText(3, "Дата коммитера" if dated else "Дата")
+        self.results_tree.headerItem().setText(3, tr('Дата коммитера') if dated else tr('Дата'))
         self.active_query_label.setVisible(prepared is not None and prepared.advanced)
         self.active_query_label.setText(advanced_search_summary(prepared) if prepared is not None else "")
         if prepared is not None and prepared.branch_oid:
@@ -446,7 +447,7 @@ class SearchOverlay(QWidget):
                 search_results_status(len(self._results), has_more=has_more)
             )
         else:
-            self._set_status("По заданным фильтрам ничего не найдено." if prepared is not None and prepared.advanced else search_empty_text(query))
+            self._set_status(tr('По заданным фильтрам ничего не найдено.') if prepared is not None and prepared.advanced else search_empty_text(query))
         self._update_state()
 
     def set_error(self, message: str) -> None:
@@ -522,7 +523,7 @@ class SearchOverlay(QWidget):
         self._prepared_query = None
         self.active_query_label.clear()
         self.active_query_label.hide()
-        self.results_tree.headerItem().setText(3, "Дата")
+        self.results_tree.headerItem().setText(3, tr('Дата'))
         self._has_more = False
 
     def _set_status(self, message: str, *, error: bool = False, phrases=()) -> None:
@@ -549,16 +550,16 @@ class SearchOverlay(QWidget):
         self.from_date.setEnabled(editable and self.from_check.isChecked())
         self.to_date.setEnabled(editable and self.to_check.isChecked())
         count = self._active_filter_count()
-        self.filters_button.setText(f"Фильтры ({count})" if count else "Фильтры")
+        self.filters_button.setText(tr('Фильтры ({0})', count) if count else tr('Фильтры'))
         dated = (self.from_check.isChecked() or self.to_check.isChecked()
                  or (self._prepared_query is not None and (self._prepared_query.since is not None or self._prepared_query.until is not None)))
         self.date_warning.setVisible(dated)
         selected = self.selected_commit_hash
         self.show_on_graph_button.setEnabled(selected is not None and idle)
         self.show_on_graph_button.setToolTip(
-            "Открыть выбранный коммит на графе."
+            tr('Открыть выбранный коммит на графе.')
             if selected is not None
-            else "Выберите результат в списке."
+            else tr('Выберите результат в списке.')
         )
         # Кнопка есть только при продолжении: следующих страниц может не быть.
         self.load_more_button.setVisible(self._has_more)

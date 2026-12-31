@@ -22,6 +22,7 @@ Stage/Unstage не отменяют изменения рабочей дирек
 дерево (``git add -A``, ``git restore --staged :/``): они не упираются в предел
 длины командной строки на больших наборах файлов.
 """
+from git_visualizer.localization import tr
 
 import re
 import time
@@ -822,9 +823,9 @@ def _stash_content_text(
     sections: list[str] = []
     tracked_lines = [line.rstrip() for line in (tracked_stat, tracked_patch) if line.strip()]
     if tracked_lines:
-        sections.append("\n".join([_STASH_TRACKED_HEADER, *tracked_lines]))
+        sections.append("\n".join([tr(_STASH_TRACKED_HEADER), *tracked_lines]))
     else:
-        sections.append(f"{_STASH_TRACKED_HEADER}\nнет изменений.")
+        sections.append(tr('{0}\nнет изменений.', tr(_STASH_TRACKED_HEADER)))
 
     untracked_lines = [
         line.rstrip()
@@ -832,7 +833,7 @@ def _stash_content_text(
         if line.strip()
     ]
     if untracked_lines:
-        sections.append("\n".join([_STASH_UNTRACKED_HEADER, *untracked_lines]))
+        sections.append("\n".join([tr(_STASH_UNTRACKED_HEADER), *untracked_lines]))
 
     return "\n\n".join(sections).rstrip()
 

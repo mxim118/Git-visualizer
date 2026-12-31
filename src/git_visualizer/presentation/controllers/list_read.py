@@ -5,6 +5,7 @@ queue a writer or a network action, reuse a sampled list, or bypass a worker
 guard. Only an already-running, known local reader may release before the
 new view's one fresh list request.
 """
+from git_visualizer.localization import tr
 from time import monotonic
 
 from PySide6.QtCore import QTimer
@@ -46,7 +47,7 @@ class _PendingListRead:
             setattr(self.controller, self.slot, None)
 
     def _expire(self):
-        self._stop_with_error("Локальное чтение не завершилось за 12 секунд. Повторите обновление списка.")
+        self._stop_with_error(tr('Локальное чтение не завершилось за 12 секунд. Повторите обновление списка.'))
 
     def _stop_with_error(self, message):
         if not self.live:
@@ -77,7 +78,7 @@ class _PendingListRead:
         self.cancel()
         if blockers or self.controller.write_in_progress or not self.submit():
             self.deliver(None, ManualActionCancelled(
-                "Репозиторий заняла другая операция Git. Повторите обновление списка."))
+                tr('Репозиторий заняла другая операция Git. Повторите обновление списка.')))
 
 
 def submit_dialog_read(controller, work, key, name, current, deliver, *, wait_slot=None):

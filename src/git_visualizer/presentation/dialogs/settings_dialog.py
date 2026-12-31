@@ -1,6 +1,7 @@
 """Диалог локальных настроек приложения."""
 
 from __future__ import annotations
+from git_visualizer.localization import tr, translated_static
 
 from PySide6.QtCore import QPointF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPalette, QPixmap
@@ -90,6 +91,7 @@ class SettingsDialog(QDialog):
         history_limit: int,
         theme: str = "light",
         accent: str = DEFAULT_ACCENT,
+        language: str = "ru",
         auto_refresh_enabled: bool = True,
         show_status_messages: bool = False,
         auto_fetch_remotes: tuple[str, ...] | None = None,
@@ -99,7 +101,7 @@ class SettingsDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("settings_dialog")
-        self.setWindowTitle("Настройки")
+        self.setWindowTitle(tr('Настройки'))
         self.setModal(True)
         self.resize(690, 520)
         self._applying = False
@@ -112,8 +114,8 @@ class SettingsDialog(QDialog):
         self._status_timer.timeout.connect(lambda: self.apply_status.clear())
 
         self.pages = QStackedWidget(self)
-        general, general_layout = _page(self.pages, "large_window_scroll", "Общие")
-        appearance, appearance_layout = _page(self.pages, "settings_appearance_scroll", "Внешний вид")
+        general, general_layout = _page(self.pages, "large_window_scroll", tr('Общие'))
+        appearance, appearance_layout = _page(self.pages, "settings_appearance_scroll", tr('Внешний вид'))
         self.pages.addWidget(general)
         self.pages.addWidget(appearance)
 
@@ -125,9 +127,9 @@ class SettingsDialog(QDialog):
         sidebar_layout.setSpacing(4)
         # Independent checkable buttons, not a radio group: each is a Tab stop.
         # _select_page keeps their visual selection mutually exclusive.
-        self.general_button = QPushButton("Общие", sidebar)
+        self.general_button = QPushButton(tr('Общие'), sidebar)
         self.general_button.setObjectName("settings_general_section")
-        self.appearance_button = QPushButton("Внешний вид", sidebar)
+        self.appearance_button = QPushButton(tr('Внешний вид'), sidebar)
         self.appearance_button.setObjectName("settings_appearance_section")
         for index, button in enumerate((self.general_button, self.appearance_button)):
             button.setCheckable(True)
@@ -139,12 +141,10 @@ class SettingsDialog(QDialog):
         self.general_button.setChecked(True)
         sidebar_layout.addStretch(1)
 
-        history_title = QLabel("Сколько загружать коммитов", general)
+        history_title = QLabel(tr('Сколько загружать коммитов'), general)
         style_title(history_title)
         hint = QLabel(
-            "Лимит ограничивает историю при открытии и обновлении репозитория. "
-            "Столько же коммитов добавляет «Загрузить ещё» под графом. "
-            "Большее значение показывает больше истории, но загружается дольше.",
+            tr('Лимит ограничивает историю при открытии и обновлении репозитория. Столько же коммитов добавляет «Загрузить ещё» под графом. Большее значение показывает больше истории, но загружается дольше.'),
             general,
         )
         hint.setWordWrap(True)
@@ -162,28 +162,28 @@ class SettingsDialog(QDialog):
         general_layout.addWidget(self.history_limit_spin)
         general_layout.addSpacing(6)
 
-        self.auto_refresh_check = SettingSwitch("Обновлять локальное состояние автоматически", general)
+        self.auto_refresh_check = SettingSwitch(tr('Обновлять локальное состояние автоматически'), general)
         self.auto_refresh_check.setObjectName("auto_refresh_enabled")
         self.auto_refresh_check.setChecked(auto_refresh_enabled)
         general_layout.addWidget(self.auto_refresh_check)
 
-        self.status_messages_check = SettingSwitch("Показывать служебные сообщения", general)
+        self.status_messages_check = SettingSwitch(tr('Показывать служебные сообщения'), general)
         self.status_messages_check.setObjectName("show_status_messages")
         self.status_messages_check.setChecked(show_status_messages)
-        self.status_messages_check.setToolTip("Строка состояния в левом нижнем углу и обычная сводка файлов в «Изменениях». Важные предупреждения и ошибки видны всегда.")
+        self.status_messages_check.setToolTip(tr('Строка состояния в левом нижнем углу и обычная сводка файлов в «Изменениях». Важные предупреждения и ошибки видны всегда.'))
         general_layout.addWidget(self.status_messages_check)
 
         remotes = auto_fetch_remotes or ()
         existing = auto_fetch_record
         has_remote = bool(remotes)
-        self.auto_fetch_check = SettingSwitch("Автоматически получать обновления (Fetch)", general)
+        self.auto_fetch_check = SettingSwitch(tr('Автоматически получать обновления (Fetch)'), general)
         self.auto_fetch_check.setObjectName("auto_fetch_enabled")
         self.auto_fetch_check.setChecked(bool(existing and existing.remote in remotes))
         self.auto_fetch_check.setEnabled(has_remote)
         if not has_remote:
             self.auto_fetch_check.setToolTip(
-                auto_fetch_status or ("Нет настроенных remote." if auto_fetch_remotes is not None
-                                      else "Откройте репозиторий с настроенным remote."))
+                auto_fetch_status or (tr('Нет настроенных remote.') if auto_fetch_remotes is not None
+                                      else tr('Откройте репозиторий с настроенным remote.')))
         general_layout.addWidget(self.auto_fetch_check)
 
         # Hide the complete subsection, not just its individual input fields.
@@ -218,7 +218,7 @@ class SettingsDialog(QDialog):
         self.auto_fetch_interval = QuietComboBox(self.auto_fetch_options)
         self.auto_fetch_interval.setObjectName("auto_fetch_interval")
         for interval in FETCH_INTERVALS:
-            self.auto_fetch_interval.addItem(f"{interval} мин", interval)
+            self.auto_fetch_interval.addItem(tr('{0} мин', interval), interval)
         interval = existing.interval if existing is not None else DEFAULT_FETCH_INTERVAL
         self.auto_fetch_interval.setCurrentIndex(self.auto_fetch_interval.findData(interval))
 
@@ -226,10 +226,10 @@ class SettingsDialog(QDialog):
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         form.addRow("Remote:", self.auto_fetch_remote)
-        form.addRow("Интервал:", self.auto_fetch_interval)
+        form.addRow(tr('Интервал:'), self.auto_fetch_interval)
         options.addLayout(form)
 
-        self.auto_fetch_resume = QPushButton("Возобновить", self.auto_fetch_options)
+        self.auto_fetch_resume = QPushButton(tr('Возобновить'), self.auto_fetch_options)
         self.auto_fetch_resume.setObjectName("auto_fetch_resume")
         self.auto_fetch_resume.setAutoDefault(False)
         self.auto_fetch_resume.setVisible(bool(existing and existing.paused is not None and has_remote))
@@ -247,35 +247,49 @@ class SettingsDialog(QDialog):
         self.auto_fetch_resume.clicked.connect(self._request_resume)
         self._sync_auto_fetch_visibility()
 
-        appearance_title = QLabel("Тема интерфейса", appearance)
+        appearance_title = QLabel(tr('Тема интерфейса'), appearance)
         style_title(appearance_title)
         appearance_layout.addWidget(appearance_title)
         self.theme_combo = QuietComboBox(appearance)
         self.theme_combo.setObjectName("appearance_theme")
-        self.theme_combo.addItem("Светлая", "light")
-        self.theme_combo.addItem("Тёмная", "dark")
+        self.theme_combo.addItem(tr('Светлая'), "light")
+        self.theme_combo.addItem(tr('Тёмная'), "dark")
         self.theme_combo.setCurrentIndex(1 if theme == "dark" else 0)
         self.theme_combo.setMaximumWidth(220)
         appearance_title.setBuddy(self.theme_combo)
         appearance_layout.addWidget(self.theme_combo)
-        accent_title = QLabel("Цвет акцента", appearance)
+        accent_title = QLabel(tr('Цвет акцента'), appearance)
         style_title(accent_title)
         appearance_layout.addWidget(accent_title)
         self.accent_combo = QuietComboBox(appearance)
         self.accent_combo.setObjectName("appearance_accent")
         self.accent_combo.setIconSize(QSize(16,16))
         self.accent_combo.setMaximumWidth(220)
-        for key,(title,_,_) in ACCENTS.items():
+        for key,(title,_,_) in translated_static(ACCENTS).items():
             self.accent_combo.addItem(_accent_swatch(key,theme),title,key)
         self.accent_combo.setCurrentIndex(self.accent_combo.findData(normalize_accent(accent)))
         accent_title.setBuddy(self.accent_combo)
         appearance_layout.addWidget(self.accent_combo)
         self.theme_combo.currentIndexChanged.connect(self._refresh_accent_swatches)
-        theme_hint = QLabel("Тема и цвет акцента применяются после сохранения без перезапуска. "
-                            "Цвета дорожек Git остаются прежними.", appearance)
+        theme_hint = QLabel(tr('Тема и цвет акцента применяются после сохранения без перезапуска. Цвета дорожек Git остаются прежними.'), appearance)
         theme_hint.setWordWrap(True)
         toned_style(theme_hint, "color: #475569;")
         appearance_layout.addWidget(theme_hint)
+        language_title = QLabel(tr('Язык интерфейса'), appearance)
+        style_title(language_title)
+        appearance_layout.addWidget(language_title)
+        self.language_combo = QuietComboBox(appearance)
+        self.language_combo.setObjectName("appearance_language")
+        self.language_combo.addItem("Русский", "ru")
+        self.language_combo.addItem("English", "en")
+        self.language_combo.setCurrentIndex(1 if language == "en" else 0)
+        self.language_combo.setMaximumWidth(220)
+        language_title.setBuddy(self.language_combo)
+        appearance_layout.addWidget(self.language_combo)
+        language_hint = QLabel(tr('Язык вступит в силу после перезапуска приложения. Открытые вкладки и Git-операции не закрываются автоматически.'), appearance)
+        language_hint.setWordWrap(True)
+        toned_style(language_hint, "color: #475569;")
+        appearance_layout.addWidget(language_hint)
         appearance_layout.addStretch(1)
 
         buttons = QDialogButtonBox(
@@ -283,10 +297,10 @@ class SettingsDialog(QDialog):
         )
         save = self.save_button = buttons.button(QDialogButtonBox.StandardButton.Save)
         cancel = self.cancel_button = buttons.button(QDialogButtonBox.StandardButton.Cancel)
-        save.setText("Сохранить")
+        save.setText(tr('Сохранить'))
         style_dialog_button(save, role="primary")
-        cancel.setText("Отмена")
-        cancel.setToolTip("Закрыть окно, не сохраняя последующие изменения.")
+        cancel.setText(tr('Отмена'))
+        cancel.setToolTip(tr('Закрыть окно, не сохраняя последующие изменения.'))
         buttons.accepted.connect(self.request_save)
         buttons.rejected.connect(self.reject)
         self.apply_status = ShimmerLabel(self)
@@ -317,10 +331,10 @@ class SettingsDialog(QDialog):
         for first, second in zip(
             (self.general_button, self.appearance_button, self.history_limit_spin,
              self.auto_refresh_check, self.status_messages_check, self.auto_fetch_check, self.auto_fetch_remote,
-             self.auto_fetch_interval, self.auto_fetch_resume, self.theme_combo, self.accent_combo, save),
+             self.auto_fetch_interval, self.auto_fetch_resume, self.theme_combo, self.accent_combo, self.language_combo, save),
             (self.appearance_button, self.history_limit_spin, self.auto_refresh_check,
              self.status_messages_check, self.auto_fetch_check, self.auto_fetch_remote, self.auto_fetch_interval,
-             self.auto_fetch_resume, self.theme_combo, self.accent_combo, save, cancel),
+             self.auto_fetch_resume, self.theme_combo, self.accent_combo, self.language_combo, save, cancel),
         ):
             self.setTabOrder(first, second)
         self.general_button.setFocus(Qt.FocusReason.OtherFocusReason)
@@ -339,7 +353,7 @@ class SettingsDialog(QDialog):
         self.appearance_button.setEnabled(False)
         self.save_button.setEnabled(False)
         self.cancel_button.setEnabled(False)
-        self.set_apply_phase("Сохраняем настройки…", "Сохраняем настройки")
+        self.set_apply_phase(tr('Сохраняем настройки…'), tr('Сохраняем настройки'))
         self.queue_apply(self.save_requested.emit)
 
     def set_apply_phase(self, status, *phrases):
@@ -374,7 +388,7 @@ class SettingsDialog(QDialog):
         self.save_button.setEnabled(True)
         self.cancel_button.setEnabled(True)
         toned_style(self.apply_status, "color: #15803d;" if saved else "color: #b91c1c;")
-        self.apply_status.setText(message or ("Настройки сохранены." if saved else "Не удалось сохранить настройки."))
+        self.apply_status.setText(message or (tr('Настройки сохранены.') if saved else tr('Не удалось сохранить настройки.')))
         if saved:
             self._status_timer.start(2500)
 
@@ -396,7 +410,7 @@ class SettingsDialog(QDialog):
 
     @classmethod
     def _fetch_status_text(cls, status):
-        return (status + "\n" if status else "") + cls._FETCH_EXPLANATION
+        return (status + "\n" if status else "") + tr(cls._FETCH_EXPLANATION)
 
     def adopt_auto_fetch_context(self, *, auto_fetch_remotes=None,
                                  auto_fetch_record=None, auto_fetch_status=""):
@@ -424,8 +438,8 @@ class SettingsDialog(QDialog):
         self.auto_fetch_check.setEnabled(self._auto_fetch_available)
         self.auto_fetch_check.setToolTip(
             "" if remotes else auto_fetch_status or (
-                "Нет настроенных remote." if auto_fetch_remotes is not None
-                else "Откройте репозиторий с настроенным remote."))
+                tr('Нет настроенных remote.') if auto_fetch_remotes is not None
+                else tr('Откройте репозиторий с настроенным remote.')))
         self.auto_fetch_resume.setVisible(bool(enabled and existing.paused is not None))
         self._auto_fetch_resume = False
         self.auto_fetch_status.setText(self._fetch_status_text(auto_fetch_status))
@@ -437,6 +451,9 @@ class SettingsDialog(QDialog):
     def general_selection(self):
         return (self.history_limit(), self.auto_refresh_enabled(), self.show_status_messages(),
                 self.theme_combo.currentData(), self.accent_combo.currentData())
+
+    def selected_language(self) -> str:
+        return self.language_combo.currentData()
 
     def _refresh_accent_swatches(self):
         for index in range(self.accent_combo.count()):
@@ -457,7 +474,7 @@ class SettingsDialog(QDialog):
 
     def _request_resume(self):
         self._auto_fetch_resume = True
-        self.auto_fetch_status.setText("После сохранения будет проверено назначение Fetch.")
+        self.auto_fetch_status.setText(tr('После сохранения будет проверено назначение Fetch.'))
 
     def show_status_messages(self) -> bool:
         return self.status_messages_check.isChecked()

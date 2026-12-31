@@ -12,6 +12,7 @@ hunk живёт здесь отдельным состоянием (решени
 """
 
 from __future__ import annotations
+from git_visualizer.localization import tr
 
 from git_visualizer.presentation.theme import toned_style
 
@@ -160,7 +161,7 @@ class HunkSelectionPanel(QWidget):
         if self._supported:
             for index, hunk in enumerate(file_diff.hunks):
                 self.combo.addItem(_hunk_label(index, hunk), index)
-            self.combo.setPlaceholderText(_PLACEHOLDER)
+            self.combo.setPlaceholderText(tr(_PLACEHOLDER))
             self.combo.setCurrentIndex(-1)
         self.combo.blockSignals(False)
 
@@ -247,7 +248,7 @@ class HunkSelectionPanel(QWidget):
             self._set_status(_selection_hint(self.direction), _DEFAULT_COLOR)
         else:
             self._set_status(
-                f"Выбран hunk {index + 1} из {self.combo.count()}.",
+                tr('Выбран hunk {0} из {1}.', index + 1, self.combo.count()),
                 _DEFAULT_COLOR,
             )
         self._update_action()
@@ -280,15 +281,13 @@ def _hunk_label(index: int, hunk: DiffHunk) -> str:
 def _selection_hint(direction: PatchDirection) -> str:
     action = partial_action_text(direction)
     return (
-        "Выберите целый hunk и нажмите "
-        f"«{action}»; рабочая директория не изменится."
+        tr('Выберите целый hunk и нажмите «{0}»; рабочая директория не изменится.', action)
     )
 
 
 def _action_tooltip(direction: PatchDirection) -> str:
     if direction is PatchDirection.UNSTAGE:
         return (
-            "Убрать выбранный hunk из индекса, сохранив изменения рабочей "
-            "директории"
+            tr('Убрать выбранный hunk из индекса, сохранив изменения рабочей директории')
         )
-    return "Добавить выбранный hunk в индекс, не меняя рабочую директорию"
+    return tr('Добавить выбранный hunk в индекс, не меняя рабочую директорию')

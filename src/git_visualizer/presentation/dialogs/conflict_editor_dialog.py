@@ -1,4 +1,5 @@
 """Temporary worktree editor. Stage and Continue live outside this window."""
+from git_visualizer.localization import tr
 from threading import Event
 
 from PySide6.QtCore import QRect, Qt, Signal
@@ -58,7 +59,7 @@ class ConflictEditorDialog(QDialog):
     def __init__(self, path, parent):
         super().__init__(parent)
         self.setObjectName("conflict_editor")
-        self.setWindowTitle("Редактор конфликта")
+        self.setWindowTitle(tr('Редактор конфликта'))
         self.setWindowModality(Qt.WindowModality.WindowModal)
         self.resize(930, 580)
         self.path = path
@@ -81,21 +82,21 @@ class ConflictEditorDialog(QDialog):
         source_area = QWidget(split)
         source_layout = QVBoxLayout(source_area)
         source_layout.setContentsMargins(0, 0, 4, 0)
-        self.source_format = QLabel("Источники из индекса · только чтение", source_area)
+        self.source_format = QLabel(tr('Источники из индекса · только чтение'), source_area)
         self.source_format.setWordWrap(True)
         source_layout.addWidget(self.source_format)
         self.sources = QTabWidget(source_area)
         self.sources.tabBar().setDrawBase(False)
         source_layout.addWidget(self.sources)
         self.views = []
-        for label in ("Общий предок (1)", "Текущий индекс, стадия 2", "Применяемая сторона, стадия 3"):
+        for label in (tr('Общий предок (1)'), tr('Текущий индекс, стадия 2'), tr('Применяемая сторона, стадия 3')):
             edit = _Text(self, readonly=True)
             self.sources.addTab(edit, label)
             self.views.append(edit)
         result_area = QWidget(split)
         r = QVBoxLayout(result_area)
         r.setContentsMargins(4, 0, 0, 0)
-        self.format = QLabel("Результат из рабочего файла", self)
+        self.format = QLabel(tr('Результат из рабочего файла'), self)
         self.format.setWordWrap(True)
         r.addWidget(self.format)
         self.result = _Text(self, readonly=False)
@@ -111,10 +112,10 @@ class ConflictEditorDialog(QDialog):
         self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.status)
         row = action_row()
-        self.use = QPushButton("Вставить открытую стадию", self)
-        self.undo = QPushButton("Отменить правку", self)
-        self.reload = QPushButton("Перечитать", self)
-        self.save = QPushButton("Сохранить файл", self)
+        self.use = QPushButton(tr('Вставить открытую стадию'), self)
+        self.undo = QPushButton(tr('Отменить правку'), self)
+        self.reload = QPushButton(tr('Перечитать'), self)
+        self.save = QPushButton(tr('Сохранить файл'), self)
         style_dialog_button(self.save, role="primary")
         for button in (self.use, self.undo, self.reload, self.save):
             row.addWidget(button)
@@ -141,13 +142,13 @@ class ConflictEditorDialog(QDialog):
         self.reload.setEnabled(not self.saving and not self.loading)
 
     def _ask(self, text):
-        return QMessageBox.question(self, "Редактор конфликта", text,
+        return QMessageBox.question(self, tr('Редактор конфликта'), text,
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
 
     def _show_format(self, *_):
         if self.document:
-            self.source_format.setText("Только чтение · " + self.document.sources[self.sources.currentIndex()].format_label)
+            self.source_format.setText(tr('Только чтение · ') + self.document.sources[self.sources.currentIndex()].format_label)
 
     def _use(self):
         cursor = self.result.textCursor()
@@ -157,12 +158,12 @@ class ConflictEditorDialog(QDialog):
         self.result.setFocus()
 
     def _reload(self):
-        if not self.dirty() or self._ask("Заменить черновик текущим содержимым файла после успешного чтения?"):
+        if not self.dirty() or self._ask(tr('Заменить черновик текущим содержимым файла после успешного чтения?')):
             self.reload_requested.emit()
 
     def _save(self):
         if self.document and self.save.isEnabled():
-            if contains_markers(_source(self.result)) and not self._ask("Остались строки маркеров конфликта. Сохранить только файл?"):
+            if contains_markers(_source(self.result)) and not self._ask(tr('Остались строки маркеров конфликта. Сохранить только файл?')):
                 return
             self.save_requested.emit()
 
@@ -172,7 +173,7 @@ class ConflictEditorDialog(QDialog):
     def begin(self, *, write):
         self._serial += 1
         self.saving, self.loading = write, not write
-        self.status.setText("Проверка и сохранение…" if write else "Чтение стадий и рабочего файла…")
+        self.status.setText(tr('Проверка и сохранение…') if write else tr('Чтение стадий и рабочего файла…'))
         self._actions()
         return self._serial
 
@@ -181,34 +182,34 @@ class ConflictEditorDialog(QDialog):
         self.loading = self.saving = self.stale = False
         self.document = doc
         self.explanation.setText({
-            GitOperationKind.REBASE: "Rebase: стадия 2 — уже собранная новая база, стадия 3 — переносимый коммит.",
-            GitOperationKind.MERGE: "Merge: стадия 2 — текущая ветка, стадия 3 — вливаемая ветка.",
-            GitOperationKind.CHERRY_PICK: "Cherry-pick: стадия 2 — текущая история, стадия 3 — применяемый коммит.",
-            GitOperationKind.REVERT: "Revert: стадия 2 — текущая история, стадия 3 — сторона до отменяемого изменения.",
+            GitOperationKind.REBASE: tr('Rebase: стадия 2 — уже собранная новая база, стадия 3 — переносимый коммит.'),
+            GitOperationKind.MERGE: tr('Merge: стадия 2 — текущая ветка, стадия 3 — вливаемая ветка.'),
+            GitOperationKind.CHERRY_PICK: tr('Cherry-pick: стадия 2 — текущая история, стадия 3 — применяемый коммит.'),
+            GitOperationKind.REVERT: tr('Revert: стадия 2 — текущая история, стадия 3 — сторона до отменяемого изменения.'),
         }[doc.kind])
         for i, version in enumerate(doc.sources):
             self.views[i].setPlainText(_display(version.text))
             self.sources.setTabToolTip(i, version.format_label)
         self._show_format()
-        self.format.setText("Рабочий файл · " + doc.work.format_label)
+        self.format.setText(tr('Рабочий файл · ') + doc.work.format_label)
         self.result.setPlainText(_display(doc.work.text))
         self.result.document().setModified(False)
-        self.status.setText("Файл сохранён. Индекс и операция не изменены." if saved else
-                            "Сохранение не отмечает конфликт решённым и не продолжает операцию.")
+        self.status.setText(tr('Файл сохранён. Индекс и операция не изменены.') if saved else
+                            tr('Сохранение не отмечает конфликт решённым и не продолжает операцию.'))
         if unchanged:
-            self.status.setText("Без изменений: файл не перезаписывался. Индекс и операция не изменены.")
+            self.status.setText(tr('Без изменений: файл не перезаписывался. Индекс и операция не изменены.'))
         if any(any(c in v.text for c in "⟦\u2028\u2029") for v in (*doc.sources, doc.work)):
-            self.status.setText(self.status.text() + " Обозначения: ⟦LS⟧ / ⟦PS⟧ — Unicode-разделители, ⟦⟦ — скобка.")
+            self.status.setText(self.status.text() + tr(' Обозначения: ⟦LS⟧ / ⟦PS⟧ — Unicode-разделители, ⟦⟦ — скобка.'))
         self._actions()
 
     def failed(self, reason):
         self.saving = self.loading = False
         self.stale = True
-        self.status.setText(str(reason) + " Перечитайте файл или скопируйте свой текст; автоматического слияния нет.")
+        self.status.setText(str(reason) + tr(' Перечитайте файл или скопируйте свой текст; автоматического слияния нет.'))
         self._actions()
 
     def reject(self):
-        if self.saving or (self.dirty() and not self._ask("Закрыть без сохранения черновика?")):
+        if self.saving or (self.dirty() and not self._ask(tr('Закрыть без сохранения черновика?'))):
             return
         self.permit.clear()
         super().reject()

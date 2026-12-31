@@ -1,4 +1,5 @@
 """Read all sources independently; save only the reviewed working file."""
+from git_visualizer.localization import tr
 import re
 from dataclasses import replace
 
@@ -16,18 +17,18 @@ def stage_oids(raw, path):
     raw_path = path.encode("utf-8", "strict")
     result = {}
     if not raw.endswith(b"\0"):
-        raise ConflictEditorError("Нет полных записей неразрешённого индекса.")
+        raise ConflictEditorError(tr('Нет полных записей неразрешённого индекса.'))
     for row in raw[:-1].split(b"\0"):
         fields, sep, name = row.partition(b"\t")
         match = re.fullmatch(rb"(100644|100755) ([0-9a-f]{40}|[0-9a-f]{64}) ([123])", fields)
         if not sep or name != raw_path or not match or match[3] in result:
-            raise ConflictEditorError("Требуются три стадии обычного файла по одному точному пути (не ссылка/gitlink).")
+            raise ConflictEditorError(tr('Требуются три стадии обычного файла по одному точному пути (не ссылка/gitlink).'))
         result[match[3]] = match[1].decode(), match[2].decode()
     if sorted(result) != [b"1", b"2", b"3"]:
-        raise ConflictEditorError("Нет всех трёх стадий. Удаление, add/add и конфликты имён правьте внешним редактором.")
+        raise ConflictEditorError(tr('Нет всех трёх стадий. Удаление, add/add и конфликты имён правьте внешним редактором.'))
     stages = tuple(result[n] for n in sorted(result))
     if len({s[0] for s in stages}) != 1:
-        raise ConflictEditorError("Режим файла в стадиях различается.")
+        raise ConflictEditorError(tr('Режим файла в стадиях различается.'))
     return stages
 
 
@@ -47,7 +48,7 @@ class ConflictStorage:
         git = self.git
         location = git.get_repository_location()
         if location.worktree.path != git._path:
-            raise ConflictEditorError("Рабочее дерево не совпадает с открытым репозиторием.")
+            raise ConflictEditorError(tr('Рабочее дерево не совпадает с открытым репозиторием.'))
         target = conflict_file.checked_target(git._path, path)
         reader = LocalObjectReader(git._runner, git._path, self.timeout)
         raw_path = path.encode("utf-8")
@@ -56,12 +57,12 @@ class ConflictStorage:
         if (len(attrs) != 7 or attrs[::3] != [raw_path, raw_path, b""]
                 or attrs[1::3] != [b"filter", b"working-tree-encoding"]
                 or any(val not in (b"unset", b"unspecified") for val in attrs[2::3])):
-            raise ConflictEditorError("Специальные фильтры или working-tree-encoding не поддерживаются.")
+            raise ConflictEditorError(tr('Специальные фильтры или working-tree-encoding не поддерживаются.'))
         stages = stage_oids(reader.run([*_LITERAL, "ls-files", "-u", "-z", "--", path], limit=65536).stdout, path)
         markers = git._read_operation_markers(timeout=self.timeout)
         state = git._classify_worktree_markers(markers)
         if not state or not state.is_supported or state.kind is GitOperationKind.BISECT:
-            raise ConflictEditorError("Нет поддерживаемой операции с этим конфликтом.")
+            raise ConflictEditorError(tr('Нет поддерживаемой операции с этим конфликтом.'))
         kind = state.kind
         head = _oid(reader, ["rev-parse", "--verify", "HEAD"])
         if kind is GitOperationKind.REBASE:
@@ -81,10 +82,10 @@ class ConflictStorage:
         for tree, (mode, oid) in zip(trees, stages, strict=True):
             raw = reader.run([*_LITERAL, "ls-tree", "-z", tree, "--", path], limit=65536).stdout
             if raw != f"{mode} blob {oid}\t".encode() + raw_path + b"\0":
-                raise ConflictEditorError("Переименование, копирование или неоднозначный источник: используйте внешний редактор.")
+                raise ConflictEditorError(tr('Переименование, копирование или неоднозначный источник: используйте внешний редактор.'))
         mark = markers[marker].lstat()
         if not mark.st_ino:
-            raise ConflictEditorError("Не удалось проверить идентичность текущей операции.")
+            raise ConflictEditorError(tr('Не удалось проверить идентичность текущей операции.'))
         return reader, target, location, kind, (head, other, state.rebase, mark.st_dev, mark.st_ino), stages
 
     def read(self, path):
@@ -101,14 +102,14 @@ class ConflictStorage:
         except ConflictEditorError:
             raise
         except GitReadLimitError as error:
-            raise ConflictEditorError("Превышен предел размера при чтении (1 МиБ на версию).") from error
+            raise ConflictEditorError(tr('Превышен предел размера при чтении (1 МиБ на версию).')) from error
         except (GitError, ValueError, OSError) as error:
-            raise ConflictEditorError("Не удалось проверить источник конфликта, доступ к файлу или объект Git.") from error
+            raise ConflictEditorError(tr('Не удалось проверить источник конфликта, доступ к файлу или объект Git.')) from error
 
     def save(self, doc, text, is_current):
         data = doc.work.encode(text)
         target = conflict_file.checked_target(self.git._path, doc.path)
         def validate():
             if not is_current() or self.read(doc.path) != doc or not is_current():
-                raise ConflictEditorError("Изменились вкладка, операция, стадии или файл. Перечитайте либо скопируйте черновик.")
+                raise ConflictEditorError(tr('Изменились вкладка, операция, стадии или файл. Перечитайте либо скопируйте черновик.'))
         return replace(doc, file=conflict_file.write_file(target, doc.file, data, validate), work=ConflictText.parse(data))

@@ -8,6 +8,7 @@ Remote-tracking ветка и предложенное короткое имя �
 """
 
 from __future__ import annotations
+from git_visualizer.localization import tr
 
 from git_visualizer.presentation.theme import toned_style
 
@@ -39,28 +40,28 @@ class CreateTrackingBranchDialog(QDialog):
         super().__init__(parent)
         self._remote_branch = remote_branch
         self.setObjectName("create_tracking_branch_dialog")
-        self.setWindowTitle("Новая tracking branch")
+        self.setWindowTitle(tr('Новая tracking branch'))
         self.setModal(True)
         self.setMinimumWidth(480)
 
-        title = QLabel("Новая локальная tracking branch", self)
+        title = QLabel(tr('Новая локальная tracking branch'), self)
         title.setObjectName("create_tracking_branch_title")
         title.setProperty("typographyRole", "heading")
         title.setStyleSheet("font-size: 16px; font-weight: 600;")
 
         self.remote_label = QLabel(
-            f"Remote-tracking ветка: {remote_branch.name}", self
+            tr('Remote-tracking ветка: {0}', remote_branch.name), self
         )
         self.remote_label.setObjectName("create_tracking_branch_remote_label")
         self.remote_label.setToolTip(remote_branch.ref_name)
 
-        name_label = QLabel("Имя локальной ветки:", self)
+        name_label = QLabel(tr('Имя локальной ветки:'), self)
         name_label.setObjectName("create_tracking_branch_name_label")
 
         self.name_edit = QLineEdit(self)
         self.name_edit.setObjectName("create_tracking_branch_name_edit")
-        self.name_edit.setPlaceholderText("Например, feature/new")
-        self.name_edit.setAccessibleName("Имя локальной отслеживающей ветки")
+        self.name_edit.setPlaceholderText(tr('Например, feature/new'))
+        self.name_edit.setAccessibleName(tr('Имя локальной отслеживающей ветки'))
         self.name_edit.setMaxLength(255)
         self.name_edit.setText(suggested_name)
         self.name_edit.selectAll()
@@ -70,12 +71,7 @@ class CreateTrackingBranchDialog(QDialog):
         self.hint_label.setWordWrap(True)
         toned_style(self.hint_label, f"color: {_INFO_COLOR};")
         self.hint_label.setText(
-            f"Ветка будет создана от «{remote_branch.name}» и сразу станет "
-            "текущей; эта remote-tracking ветка станет её upstream. Сеть не "
-            "используется: remote-tracking ref должен быть получен Fetch — "
-            "приложение Fetch не выполняет и настройки Remote не меняет. "
-            "Незакоммиченные изменения не удаляются: при конфликте Git откажет "
-            "в переключении, приложение не делает stash, reset или discard."
+            tr('Ветка будет создана от «{0}» и сразу станет текущей; эта remote-tracking ветка станет её upstream. Сеть не используется: remote-tracking ref должен быть получен Fetch — приложение Fetch не выполняет и настройки Remote не меняет. Незакоммиченные изменения не удаляются: при конфликте Git откажет в переключении, приложение не делает stash, reset или discard.', remote_branch.name)
         )
 
         self.buttons = QDialogButtonBox(
@@ -88,9 +84,9 @@ class CreateTrackingBranchDialog(QDialog):
             QDialogButtonBox.StandardButton.Save
         )
         style_dialog_button(self.create_button, role="primary")
-        self.create_button.setText("Создать и переключиться")
+        self.create_button.setText(tr('Создать и переключиться'))
         self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(
-            "Отмена"
+            tr('Отмена')
         )
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)

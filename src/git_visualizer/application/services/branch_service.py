@@ -19,6 +19,7 @@ remote-tracking ветки одной командой ``git switch --track -c``
 remote-tracking ветка и сбой подсчёта — разные состояния; нули вместо них не
 подставляются.
 """
+from git_visualizer.localization import tr
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -127,36 +128,36 @@ class BranchService:
     def prepare_rebase(self, repository: Repository, onto_ref: str) -> RebasePreview:
         prefix = "refs/heads/"
         if not isinstance(onto_ref, str) or not onto_ref.startswith(prefix):
-            raise ValueError("Выберите локальную ветку.")
+            raise ValueError(tr('Выберите локальную ветку.'))
         name = onto_ref[len(prefix):]
         if (not name or name.startswith("-") or name.endswith(".") or ".." in name or "@{" in name
                 or "\ufffd" in name or any(ord(c)<33 or ord(c)==127 or c in "~^:?*[\\\\" for c in name)
                 or any(not part or part.startswith(".") or part.endswith(".lock") for part in name.split("/"))):
-            raise ValueError("Недопустимое имя локальной ветки.")
+            raise ValueError(tr('Недопустимое имя локальной ветки.'))
         git = self._git_repository_factory(repository.path)
         timeout = DEFAULT_GIT_OPERATION_TIMEOUT_SECONDS
         status = self._operation_service.get_snapshot(repository)
         if status.state:
             raise OperationWriteBlockedError(status.state)
         if status.changes or not git.is_rebase_tree_clean(timeout=timeout):
-            raise ValueError("Для Rebase нужны чистые индекс и рабочее дерево, включая untracked.")
+            raise ValueError(tr('Для Rebase нужны чистые индекс и рабочее дерево, включая untracked.'))
         current, head = git.get_current_branch(), git.get_head_commit()
         if not current or "\ufffd" in current or not head or not is_full_commit_hash(head):
-            raise ValueError("Для Rebase нужна текущая локальная ветка с коммитом.")
+            raise ValueError(tr('Для Rebase нужна текущая локальная ветка с коммитом.'))
         if current == name:
-            raise ValueError("Нельзя перебазировать ветку на саму себя.")
+            raise ValueError(tr('Нельзя перебазировать ветку на саму себя.'))
         current_oid = git.get_branch_tip(branch_name=current, timeout=timeout)
         onto_oid = git.get_branch_tip(branch_name=name, timeout=timeout)
         if head != current_oid:
-            raise ValueError("HEAD изменился. Обновите предпросмотр.")
+            raise ValueError(tr('HEAD изменился. Обновите предпросмотр.'))
         base = git.rebase_merge_base(current_oid=current_oid, onto_oid=onto_oid, timeout=timeout)
         if base is None:
-            raise ValueError("Общий предок недоступен. Проверьте полноту истории.")
+            raise ValueError(tr('Общий предок недоступен. Проверьте полноту истории.'))
         return RebasePreview(current=current, current_oid=head, onto=name, onto_oid=onto_oid, base_oid=base)
 
     def start_rebase(self, repository: Repository, expected: RebasePreview) -> None:
         if self.prepare_rebase(repository, "refs/heads/" + expected.onto) != expected:
-            raise ValueError("Вершины веток изменились. Нужно новое подтверждение.")
+            raise ValueError(tr('Вершины веток изменились. Нужно новое подтверждение.'))
         if expected.unnecessary:
             return
         git = self._git_repository_factory(repository.path)

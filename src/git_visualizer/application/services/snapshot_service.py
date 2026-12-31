@@ -1,4 +1,5 @@
 """Read-only snapshot service. The UI supplies only objects from the displayed tree."""
+from git_visualizer.localization import tr
 from git_visualizer.application.ports import GitRepositoryFactory
 from git_visualizer.domain.models import Repository
 from git_visualizer.domain.models.snapshot import (
@@ -20,7 +21,7 @@ class SnapshotService:
     def read_link(self, repository: Repository, *, entry: TreeEntry,
                   timeout: float = OBJECT_TIMEOUT) -> bytes:
         if not entry.is_link or not entry.addressable:
-            raise ValueError("Выбранный объект не является доступной символической ссылкой.")
+            raise ValueError(tr('Выбранный объект не является доступной символической ссылкой.'))
         require_oid(entry.oid)
         return self._factory(repository.path).read_blob(oid=entry.oid, max_bytes=MAX_BLOB_BYTES,
                                                        timeout=timeout)
@@ -35,12 +36,12 @@ class SnapshotService:
             entry = resolve_file_entry(git, target, timeout)
         elif (entry.raw_name != target.components[-1] or not entry.addressable
               or entry.is_directory):
-            raise ValueError("Путь не соответствует выбранному объекту.")
+            raise ValueError(tr('Путь не соответствует выбранному объекту.'))
         require_oid(entry.oid)
         if entry.is_gitlink:
             return SnapshotFile(target=target, entry=entry, kind="gitlink", size=None)
         if not (entry.is_file or entry.is_link):
-            raise ValueError("Объект не является файлом выбранного снимка.")
+            raise ValueError(tr('Объект не является файлом выбранного снимка.'))
         try:
             data = git.read_blob(oid=entry.oid, max_bytes=MAX_BLOB_BYTES, timeout=timeout)
         except GitReadLimitError as error:
@@ -60,7 +61,7 @@ class SnapshotService:
         if (snapshot.kind != "text" or not snapshot.lines or not entry.is_file
                 or not entry.addressable or entry.raw_name != target.components[-1]
                 or len(snapshot.raw_lines) != len(snapshot.lines)):
-            raise ValueError("Blame доступен только для непустого обычного текста снимка.")
+            raise ValueError(tr('Blame доступен только для непустого обычного текста снимка.'))
         if len(snapshot.lines) > MAX_BLAME_LINES:
             raise GitReadLimitError(MAX_BLAME_LINES, "lines", actual=len(snapshot.lines))
         lines = self._factory(repository.path).blame_file(
@@ -78,16 +79,16 @@ def resolve_file_entry(git, target, timeout):
         entries = git.list_tree(oid=oid, timeout=timeout)
         entry = next((candidate for candidate in entries if candidate.raw_name == part), None)
         if entry is None or not entry.addressable:
-            raise ValueError("Файл не найден в выбранном коммите.")
+            raise ValueError(tr('Файл не найден в выбранном коммите.'))
         if i < len(target.components)-1:
             if not entry.is_directory:
-                raise ValueError("Компонент пути не является каталогом снимка.")
+                raise ValueError(tr('Компонент пути не является каталогом снимка.'))
             oid = entry.oid
         elif entry.is_directory:
-            raise ValueError("Выбранный путь является каталогом.")
+            raise ValueError(tr('Выбранный путь является каталогом.'))
         else:
             return entry
-    raise ValueError("Путь файла не найден.")
+    raise ValueError(tr('Путь файла не найден.'))
 
 
 def decode_file(target, entry, data):

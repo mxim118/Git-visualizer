@@ -23,6 +23,7 @@ from collections.abc import Iterable, Sequence
 
 from PySide6.QtCore import QByteArray, QSettings
 from git_visualizer.presentation.accent import DEFAULT_ACCENT, normalize_accent
+from git_visualizer.localization import DEFAULT_LANGUAGE, normalize_language
 
 from git_visualizer.application.services.history_service import DEFAULT_HISTORY_LIMIT
 from git_visualizer.domain.models.favorite_repository import (
@@ -54,6 +55,7 @@ _KEY_BODY_SPLITTER_STATE = "window/body_splitter_state"
 _KEY_HISTORY_LIMIT = "history/limit"
 _KEY_APPEARANCE_THEME = "appearance/theme"
 _KEY_APPEARANCE_ACCENT = "appearance/accent"
+_KEY_APPEARANCE_LANGUAGE = "appearance/language"
 _KEY_STATUS_MESSAGES = "general/show_status_messages"
 
 SETTINGS_KEYS = (
@@ -65,6 +67,7 @@ SETTINGS_KEYS = (
     _KEY_HISTORY_LIMIT,
     _KEY_APPEARANCE_THEME,
     _KEY_APPEARANCE_ACCENT,
+    _KEY_APPEARANCE_LANGUAGE,
     _KEY_STATUS_MESSAGES,
 )
 
@@ -201,6 +204,12 @@ class AppSettings:
 
     def set_accent(self, value: str) -> None:
         self._settings.setValue(_KEY_APPEARANCE_ACCENT, normalize_accent(value))
+
+    def language(self) -> str:
+        return normalize_language(self._settings.value(_KEY_APPEARANCE_LANGUAGE, DEFAULT_LANGUAGE))
+
+    def set_language(self, value: str) -> None:
+        self._settings.setValue(_KEY_APPEARANCE_LANGUAGE, normalize_language(value))
 
     def show_status_messages(self) -> bool:
         return self._settings.value(_KEY_STATUS_MESSAGES, False, type=bool)

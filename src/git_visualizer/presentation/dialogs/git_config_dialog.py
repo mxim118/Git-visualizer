@@ -1,4 +1,5 @@
 """Two and only two Git settings; local and effective provenance stay separate."""
+from git_visualizer.localization import tr
 from PySide6.QtCore import Qt
 from git_visualizer.presentation.widgets.quiet_inputs import QuietComboBox
 
@@ -19,28 +20,28 @@ def _description(key, item):
     if item.kind is ConfigKind.VALID:
         return native_value(key, item.value)
     if item.kind is ConfigKind.DUPLICATE:
-        return f"Несколько локальных значений ({item.count})"
+        return tr('Несколько локальных значений ({0})', item.count)
     if item.kind is ConfigKind.EMPTY:
-        return "Пустая строка (вне набора)"
-    return item.kind.value
+        return tr('Пустая строка (вне набора)')
+    return tr(item.kind.value)
 
 
 def _relation(row):
     if row.local.kind is ConfigKind.ABSENT:
-        return "Наследование" if row.effective.count else "Нет явного значения"
+        return tr('Наследование') if row.effective.count else tr('Нет явного значения')
     if row.local.kind is ConfigKind.DUPLICATE:
-        return "Дубликаты Local: исправьте вручную"
+        return tr('Дубликаты Local: исправьте вручную')
     if row.local.kind is not ConfigKind.VALID:
-        return "Local вне набора: исправьте вручную"
+        return tr('Local вне набора: исправьте вручную')
     if row.effective.kind is ConfigKind.VALID and row.effective.value == row.local.value:
-        return "Совпадает с Local" + ("; несколько записей effective" if row.effective.count > 1 else "")
-    return "Эффективное отличается от Local (другая область / include)"
+        return tr('Совпадает с Local') + (tr('; несколько записей effective') if row.effective.count > 1 else "")
+    return tr('Эффективное отличается от Local (другая область / include)')
 
 
 def _explain(error):
     if isinstance(error, (ConfigRefusal, ManualActionCancelled)):
         return str(error)
-    return "Git Config не подтверждён. Перечитайте значения; автоматического повтора не будет."
+    return tr('Git Config не подтверждён. Перечитайте значения; автоматического повтора не будет.')
 
 
 class GitConfigDialog(QDialog):
@@ -53,13 +54,11 @@ class GitConfigDialog(QDialog):
         self.setWindowTitle("Git Config")
         self.resize(880, 440)
         layout = large_dialog_layout(self)
-        hint = QLabel("Local — только общий физический config этого репозитория и связанных рабочих деревьев. "
-                      "Effective — фактическое последнее значение Git с учётом наследования и переопределений. "
-                      "Экраны, передающие явные флаги, могут выглядеть иначе.", self)
+        hint = QLabel(tr('Local — только общий физический config этого репозитория и связанных рабочих деревьев. Effective — фактическое последнее значение Git с учётом наследования и переопределений. Экраны, передающие явные флаги, могут выглядеть иначе.'), self)
         hint.setWordWrap(True)
         hint.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(hint)
-        self.status = QLabel("Загрузка…", self)
+        self.status = QLabel(tr('Загрузка…'), self)
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
@@ -67,7 +66,7 @@ class GitConfigDialog(QDialog):
         self.table.verticalHeader().hide()
         self.table.setShowGrid(False)
         self.table.setObjectName("git_config_table")
-        self.table.setHorizontalHeaderLabels(("Ключ", "Local (общий)", "Effective (последнее)", "Состояние / область"))
+        self.table.setHorizontalHeaderLabels((tr('Ключ'), tr('Local (общий)'), tr('Effective (последнее)'), tr('Состояние / область')))
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -80,19 +79,19 @@ class GitConfigDialog(QDialog):
         choice = QHBoxLayout()
         self.value = QuietComboBox(self)
         self.value.setObjectName("git_config_value")
-        choice.addWidget(QLabel("Новое локальное значение:", self))
+        choice.addWidget(QLabel(tr('Новое локальное значение:'), self))
         choice.addWidget(self.value, 1)
-        self.save_button = QPushButton("Изменить", self)
+        self.save_button = QPushButton(tr('Изменить'), self)
         self.save_button.setObjectName("git_config_set")
-        self.unset_button = QPushButton("Снять локальное значение", self)
+        self.unset_button = QPushButton(tr('Снять локальное значение'), self)
         self.unset_button.setObjectName("git_config_unset")
         choice.addWidget(self.save_button)
         choice.addWidget(self.unset_button)
         layout.addLayout(choice)
         actions = QHBoxLayout()
-        self.identity_button = QPushButton("Имя и email (Git Identity)…", self)
+        self.identity_button = QPushButton(tr('Имя и email (Git Identity)…'), self)
         self.identity_button.setObjectName("git_config_identity")
-        self.reload = QPushButton("Обновить", self)
+        self.reload = QPushButton(tr('Обновить'), self)
         self.reload.setDefault(True)
         for button in (self.identity_button, self.save_button, self.unset_button):
             button.setAutoDefault(False)
@@ -127,7 +126,7 @@ class GitConfigDialog(QDialog):
         self.value.setEnabled(editable)
         self.reload.setEnabled(ready)
         self.identity_button.setEnabled(ready)
-        self.save_button.setText("Добавить" if row and row.local.kind is ConfigKind.ABSENT else "Изменить")
+        self.save_button.setText(tr('Добавить') if row and row.local.kind is ConfigKind.ABSENT else tr('Изменить'))
         self.save_button.setEnabled(bool(editable and self.value.currentIndex() >= 0
                                     and (row.local.kind is ConfigKind.ABSENT or self.value.currentData() != row.local.value)))
         self.unset_button.setEnabled(bool(editable and row.local.kind is ConfigKind.VALID))
@@ -159,7 +158,7 @@ class GitConfigDialog(QDialog):
         for n, row in enumerate(rows):
             effective = _description(row.key, row.effective)
             if row.effective.count > 1:
-                effective += f" ({row.effective.count} записей)"
+                effective += tr(' ({0} записей)', row.effective.count)
             values = (row.key.value, _description(row.key, row.local), effective, _relation(row))
             for col, value in enumerate(values):
                 item = QTableWidgetItem(value)
@@ -179,11 +178,11 @@ class GitConfigDialog(QDialog):
         key = row.key if row else None
         self.snapshot = None
         self._busy = True
-        self.status.setText("Чтение двух разрешённых ключей…")
+        self.status.setText(tr('Чтение двух разрешённых ключей…'))
         self._render()
         if not self.controller.load_git_config(self.view, lambda value, error: self._loaded(value, error, key)):
             self._busy = False
-            self.status.setText("Репозиторий занят. Повторите после завершения операции.")
+            self.status.setText(tr('Репозиторий занят. Повторите после завершения операции.'))
             self._controls()
 
     def _loaded(self, value, error, key=None):
@@ -192,8 +191,8 @@ class GitConfigDialog(QDialog):
         self._busy = False
         self.snapshot = value
         self.status.setText(_explain(error) if error else
-                            "Обнаружен config.lock; запись недоступна." if value.locked else
-                            "Локальные и эффективные значения перечитаны.")
+                            tr('Обнаружен config.lock; запись недоступна.') if value.locked else
+                            tr('Локальные и эффективные значения перечитаны.'))
         self._render(key)
 
     def _identity(self):
@@ -208,12 +207,9 @@ class GitConfigDialog(QDialog):
         if value is None and not self.unset_button.isEnabled() or value is not None and not self.save_button.isEnabled():
             return
         plan = ConfigPlan(snapshot=self.snapshot, key=row.key, value=value)
-        label = "Снять локальное значение" if value is None else f"Установить {native_value(plan.key, value)}"
-        message = (f"{label} для {plan.key.value}?\n\n"
-                   "Будет изменён только общий локальный config этого репозитория и связанных рабочих деревьев. "
-                   "Глобальные и worktree-specific настройки не меняются. "
-                   "Effective может по-прежнему отличаться из-за переопределения.")
-        if QMessageBox.question(self, "Подтвердите Git Config", message,
+        label = tr('Снять локальное значение') if value is None else tr('Установить {0}', native_value(plan.key, value))
+        message = (tr('{0} для {1}?\n\nБудет изменён только общий локальный config этого репозитория и связанных рабочих деревьев. Глобальные и worktree-specific настройки не меняются. Effective может по-прежнему отличаться из-за переопределения.', label, plan.key.value))
+        if QMessageBox.question(self, tr('Подтвердите Git Config'), message,
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             return
@@ -224,13 +220,13 @@ class GitConfigDialog(QDialog):
             if not self._active() or self.snapshot is not plan.snapshot or self._row() != row:
                 return False
             self._busy = self._writing = True
-            self.status.setText("Повторная проверка и локальная запись…")
+            self.status.setText(tr('Повторная проверка и локальная запись…'))
             self._controls()
             if self.controller.apply_git_config(self.view, plan, lambda result, error, current, location:
                                                 self._finished(plan, result, error, current, location)):
                 return True
             self._busy = self._writing = False
-            self.status.setText("Репозиторий или общий config занят. Проверьте значения и повторите.")
+            self.status.setText(tr('Репозиторий или общий config занят. Проверьте значения и повторите.'))
             self._controls()
             return False
         dispatch_dialog_action(self.controller, self, submit,
@@ -263,7 +259,7 @@ class GitConfigDialog(QDialog):
 
     def closeEvent(self, event):
         if self._writing and not self._retired:
-            self.status.setText("Дождитесь завершения записи.")
+            self.status.setText(tr('Дождитесь завершения записи.'))
             event.ignore()
             return
         self._retired = True
@@ -272,7 +268,7 @@ class GitConfigDialog(QDialog):
 
     def reject(self):
         if self._writing and not self._retired:
-            self.status.setText("Дождитесь завершения записи.")
+            self.status.setText(tr('Дождитесь завершения записи.'))
             return
         self._retired = True
         self.controller.cancel_git_config_view(self.view)

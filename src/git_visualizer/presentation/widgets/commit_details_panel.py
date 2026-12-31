@@ -8,6 +8,7 @@ Presentation после фоновой загрузки. Diff здесь не п
 """
 
 from __future__ import annotations
+from git_visualizer.localization import tr
 
 from git_visualizer.presentation.theme import toned_style
 from git_visualizer.presentation.widgets.shimmer_label import ShimmerLabel
@@ -69,7 +70,7 @@ class CommitDetailsPanel(QWidget):
         self._current_commit: Commit | None = None
         self._files: tuple[FileChange, ...] = ()
         self._selected_file: FileChange | None = None
-        self._placeholder_text = _PLACEHOLDER_TEXT
+        self._placeholder_text = tr(_PLACEHOLDER_TEXT)
         # ПКМ меняет текущую строку QTreeWidget и иначе открыла бы diff ещё до
         # меню. Флаг подавляет выбор файла на время правого клика, а после меню
         # текущая строка возвращается: контекстное меню не меняет выбор.
@@ -77,18 +78,17 @@ class CommitDetailsPanel(QWidget):
         self._context_menu_previous: QTreeWidgetItem | None = None
         self._has_context_menu_previous = False
 
-        title = QLabel("Коммит")
+        title = QLabel(tr('Коммит'))
         title.setObjectName("commit_details_title")
         title.setProperty("typographyRole", "heading")
         title.setStyleSheet("font-weight: 600;")
 
         # Поиск коммитов — в правой панели, в её верхней части. Панель только
         # сообщает запрос: окно поиска и Git-чтение выполняет MainWindow.
-        self.search_button = QPushButton("Поиск коммитов", self)
+        self.search_button = QPushButton(tr('Поиск коммитов'), self)
         self.search_button.setObjectName("commit_details_search_button")
         self.search_button.setToolTip(
-            "Найти коммиты по тексту сообщения (subject и body) во всей "
-            "доступной истории: ветки, remote-tracking ветки, теги и HEAD."
+            tr('Найти коммиты по тексту сообщения (subject и body) во всей доступной истории: ветки, remote-tracking ветки, теги и HEAD.')
         )
         self.search_button.clicked.connect(self._request_search)
         self.search_button.setEnabled(False)
@@ -99,19 +99,19 @@ class CommitDetailsPanel(QWidget):
         self.metadata_view.setFrameShape(QTextBrowser.Shape.NoFrame)
         self.metadata_view.setMinimumHeight(120)
 
-        files_title = QLabel("Изменённые файлы")
+        files_title = QLabel(tr('Изменённые файлы'))
         files_title.setObjectName("commit_files_title")
         files_title.setProperty("typographyRole", "heading")
         files_title.setStyleSheet("font-weight: 600;")
 
-        self.files_status_label = ShimmerLabel(_FILES_NOT_LOADED_TEXT)
+        self.files_status_label = ShimmerLabel(tr(_FILES_NOT_LOADED_TEXT))
         self.files_status_label.setObjectName("commit_files_status")
         toned_style(self.files_status_label, "color: #64748b;")
         self.files_status_label.setWordWrap(True)
 
         self.files_tree = QTreeWidget(self)
         self.files_tree.setObjectName("commit_files_tree")
-        self.files_tree.setHeaderLabels(["Файл", "Статус"])
+        self.files_tree.setHeaderLabels([tr('Файл'), tr('Статус')])
         self.files_tree.setRootIsDecorated(False)
         self.files_tree.setUniformRowHeights(True)
         self.files_tree.setAlternatingRowColors(False)
@@ -139,8 +139,8 @@ class CommitDetailsPanel(QWidget):
         heading.addWidget(title,1)
         close = QPushButton("×",self)
         close.setObjectName("commit_card_close")
-        close.setAccessibleName("Скрыть карточку коммита")
-        close.setToolTip("Скрыть карточку коммита")
+        close.setAccessibleName(tr('Скрыть карточку коммита'))
+        close.setToolTip(tr('Скрыть карточку коммита'))
         close.setFixedWidth(28)
         close.clicked.connect(self.close_requested)
         heading.addWidget(close)
@@ -159,15 +159,15 @@ class CommitDetailsPanel(QWidget):
         summary_row.addWidget(self.summary,1)
         self.copy_sha_button = QToolButton(self)
         self.copy_sha_button.setObjectName("commit_copy_sha")
-        self.copy_sha_button.setAccessibleName("Копировать SHA")
-        self.copy_sha_button.setToolTip("Копировать короткий или полный SHA коммита")
+        self.copy_sha_button.setAccessibleName(tr('Копировать SHA'))
+        self.copy_sha_button.setToolTip(tr('Копировать короткий или полный SHA коммита'))
         self.copy_sha_button.setFixedSize(30,26)
         self.copy_sha_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.copy_sha_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.copy_sha_button.setIcon(command_icon("copy"))
         copy_menu = ActionMenu(self.copy_sha_button)
-        self._copy_short = copy_menu.command("Копировать короткий SHA", lambda: self._copy_hash(True), glyph="copy")
-        self._copy_full = copy_menu.command("Копировать полный SHA", lambda: self._copy_hash(False), glyph="copy")
+        self._copy_short = copy_menu.command(tr('Копировать короткий SHA'), lambda: self._copy_hash(True), glyph="copy")
+        self._copy_full = copy_menu.command(tr('Копировать полный SHA'), lambda: self._copy_hash(False), glyph="copy")
         self._copy_short.setObjectName("copy_short_sha_action")
         self._copy_full.setObjectName("copy_full_sha_action")
         self._copy_source = None
@@ -177,10 +177,10 @@ class CommitDetailsPanel(QWidget):
         summary_row.addWidget(self.copy_sha_button)
         layout.addLayout(summary_row)
         layout.addWidget(self.files_status_label)
-        self.details_button = QPushButton("Детали коммита",self)
+        self.details_button = QPushButton(tr('Детали коммита'),self)
         self.details_button.setCheckable(True)
         self.details_button.toggled.connect(self.set_expanded)
-        self.diff_button = QPushButton("Открыть diff", self)
+        self.diff_button = QPushButton(tr('Открыть diff'), self)
         self.diff_button.clicked.connect(self._open_selected_diff)
         layout.addSpacing(4)
         layout.addWidget(self.details_button)
@@ -235,8 +235,8 @@ class CommitDetailsPanel(QWidget):
         self._files = ()
         self.diff_button.setEnabled(False)
         self._selected_file = None
-        self._replace_files_placeholder("Загрузка файлов…")
-        self.files_status_label.start_loading("Загрузка файлов…","Читаем файлы коммита","Ждём ответ Git")
+        self._replace_files_placeholder(tr('Загрузка файлов…'))
+        self.files_status_label.start_loading(tr('Загрузка файлов…'),tr('Читаем файлы коммита'),tr('Ждём ответ Git'))
 
     def set_files(self, files: Sequence[FileChange]) -> None:
         """Заполняет список файлов; выбор файла сообщается сигналом."""
@@ -256,9 +256,9 @@ class CommitDetailsPanel(QWidget):
         self.files_tree.blockSignals(False)
 
         if self._files:
-            self.files_status_label.setText(f"Файлов: {len(self._files)}")
+            self.files_status_label.setText(tr('Файлов: {0}', len(self._files)))
         else:
-            self.files_status_label.setText("В коммите нет изменённых файлов.")
+            self.files_status_label.setText(tr('В коммите нет изменённых файлов.'))
 
     def set_files_error(self, message: str) -> None:
         self._files = ()
@@ -283,12 +283,12 @@ class CommitDetailsPanel(QWidget):
         self._files = ()
         self.diff_button.setEnabled(False)
         self._selected_file = None
-        self._placeholder_text = _EMPTY_REPOSITORY_TEXT
+        self._placeholder_text = tr(_EMPTY_REPOSITORY_TEXT)
         self.metadata_view.setHtml(
-            f"<p style='color: #64748b;'>{html.escape(_EMPTY_REPOSITORY_TEXT)}</p>"
+            f"<p style='color: #64748b;'>{html.escape(tr(_EMPTY_REPOSITORY_TEXT))}</p>"
         )
-        self._replace_files_placeholder("Нет коммитов")
-        self.files_status_label.setText("Нет коммитов")
+        self._replace_files_placeholder(tr('Нет коммитов'))
+        self.files_status_label.setText(tr('Нет коммитов'))
 
     def clear(self) -> None:
         """Сбрасывает панель: коммит не выбран."""
@@ -298,12 +298,12 @@ class CommitDetailsPanel(QWidget):
         self._files = ()
         self.diff_button.setEnabled(False)
         self._selected_file = None
-        self._placeholder_text = _PLACEHOLDER_TEXT
+        self._placeholder_text = tr(_PLACEHOLDER_TEXT)
         self.metadata_view.setHtml(
-            f"<p style='color: #64748b;'>{html.escape(_PLACEHOLDER_TEXT)}</p>"
+            f"<p style='color: #64748b;'>{html.escape(tr(_PLACEHOLDER_TEXT))}</p>"
         )
-        self._replace_files_placeholder(_FILES_NOT_LOADED_TEXT)
-        self.files_status_label.setText(_FILES_NOT_LOADED_TEXT)
+        self._replace_files_placeholder(tr(_FILES_NOT_LOADED_TEXT))
+        self.files_status_label.setText(tr(_FILES_NOT_LOADED_TEXT))
 
     def build_files_menu(self, file_change: FileChange | None) -> QMenu:
         """Создаёт контекстное меню списка файлов коммита (FR-HIST-10).
@@ -317,23 +317,23 @@ class CommitDetailsPanel(QWidget):
         diff_action = menu.command("Diff", glyph="diff")
         diff_action.setObjectName("commit_file_diff_action")
         diff_action.setEnabled(file_change is not None)
-        history_action = menu.command("История файла", glyph="history")
+        history_action = menu.command(tr('История файла'), glyph="history")
         history_action.setObjectName("commit_file_history_action")
         history_action.setEnabled(file_change is not None)
-        snapshot_action = menu.command("Открыть файл в коммите", glyph="file")
+        snapshot_action = menu.command(tr('Открыть файл в коммите'), glyph="file")
         snapshot_action.setObjectName("commit_snapshot_file_action")
         menu.setToolTipsVisible(True)
         source = self._current_commit
-        reason = "Выберите файл коммита."
+        reason = tr('Выберите файл коммита.')
         if file_change is not None and source is not None:
             try:
                 snapshot_change_path(file_change)
             except ValueError as error:
                 reason = str(error)
             else:
-                reason = "" if any(row is file_change for row in self._files) else "Файл больше не выбран."
+                reason = "" if any(row is file_change for row in self._files) else tr('Файл больше не выбран.')
         snapshot_action.setEnabled(not reason)
-        snapshot_action.setToolTip(reason or "Показать содержимое файла в выбранном снимке.")
+        snapshot_action.setToolTip(reason or tr('Показать содержимое файла в выбранном снимке.'))
         if not reason:
             def request_snapshot(_checked=False, commit=source, change=file_change):
                 if self._current_commit == commit and any(row is change for row in self._files):
@@ -342,10 +342,10 @@ class CommitDetailsPanel(QWidget):
         if file_change is None:
             for action in (diff_action, history_action):
                 action.setToolTip(
-                    "Выберите файл коммита: действия относятся к одному файлу."
+                    tr('Выберите файл коммита: действия относятся к одному файлу.')
                 )
         else:
-            diff_action.setToolTip("Открыть diff файла в выбранном коммите.")
+            diff_action.setToolTip(tr('Открыть diff файла в выбранном коммите.'))
 
             def request_diff(
                 _checked: bool = False, change: FileChange = file_change
@@ -354,8 +354,7 @@ class CommitDetailsPanel(QWidget):
 
             diff_action.triggered.connect(request_diff)
             history_action.setToolTip(
-                "Показать коммиты, изменявшие этот файл, от выбранного коммита "
-                "по его ancestry."
+                tr('Показать коммиты, изменявшие этот файл, от выбранного коммита по его ancestry.')
             )
 
             def request_history(
@@ -374,10 +373,9 @@ class CommitDetailsPanel(QWidget):
         """
         self.search_button.setEnabled(enabled)
         self.search_button.setToolTip(
-            "Найти коммиты по тексту сообщения (subject и body) во всей "
-            "доступной истории: ветки, remote-tracking ветки, теги и HEAD."
+            tr('Найти коммиты по тексту сообщения (subject и body) во всей доступной истории: ветки, remote-tracking ветки, теги и HEAD.')
             if enabled
-            else "Репозиторий ещё не загружен."
+            else tr('Репозиторий ещё не загружен.')
         )
 
     @property
@@ -528,29 +526,17 @@ def _metadata_html(commit: Commit) -> str:
     message = html.escape(_full_message(commit)).replace("\n", "<br>")
     comparison = html.escape(_comparison_note(commit))
     return (
-        f"<p>{mono_span('Сообщение')}</p><p>{message}</p>"
-        f"<p>{comparison}</p>"
-        "<p>"
-        f"<b>Короткий hash:</b> {mono_span(commit.short_hash)}<br>"
-        f"<b>Полный hash:</b> {mono_span(commit.hash)}</p>"
-        "<p>"
-        f"<b>Автор:</b> {html.escape(commit.author_name)} "
-        f"&lt;{html.escape(commit.author_email)}&gt;<br>"
-        f"<b>Дата автора:</b> {html.escape(_format_datetime(commit.authored_at))}<br>"
-        f"<b>Committer:</b> {html.escape(commit.committer_name)} "
-        f"&lt;{html.escape(commit.committer_email)}&gt;<br>"
-        f"<b>Дата коммита:</b> {html.escape(_format_datetime(commit.committed_at))}<br>"
-        f"<b>Refs:</b> {html.escape(refs)}</p>"
+        tr('<p>{0}</p><p>{1}</p><p>{2}</p><p><b>Короткий hash:</b> {3}<br><b>Полный hash:</b> {4}</p><p><b>Автор:</b> {5} &lt;{6}&gt;<br><b>Дата автора:</b> {7}<br><b>Committer:</b> {8} &lt;{9}&gt;<br><b>Дата коммита:</b> {10}<br><b>Refs:</b> {11}</p>', mono_span(tr('Сообщение')), message, comparison, mono_span(commit.short_hash), mono_span(commit.hash), html.escape(commit.author_name), html.escape(commit.author_email), html.escape(_format_datetime(commit.authored_at)), html.escape(commit.committer_name), html.escape(commit.committer_email), html.escape(_format_datetime(commit.committed_at)), html.escape(refs))
     )
 
 
 def _comparison_note(commit: Commit) -> str:
     if commit.is_root:
-        return "Корневой коммит — изменения относительно пустого дерева."
+        return tr('Корневой коммит — изменения относительно пустого дерева.')
     parent = commit.parent_hashes[0][:7]
     if commit.is_merge:
-        return f"Merge-коммит — изменения относительно первого родителя {parent}."
-    return f"Изменения относительно родителя {parent}."
+        return tr('Merge-коммит — изменения относительно первого родителя {0}.', parent)
+    return tr('Изменения относительно родителя {0}.', parent)
 
 
 def _format_refs(refs: Sequence[str]) -> str:
@@ -582,7 +568,7 @@ def _file_display_path(file_change: FileChange) -> str:
 
 
 def _change_label(file_change: FileChange) -> str:
-    return _FILE_CHANGE_LABELS.get(file_change.change_type, file_change.change_type.value)
+    return tr(_FILE_CHANGE_LABELS.get(file_change.change_type, file_change.change_type.value))
 
 
 def _full_message(commit: Commit) -> str:

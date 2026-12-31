@@ -1,4 +1,5 @@
 """Filesystem-only validation of directory paths received by drag and drop."""
+from git_visualizer.localization import tr
 from pathlib import Path
 import os
 import stat
@@ -30,16 +31,16 @@ def validate_dropped_directory(raw: str) -> Path:
     try:
         path = Path(raw)
         if not raw or "\0" in raw or not path.is_absolute():
-            raise DroppedPathError(INVALID)
+            raise DroppedPathError(tr(INVALID))
         if not _local(path):
-            raise DroppedPathError(NETWORK)
+            raise DroppedPathError(tr(NETWORK))
         canonical = path.resolve(strict=True)
         if not _local(canonical):
-            raise DroppedPathError(NETWORK)
+            raise DroppedPathError(tr(NETWORK))
         if not stat.S_ISDIR(canonical.stat().st_mode):
-            raise DroppedPathError(FILE)
+            raise DroppedPathError(tr(FILE))
     except DroppedPathError:
         raise
     except (OSError, RuntimeError, ValueError):
-        raise DroppedPathError(MISSING) from None
+        raise DroppedPathError(tr(MISSING)) from None
     return canonical

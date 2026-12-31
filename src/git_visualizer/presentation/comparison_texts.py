@@ -5,6 +5,7 @@
 это A, а не родитель коммита: формулировки о родителе здесь не используются
 (ТЗ §39.4 п. 7).
 """
+from git_visualizer.localization import tr
 
 from git_visualizer.domain.enums import FileChangeType
 from git_visualizer.domain.models.branch import BranchTip
@@ -31,7 +32,7 @@ _BINARY_MARK = "—"
 
 def change_label(change_type: FileChangeType) -> str:
     """Русская подпись статуса файла."""
-    return CHANGE_LABELS.get(change_type, change_type.value)
+    return tr(CHANGE_LABELS.get(change_type, change_type.value))
 
 
 def display_path(change: FileChange | ChangedFile) -> str:
@@ -48,18 +49,15 @@ def format_comparison_summary(summary: DiffSummary) -> str:
     количество бинарных файлов показывается отдельным полем.
     """
     if summary.changed_files == 0:
-        return _EMPTY_COMPARISON_TEXT
+        return tr(_EMPTY_COMPARISON_TEXT)
     return (
-        f"Файлов: {summary.changed_files}. "
-        f"Добавлено строк: {summary.additions}. "
-        f"Удалено строк: {summary.deletions}. "
-        f"Бинарных файлов: {summary.binary_files}."
+        tr('Файлов: {0}. Добавлено строк: {1}. Удалено строк: {2}. Бинарных файлов: {3}.', summary.changed_files, summary.additions, summary.deletions, summary.binary_files)
     )
 
 
 def comparison_overlay_title() -> str:
     """Заголовок overlay сравнения: направление A → B."""
-    return "Сравнение коммитов A → B"
+    return tr('Сравнение коммитов A → B')
 
 
 def comparison_commit_text(role: str, commit: Commit | BranchTip) -> str:
@@ -82,7 +80,7 @@ def comparison_counts_text(compared: ComparedFile) -> tuple[str, str]:
 
 def comparison_binary_text(compared: ComparedFile) -> str:
     """Отдельная пометка бинарного файла в строке списка."""
-    return "да" if compared.is_binary else ""
+    return tr('да') if compared.is_binary else ""
 
 
 def comparison_diff_title(
@@ -100,8 +98,7 @@ def comparison_diff_title(
 def comparison_diff_base_text(base: Commit | BranchTip, target: Commit | BranchTip) -> str:
     """База сравнения A/B: A — основа, B — цель; без формулировок о родителе."""
     if isinstance(base, BranchTip) and isinstance(target, BranchTip):
-        return f"A → B: {base.ref_name} ({base.hash}) → {target.ref_name} ({target.hash}). OID зафиксированы."
+        return tr('A → B: {0} ({1}) → {2} ({3}). OID зафиксированы.', base.ref_name, base.hash, target.ref_name, target.hash)
     return (
-        f"A → B: показано изменение файла от {base.short_hash} "
-        f"к {target.short_hash}."
+        tr('A → B: показано изменение файла от {0} к {1}.', base.short_hash, target.short_hash)
     )

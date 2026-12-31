@@ -7,6 +7,7 @@
 """
 
 from __future__ import annotations
+from git_visualizer.localization import tr
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QWidget
@@ -35,10 +36,10 @@ class HistoryNoticeBar(QFrame):
         self._label.setObjectName("history_notice_label")
         self._label.setWordWrap(True)
 
-        self._button = QPushButton(_LOAD_MORE_TEXT, self)
+        self._button = QPushButton(tr(_LOAD_MORE_TEXT), self)
         self._button.setObjectName("history_load_more_button")
         self._button.setToolTip(
-            "Загрузить следующую страницу более старых коммитов"
+            tr('Загрузить следующую страницу более старых коммитов')
         )
         self._button.clicked.connect(self.load_more_requested)
 
@@ -66,17 +67,16 @@ class HistoryNoticeBar(QFrame):
     def show_truncated(self, shown_count: int) -> None:
         """Показывает, что загружены последние ``shown_count`` коммитов не все."""
         self._label.setText(
-            f"Показаны последние {shown_count} коммитов — в репозитории есть "
-            "более старая история."
+            tr('Показаны последние {0} коммитов — в репозитории есть более старая история.', shown_count)
         )
-        self._button.setText(_LOAD_MORE_TEXT)
+        self._button.setText(tr(_LOAD_MORE_TEXT))
         self._button.setEnabled(True)
         self.show()
 
     def show_loading(self) -> None:
         """Показывает загрузку страницы и не даёт нажать кнопку повторно."""
-        self._label.start_loading("Загрузка более старой истории…",
-                                  "Читаем более старую историю","Ждём ответ Git")
-        self._button.setText(_LOAD_MORE_TEXT)
+        self._label.start_loading(tr('Загрузка более старой истории…'),
+                                  tr('Читаем более старую историю'),tr('Ждём ответ Git'))
+        self._button.setText(tr(_LOAD_MORE_TEXT))
         self._button.setEnabled(False)
         self.show()

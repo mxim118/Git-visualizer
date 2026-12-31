@@ -1,5 +1,6 @@
 """Compact Windows main-window controls; dialogs keep their native frames."""
 from __future__ import annotations
+from git_visualizer.localization import tr
 
 import os
 import ctypes
@@ -82,9 +83,9 @@ class WindowChrome(QWidget):
         layout.setSpacing(0)
         self.buttons=[]
         for name,description,callback in (
-                ("minimize","Свернуть окно",host.showMinimized),
-                ("maximize","Развернуть окно",host.toggle_maximized),
-                ("close","Закрыть окно",host.close)):
+                ("minimize",tr('Свернуть окно'),host.showMinimized),
+                ("maximize",tr('Развернуть окно'),host.toggle_maximized),
+                ("close",tr('Закрыть окно'),host.close)):
             button=_ChromeButton(host,name,description,callback,self)
             layout.addWidget(button)
             self.buttons.append(button)
@@ -92,7 +93,7 @@ class WindowChrome(QWidget):
         self.refresh_appearance()
 
     def refresh_appearance(self):
-        action="Восстановить окно" if self.host.isMaximized() else "Развернуть окно"
+        action=tr('Восстановить окно') if self.host.isMaximized() else tr('Развернуть окно')
         self.buttons[1].setToolTip(action)
         self.buttons[1].setAccessibleName(action)
         for button in self.buttons:

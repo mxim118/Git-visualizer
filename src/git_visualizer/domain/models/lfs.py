@@ -1,4 +1,5 @@
 """Local Git LFS evidence. A payload digest is never a Git blob OID."""
+from git_visualizer.localization import tr
 from dataclasses import dataclass, field
 import re
 
@@ -23,10 +24,10 @@ def parse_pointer(raw):
     # The approved writer is for canonical v1 only; extension pointers
     # require different materialization semantics and must not be interpreted.
     if len(raw) > POINTER_LIMIT:
-        raise ProtectedFileError("Pointer превышает 1 КиБ.")
+        raise ProtectedFileError(tr('Pointer превышает 1 КиБ.'))
     match = _PATTERN.fullmatch(raw)
     if not match:
-        raise ProtectedFileError("Повреждённый или неподдерживаемый (расширенный) LFS pointer.")
+        raise ProtectedFileError(tr('Повреждённый или неподдерживаемый (расширенный) LFS pointer.'))
     return LFSPointer(oid=match[1].decode("ascii"), size=int(match[2]), raw=raw)
 
 

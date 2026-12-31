@@ -1,4 +1,5 @@
 """Bound the destructive scope of Reset without following worktree links."""
+from git_visualizer.localization import tr
 
 import hashlib
 import os
@@ -17,7 +18,7 @@ def reset_arguments(oid: str, mode: ResetMode) -> list[str]:
 
 
 def _unsafe():
-    return ValueError("Не удалось безопасно определить область сброса. Запись отменена.")
+    return ValueError(tr('Не удалось безопасно определить область сброса. Запись отменена.'))
 
 
 def records(raw, *, index):
@@ -47,7 +48,7 @@ def records(raw, *, index):
 def reset_evidence(root, run, oid, mode, timeout):
     validate_reset(oid, mode)
     if run(["cat-file", "-t", oid], timeout=timeout).stdout.rstrip("\n") != "commit":
-        raise ValueError("Цель сброса не является коммитом.")
+        raise ValueError(tr('Цель сброса не является коммитом.'))
     if mode is ResetMode.SOFT:
         return ""
     index_raw = run(["ls-files", "--stage", "-z"], timeout=timeout).stdout

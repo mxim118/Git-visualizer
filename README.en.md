@@ -4,12 +4,12 @@
 
 Git Visualizer is a Windows desktop Git client built with Python and PySide6. Its central surface is an interactive graph of the repository's actual commit history.
 
-**Source version: 1.1.0 (release candidate).** Published Windows installers are available on [Releases](https://github.com/mxim118/Git-visualizer/releases).
+**Source version: 1.1.1 (release candidate).** Published Windows installers are available on [Releases](https://github.com/mxim118/Git-visualizer/releases).
 
 ## Features
 
 - Full-size graph with cursor-centered zoom, panning, minimap, history paging and branch-route highlighting. Commit search, branch/tag labels, commit details and SHA copying.
-- Multiple repository tabs, recent and favorite repositories, light and dark themes, six accent colors.
+- Multiple repository tabs, recent and favorite repositories, light and dark themes, six accent colors, and English/Russian interface languages.
 - Changes view: staged/unstaged files, conflicts, diffs, file- and hunk-level stage/unstage, commit, amend and Stash.
 - Local/remote branches, tags, Clone/Init, Fetch/Pull/Push, tracking and ahead/behind, Git Identity.
 - Commit and branch comparison, commit tree, file history, Blame and side-by-side historical diff.
@@ -27,7 +27,7 @@ Requires Windows 10/11 x64 and separately installed [Git 2.23+](https://git-scm.
 
 1. Choose a published release on [Releases](https://github.com/mxim118/Git-visualizer/releases) and download its `GitVisualizer-Setup-<version>-x64.exe` asset.
 2. Run the installer and select the language, installation folder and shortcuts. The default per-user location is `%LOCALAPPDATA%\Programs\GitVisualizer`; administrator rights are not required.
-3. Launch Git Visualizer using its Start menu shortcut or `GitVisualizer.exe` in the installation folder.
+3. Launch Git Visualizer using its Start menu shortcut or `GitVisualizer.exe` in the installation folder. The default application language is Russian. For English, open «Настройки» (Settings) → «Внешний вид» (Appearance), choose English, save and restart when convenient.
 
 The installer is the only distribution asset. There is no ZIP or separate portable build. Git is not bundled. A Git tag or source archive is not an installer.
 
@@ -87,6 +87,10 @@ Use the full ISCC.exe path if it is not in PATH. PyInstaller creates `dist\GitVi
 - Saving a conflict file does not stage it. Conflicted/in-progress operations have their own guarded Continue/Skip/Abort routes.
 - Worktrees, Submodules, .gitignore, Config, LFS and Clone deliberately support constrained workflows. LFS restores only a single verified file from local cache, up to 256 MiB, without object downloads.
 - The graph represents loaded history; older commits can be paged in. Large diffs and search have documented limits. See the [user guide](USER_GUIDE.en.md#18-limitations) for details and recovery.
+
+## License
+
+[MIT](LICENSE), Copyright (c) 2026 Maxim Sumbaev. JetBrains Mono is distributed under the [SIL Open Font License](src/git_visualizer/assets/fonts/OFL.txt); Qt/PySide6 and other dependencies retain their respective licenses.
 
 ## Documentation
 

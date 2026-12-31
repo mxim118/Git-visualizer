@@ -1,4 +1,5 @@
 """Common protected-file evidence and lossless bounded UTF-8 codec."""
+from git_visualizer.localization import tr
 import codecs
 from dataclasses import dataclass, field
 
@@ -19,24 +20,24 @@ class WorktreeText:
     @classmethod
     def parse(cls, raw: bytes):
         if len(raw) > BYTE_LIMIT:
-            raise ProtectedFileError("Версия файла больше 1 МиБ.")
+            raise ProtectedFileError(tr('Версия файла больше 1 МиБ.'))
         if b"\x00" in raw:
-            raise ProtectedFileError("Двоичный файл: обнаружен NUL.")
+            raise ProtectedFileError(tr('Двоичный файл: обнаружен NUL.'))
         try:
             text = raw.decode("utf-8-sig", "strict")
         except UnicodeDecodeError as error:
-            raise ProtectedFileError("Требуется однозначный текст UTF-8.") from error
+            raise ProtectedFileError(tr('Требуется однозначный текст UTF-8.')) from error
         paired = text.count("\r\n")
         if text.count("\r") != paired or (paired and paired != text.count("\n")):
-            raise ProtectedFileError("Смешанные окончания строк или одиночный CR не поддерживаются.")
+            raise ProtectedFileError(tr('Смешанные окончания строк или одиночный CR не поддерживаются.'))
         text = text.replace("\r\n", "\n")
         if text.count("\n") + bool(text and not text.endswith("\n")) > LINE_LIMIT:
-            raise ProtectedFileError("Версия файла содержит более 20 000 строк.")
+            raise ProtectedFileError(tr('Версия файла содержит более 20 000 строк.'))
         return cls(text=text, bom=raw.startswith(codecs.BOM_UTF8), crlf=bool(paired))
 
     def encode(self, text: str) -> bytes:
         if len(text) > BYTE_LIMIT or "\r" in text:
-            raise ProtectedFileError("Результат слишком велик или содержит одиночный CR.")
+            raise ProtectedFileError(tr('Результат слишком велик или содержит одиночный CR.'))
         raw = (codecs.BOM_UTF8 if self.bom else b"") + (
             text.replace("\n", "\r\n") if self.crlf else text
         ).encode("utf-8", "strict")
@@ -46,8 +47,8 @@ class WorktreeText:
     @property
     def format_label(self):
         return " · ".join(("UTF-8 BOM" if self.bom else "UTF-8",
-                          "CRLF" if self.crlf else "LF" if "\n" in self.text else "без переноса",
-                          "есть конечный перенос" if self.text.endswith("\n") else "без конечного переноса"))
+                          "CRLF" if self.crlf else "LF" if "\n" in self.text else tr('без переноса'),
+                          tr('есть конечный перенос') if self.text.endswith("\n") else tr('без конечного переноса')))
 
 
 @dataclass(frozen=True, kw_only=True)

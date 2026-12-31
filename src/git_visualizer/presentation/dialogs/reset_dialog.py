@@ -1,4 +1,5 @@
 """Explicit mode and single-use confirmation for Reset."""
+from git_visualizer.localization import tr
 
 from git_visualizer.presentation.controllers.manual_action import dispatch_dialog_action
 from git_visualizer.presentation.widgets.action_feedback import show_action_feedback
@@ -18,7 +19,7 @@ from git_visualizer.presentation.error_texts import user_message
 
 def message(error):
     if isinstance(error, GitTimeoutError):
-        return "Превышено время ожидания Git"
+        return tr('Превышено время ожидания Git')
     return str(error) if type(error) is ValueError else user_message(error)
 
 
@@ -26,7 +27,7 @@ class ResetDialog(QDialog):
     def __init__(self, controller, view, oid, parent):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.setWindowTitle("Сброс текущей ветки")
+        self.setWindowTitle(tr('Сброс текущей ветки'))
         self.resize(650, 400)
         self.controller, self.view, self.oid = controller, view, oid
         self.preview = None
@@ -34,27 +35,27 @@ class ResetDialog(QDialog):
         self.notice = ""
         layout = dialog_layout(self)
         self.mode = QuietComboBox()
-        for title, mode in (("Выберите режим…", None), ("Soft", ResetMode.SOFT),
+        for title, mode in ((tr('Выберите режим…'), None), ("Soft", ResetMode.SOFT),
                             ("Mixed", ResetMode.MIXED), ("Hard", ResetMode.HARD)):
             self.mode.addItem(title, mode)
         layout.addWidget(self.mode)
         self.details = QPlainTextEdit()
         self.details.setReadOnly(True)
-        self.details.setPlainText(f"Цель: {oid}")
+        self.details.setPlainText(tr('Цель: {0}', oid))
         layout.addWidget(self.details)
         self.word = QLineEdit()
-        self.word.setPlaceholderText("Для Hard введите HARD")
+        self.word.setPlaceholderText(tr('Для Hard введите HARD'))
         self.word.setVisible(False)
         layout.addWidget(self.word)
-        self.status = QLabel("Выберите режим сброса.")
+        self.status = QLabel(tr('Выберите режим сброса.'))
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         buttons = QHBoxLayout()
-        self.retry = QPushButton("Обновить")
-        self.apply = QPushButton("Подтвердить…")
+        self.retry = QPushButton(tr('Обновить'))
+        self.apply = QPushButton(tr('Подтвердить…'))
         style_dialog_button(self.apply, role="danger")
-        self.cancel = QPushButton("Закрыть")
+        self.cancel = QPushButton(tr('Закрыть'))
         for button in (self.retry, self.apply, self.cancel):
             buttons.addWidget(button)
             button.setAutoDefault(False)
@@ -79,14 +80,14 @@ class ResetDialog(QDialog):
         mode = self.mode.currentData()
         self.word.setVisible(mode is ResetMode.HARD)
         self.update_buttons()
-        self.details.setPlainText(f"Цель: {self.oid}")
+        self.details.setPlainText(tr('Цель: {0}', self.oid))
         if self.controller.recovery_read_failed:
-            self.status.setText("Запись заблокирована. Обновите репозиторий.")
+            self.status.setText(tr('Запись заблокирована. Обновите репозиторий.'))
             return
         if self.controller.request_reset(self.view, mode):
-            self.status.setText("Загрузка…")
+            self.status.setText(tr('Загрузка…'))
         else:
-            self.status.setText("Выберите режим сброса.")
+            self.status.setText(tr('Выберите режим сброса.'))
 
     def ready(self, view, preview, error):
         if view != self.view:
@@ -94,21 +95,20 @@ class ResetDialog(QDialog):
         self.preview = preview
         if error:
             self.status.setText(message(error))
-            show_action_feedback(self, "Не удалось подготовить Reset", message(error))
+            show_action_feedback(self, tr('Не удалось подготовить Reset'), message(error))
         else:
             p = preview
             groups = (("Staged", [c.path for c in p.changes if c.is_staged]),
                       ("Unstaged", [c.path for c in p.changes if c.is_unstaged]),
                       ("Untracked", [c.path for c in p.changes if c.is_untracked]))
-            effects = {ResetMode.SOFT: "Индекс и рабочие файлы сохранятся.",
-                       ResetMode.MIXED: "Индекс заменится деревом цели. Рабочие файлы сохранятся.",
-                       ResetMode.HARD: "Индекс и рабочие файлы заменятся. Мешающие неотслеживаемые и игнорируемые файлы могут быть удалены."}
-            self.details.setPlainText(f"Ветка: {p.branch}\nHEAD: {p.head}\nЦель: {p.oid}\n"
+            effects = {ResetMode.SOFT: tr('Индекс и рабочие файлы сохранятся.'),
+                       ResetMode.MIXED: tr('Индекс заменится деревом цели. Рабочие файлы сохранятся.'),
+                       ResetMode.HARD: tr('Индекс и рабочие файлы заменятся. Мешающие неотслеживаемые и игнорируемые файлы могут быть удалены.')}
+            self.details.setPlainText(tr('Ветка: {0}\nHEAD: {1}\nЦель: {2}\n', p.branch, p.head, p.oid)
                 + "\n".join(f"{title} ({len(paths)}): " + ", ".join(paths) for title, paths in groups)
-                + "\n\n" + effects[p.mode] + "\nReflog не восстанавливает незакоммиченные данные. "
-                "Рабочие деревья подмодулей не изменяются.")
-            hint = ("Soft недоступен: цель совпадает с HEAD."
-                    if p.mode is ResetMode.SOFT and p.head == p.oid else "Проверьте данные перед подтверждением.")
+                + "\n\n" + effects[p.mode] + tr('\nReflog не восстанавливает незакоммиченные данные. Рабочие деревья подмодулей не изменяются.'))
+            hint = (tr('Soft недоступен: цель совпадает с HEAD.')
+                    if p.mode is ResetMode.SOFT and p.head == p.oid else tr('Проверьте данные перед подтверждением.'))
             self.status.setText((self.notice + " " + hint).strip())
             self.notice = ""
         self.update_buttons()
@@ -120,9 +120,8 @@ class ResetDialog(QDialog):
             and (p.mode is not ResetMode.HARD or self.word.text() == "HARD")))
 
     def confirm(self, p):
-        box = QMessageBox(QMessageBox.Icon.Warning, "Подтвердить сброс",
-                          f"Сбросить ветку {p.branch} с {p.head} на {p.oid}?\n"
-                          f"Режим: {p.mode.value.upper()}. Reflog не восстановит незакоммиченные данные.",
+        box = QMessageBox(QMessageBox.Icon.Warning, tr('Подтвердить сброс'),
+                          tr('Сбросить ветку {0} с {1} на {2}?\nРежим: {3}. Reflog не восстановит незакоммиченные данные.', p.branch, p.head, p.oid, p.mode.value.upper()),
                           QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel, self)
         box.setTextFormat(Qt.TextFormat.PlainText)
         style_dialog_button(box.button(QMessageBox.StandardButton.Ok), role="danger")
@@ -140,12 +139,12 @@ class ResetDialog(QDialog):
             return
         if self.controller.perform_reset(self.view, p, self.word.text()):
             self.writing = True
-            self.status.setText("Выполняется…")
+            self.status.setText(tr('Выполняется…'))
             for widget in (self.mode, self.retry, self.apply, self.cancel, self.word):
                 widget.setEnabled(False)
         else:
             self.load()
-            show_action_feedback(self, "Reset не начат", "Проверьте обновлённое состояние и подтвердите операцию заново.")
+            show_action_feedback(self, tr('Reset не начат'), tr('Проверьте обновлённое состояние и подтвердите операцию заново.'))
 
     def finished_write(self, view, err, read_err):
         if view != self.view:
@@ -157,26 +156,26 @@ class ResetDialog(QDialog):
             widget.setEnabled(True)
         self.update_buttons()
         if read_err:
-            prefix = message(err) if err else "Сброс выполнен."
-            self.status.setText(prefix + " Запись заблокирована до обновления. " + message(read_err))
-            show_action_feedback(self, "Не удалось проверить результат", self.status.text())
+            prefix = message(err) if err else tr('Сброс выполнен.')
+            self.status.setText(prefix + tr(' Запись заблокирована до обновления. ') + message(read_err))
+            show_action_feedback(self, tr('Не удалось проверить результат'), self.status.text())
         elif err:
             self.notice = message(err)
             self.load()
             self.status.setText(self.notice)
-            show_action_feedback(self, "Не удалось завершить Reset", self.notice)
+            show_action_feedback(self, tr('Не удалось завершить Reset'), self.notice)
         else:
-            self.status.setText("Сброс выполнен. Граф, изменения и журнал обновлены.")
+            self.status.setText(tr('Сброс выполнен. Граф, изменения и журнал обновлены.'))
 
     def reject(self):
         if not self.writing:
             super().reject()
         else:
-            show_action_feedback(self, "Окно нельзя закрыть", "Дождитесь завершения операции и обновления данных.")
+            show_action_feedback(self, tr('Окно нельзя закрыть'), tr('Дождитесь завершения операции и обновления данных.'))
 
     def closeEvent(self, event):
         if self.writing:
-            show_action_feedback(self, "Окно нельзя закрыть", "Дождитесь завершения операции и обновления данных.")
+            show_action_feedback(self, tr('Окно нельзя закрыть'), tr('Дождитесь завершения операции и обновления данных.'))
             event.ignore()
         else:
             super().closeEvent(event)

@@ -1,4 +1,5 @@
 """Resolve only unambiguous upstreams and validate Git's exact porcelain record."""
+from git_visualizer.localization import tr
 
 import hashlib
 
@@ -8,8 +9,7 @@ from .git_errors import GitCommandError, GitOutputParseError
 
 
 def unavailable():
-    return ValueError("Нужен однозначный upstream именованного remote с одной целью отправки. "
-                      "Проверьте настройки и при необходимости выполните Fetch вручную.")
+    return ValueError(tr('Нужен однозначный upstream именованного remote с одной целью отправки. Проверьте настройки и при необходимости выполните Fetch вручную.'))
 
 
 def push_arguments(remote, branch, source_oid, expected_oid):
@@ -35,7 +35,7 @@ def parse_outcome(output, source_oid, target, command=()):
                 return LeasePushOutcome.UPDATED
             if fields[0] == "=":
                 return LeasePushOutcome.UP_TO_DATE
-    raise GitOutputParseError("Не удалось подтвердить результат отправки.", command=command)
+    raise GitOutputParseError(tr('Не удалось подтвердить результат отправки.'), command=command)
 
 
 def _values(run, args, timeout):

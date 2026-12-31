@@ -15,6 +15,7 @@
 обновились remote-tracking refs), поэтому Presentation переоткрывает репозиторий
 и заново загружает историю/граф/ветки/Changes.
 """
+from git_visualizer.localization import tr
 
 import re
 from collections.abc import Callable
@@ -418,28 +419,27 @@ class RemoteService:
     def prepare_lease(self, repository: Repository, current_ref: str) -> LeasePreview:
         if (not isinstance(current_ref, str) or not current_ref.startswith("refs/heads/")
                 or not valid_ref_part(current_ref[len("refs/heads/"):])):
-            raise ValueError("Выберите текущую локальную ветку.")
+            raise ValueError(tr('Выберите текущую локальную ветку.'))
         snap = GitOperationService(self._git_repository_factory).get_snapshot(repository)
         if snap.state:
             raise OperationWriteBlockedError(snap.state)
         if any(c.is_conflicted for c in snap.changes):
-            raise ValueError("Сначала разрешите конфликты.")
+            raise ValueError(tr('Сначала разрешите конфликты.'))
         git = self._git_repository_factory(repository.path)
         branch, head = git.get_current_branch(), git.get_head_commit()
         if not branch or current_ref != "refs/heads/" + branch or not head:
-            raise ValueError("Текущая ветка или HEAD изменились. Обновите состояние.")
+            raise ValueError(tr('Текущая ветка или HEAD изменились. Обновите состояние.'))
         preview = git.read_lease_preview(current=branch,source_oid=head,timeout=self._timeout)
         if git.get_current_branch() != branch or git.get_head_commit() != head:
-            raise ValueError("HEAD изменился во время чтения. Отправка не начата.")
+            raise ValueError(tr('HEAD изменился во время чтения. Отправка не начата.'))
         return preview
 
     def send_lease(self, repository: Repository, expected: LeasePreview, *, typed_branch: str) -> LeasePushOutcome:
         if typed_branch != expected.branch:
-            raise ValueError("Введите точное имя целевой ветки.")
+            raise ValueError(tr('Введите точное имя целевой ветки.'))
         live = self.prepare_lease(repository, "refs/heads/" + expected.current)
         if live != expected:
-            raise ValueError("HEAD, tracking ref или конфигурация изменились. Отправка не начата. "
-                             "Заново откройте предпросмотр после проверки истории.")
+            raise ValueError(tr('HEAD, tracking ref или конфигурация изменились. Отправка не начата. Заново откройте предпросмотр после проверки истории.'))
         # Pass only the originally confirmed values, never a refreshed expectation.
         git = self._git_repository_factory(repository.path)
         return git.push_with_lease(remote=expected.remote,branch=expected.branch,

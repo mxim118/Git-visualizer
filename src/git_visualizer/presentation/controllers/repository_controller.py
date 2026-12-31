@@ -8,6 +8,7 @@ Application Services.
 """
 
 from __future__ import annotations
+from git_visualizer.localization import tr
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -668,7 +669,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, Wo
         task.failed.connect(self.git_environment_failed)
 
     def _begin_repository_session(self) -> int:
-        self.cancel_pending_remote("Репозиторий изменился.")
+        self.cancel_pending_remote(tr('Репозиторий изменился.'))
         self.close_branch_review(self._branch_review_view)
         self.close_reset(self._reset_view)
         self.close_reflog(self._reflog_view)
@@ -2825,7 +2826,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, Wo
         for blocker in blockers:
             blocker.finished.connect(partial(self._resume_remote_request, request))
             blocker.failed.connect(lambda _failure, r=request: self._cancel_if_pending(
-                r, "Локальное обновление завершилось ошибкой. Повторите действие."))
+                r, tr('Локальное обновление завершилось ошибкой. Повторите действие.')))
         self._remote_wait_timer.start(REMOTE_READ_WAIT_MS)
         self.remote_operation_waiting.emit(context)
         return True
@@ -2839,12 +2840,12 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, Wo
         if scope is not None and repository is not None:
             blockers = scope.blocking_tasks(self._write_key(repository))
             if blockers and all(not t.writing and t.name == "local-refresh" for t in blockers):
-                return "Идёт локальное обновление. Дождитесь его окончания и повторите действие."
+                return tr('Идёт локальное обновление. Дождитесь его окончания и повторите действие.')
             if blockers and not any(
                 t.name == "auto-fetch" or (t.name.startswith("remote-") and not t.name.startswith("remote-config-"))
                 for t in blockers):
-                return "Другая операция Git уже выполняется. Дождитесь её окончания."
-        return "Другая сетевая операция уже выполняется…"
+                return tr('Другая операция Git уже выполняется. Дождитесь её окончания.')
+        return tr('Другая сетевая операция уже выполняется…')
 
     def cancel_pending_remote(self, reason: str) -> None:
         if self._remote_permit is not None:
@@ -2861,7 +2862,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, Wo
             self.cancel_pending_remote(reason)
 
     def _expire_remote_request(self) -> None:
-        self.cancel_pending_remote("Не удалось дождаться локального обновления за 12 секунд. Повторите действие.")
+        self.cancel_pending_remote(tr('Не удалось дождаться локального обновления за 12 секунд. Повторите действие.'))
 
     def _resume_remote_request(self, request: PendingRemoteRequest) -> None:
         if self._pending_remote is not request:
@@ -2873,12 +2874,12 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, Wo
                 or baseline.repository != request.repository
                 or baseline.remote_request_fingerprint != request.fingerprint
                 or self._operation_state is not None):
-            self.cancel_pending_remote(_REMOTE_STALE_TEXT)
+            self.cancel_pending_remote(tr(_REMOTE_STALE_TEXT))
             return
         # If something else acquired the guard, never keep waiting or silently
         # send after another operation. Current readers were selected at click.
         if scope.blocking_tasks(self._write_key(request.repository)):
-            self.cancel_pending_remote("Другая операция Git заняла репозиторий. Повторите действие.")
+            self.cancel_pending_remote(tr('Другая операция Git заняла репозиторий. Повторите действие.'))
             return
 
         def verify_before_transport(preflight_branch: str | None):
@@ -2886,17 +2887,17 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, Wo
             # explicit refspec. Even a transient switch followed by restoration
             # of HEAD must never send a different captured branch.
             if preflight_branch is not None and preflight_branch != request.repository.current_branch:
-                raise RemoteRequestCancelled(_REMOTE_STALE_TEXT)
+                raise RemoteRequestCancelled(tr(_REMOTE_STALE_TEXT))
             if not request.permit.is_set() or monotonic() >= request.deadline:
-                raise RemoteRequestCancelled("Запрос отменён либо истекло время ожидания. Повторите действие.")
+                raise RemoteRequestCancelled(tr('Запрос отменён либо истекло время ожидания. Повторите действие.'))
             # Repeat physical identity and operation guards after the service's
             # local preflight, immediately before the network command.
             self._repository_service.verify_location(request.location)
             self._operation_service.ensure_writes_allowed(request.repository)
             if not self._remote_service.request_matches(request.repository, request.fingerprint):
-                raise RemoteRequestCancelled(_REMOTE_STALE_TEXT)
+                raise RemoteRequestCancelled(tr(_REMOTE_STALE_TEXT))
             if not request.permit.claim(request.deadline):
-                raise RemoteRequestCancelled("Запрос отменён либо истекло время ожидания. Повторите действие.")
+                raise RemoteRequestCancelled(tr('Запрос отменён либо истекло время ожидания. Повторите действие.'))
 
         def guarded():
             return request.work(before_transport=verify_before_transport)
@@ -2907,7 +2908,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, Wo
                                             permit=request.permit):
             request.permit.clear()
             self._remote_permit = None
-            self.remote_operation_cancelled.emit("Другая операция Git заняла репозиторий. Повторите действие.")
+            self.remote_operation_cancelled.emit(tr('Другая операция Git заняла репозиторий. Повторите действие.'))
 
     def _start_remote_operation(self, repository: Repository, context: RemoteOperationContext,
                                 work: Callable[[], object], *, permit: RemoteRequestPermit | None = None) -> bool:
@@ -3373,7 +3374,7 @@ class RepositoryController(ResetFlow, RebaseFlow, TreeFlow, SnapshotFileFlow, Wo
         if not self._load_workspace():
             # Refused submission must take the same visible failure/retry path
             # as a worker failure, not leave the initial launcher pending forever.
-            error = RuntimeError("Не удалось запустить загрузку истории. Повторите открытие.")
+            error = RuntimeError(tr('Не удалось запустить загрузку истории. Повторите открытие.'))
             self.load_failed.emit(TaskFailure(message=str(error),technical_details=str(error),traceback_text="",exception=error))
 
     def _handle_init_failed(self, session: int, failure: TaskFailure) -> None:

@@ -1,4 +1,5 @@
 """LF-protocol parser for git blame --line-porcelain."""
+from git_visualizer.localization import tr
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 import re
@@ -18,11 +19,11 @@ _REQUIRED = {b"author", b"author-time", b"author-tz", b"summary"}
 def blame_arguments(commit_hash, path):
     require_oid(commit_hash)
     if not isinstance(path, str):
-        raise ValueError("Недопустимый путь файла.")
+        raise ValueError(tr('Недопустимый путь файла.'))
     try:
         parts=tuple(path.encode("utf-8", errors="strict").split(b"/"))
     except UnicodeError:
-        raise ValueError("Путь файла не представим в UTF-8.") from None
+        raise ValueError(tr('Путь файла не представим в UTF-8.')) from None
     validate_snapshot_path(parts)
     return ["--literal-pathspecs", "-c", "core.quotePath=false", "blame",
             "--no-textconv", "--line-porcelain", "--encoding=UTF-8", commit_hash, "--", path]

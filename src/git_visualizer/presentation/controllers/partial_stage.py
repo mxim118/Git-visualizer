@@ -11,6 +11,7 @@
 """
 
 from __future__ import annotations
+from git_visualizer.localization import tr
 
 from dataclasses import dataclass
 
@@ -97,7 +98,7 @@ class PartialStageController(QObject):
                     partial_unavailable_text(UNSUPPORTED_RENAME_OR_COPY)
                 )
             else:
-                self._panel.show_unavailable(NO_HUNKS_TEXT)
+                self._panel.show_unavailable(tr(NO_HUNKS_TEXT))
             return
         self._panel.show_file_diff(diff.partial, staged=staged)
 

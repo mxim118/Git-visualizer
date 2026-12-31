@@ -13,6 +13,7 @@ Application Services.
 """
 
 from __future__ import annotations
+from git_visualizer.localization import tr
 
 from git_visualizer.presentation.theme import toned_style
 from git_visualizer.presentation.widgets.window_style import style_card, style_backdrop, card_layout
@@ -60,14 +61,13 @@ class CommitOverlay(QWidget):
         self.card.setFixedWidth(_CARD_WIDTH)
         self.card.setMinimumHeight(_CARD_MIN_HEIGHT)
 
-        self.title_label = QLabel("Новый коммит", self.card)
+        self.title_label = QLabel(tr('Новый коммит'), self.card)
         self.title_label.setObjectName("commit_overlay_title")
         self.title_label.setProperty("typographyRole", "heading")
         self.title_label.setStyleSheet("font-weight: 600; font-size: 14px;")
 
         self.warning_label = QLabel(
-            "Hash коммита изменится. Другие ссылки (refs) и удалённый репозиторий "
-            "продолжат указывать на старый коммит. Сервер может отклонить обычный Push.",
+            tr('Hash коммита изменится. Другие ссылки (refs) и удалённый репозиторий продолжат указывать на старый коммит. Сервер может отклонить обычный Push.'),
             self.card,
         )
         self.warning_label.setObjectName("commit_overlay_amend_warning")
@@ -82,8 +82,8 @@ class CommitOverlay(QWidget):
 
         self.message_edit = QPlainTextEdit(self.card)
         self.message_edit.setObjectName("commit_overlay_message")
-        self.message_edit.setPlaceholderText("Сообщение коммита")
-        self.message_edit.setAccessibleName("Сообщение коммита")
+        self.message_edit.setPlaceholderText(tr('Сообщение коммита'))
+        self.message_edit.setAccessibleName(tr('Сообщение коммита'))
         self.message_edit.setMinimumHeight(110)
         self.message_edit.textChanged.connect(self._update_state)
 
@@ -144,12 +144,12 @@ class CommitOverlay(QWidget):
         self._busy = False
         is_amend = amend is not None
         self.title_label.setText(
-            "Изменить последний коммит (Amend)" if is_amend else "Новый коммит"
+            tr('Изменить последний коммит (Amend)') if is_amend else tr('Новый коммит')
         )
         self.warning_label.setVisible(is_amend)
-        self.cancel_button.setText("Отмена" if is_amend else "Cancel")
+        self.cancel_button.setText(tr('Отмена') if is_amend else "Cancel")
         self.cancel_button.setDefault(is_amend)
-        self.commit_button.setText("Подтвердить Amend" if is_amend else "Commit")
+        self.commit_button.setText(tr('Подтвердить Amend') if is_amend else "Commit")
         if amend is not None:
             self.message_edit.setPlainText(amend.message)
             # Qt нормализует переводы строк. При отсутствии правок отдаём исходный текст.
@@ -221,32 +221,31 @@ class CommitOverlay(QWidget):
         self.commit_button.setEnabled(enabled)
 
         if is_amend:
-            hint = f"Файлов в Staged: {self._staged_count}."
+            hint = tr('Файлов в Staged: {0}.', self._staged_count)
             if self._busy:
-                hint += " Изменение коммита…"
+                hint += tr(' Изменение коммита…')
             elif self._amend_blocked:
-                hint += " Завершите Git-операцию и устраните конфликты."
+                hint += tr(' Завершите Git-операцию и устраните конфликты.')
             elif not has_message:
-                hint += " Введите сообщение коммита."
+                hint += tr(' Введите сообщение коммита.')
             elif not has_staged and not message_changed:
-                hint += " Измените сообщение или добавьте файлы в индекс."
+                hint += tr(' Измените сообщение или добавьте файлы в индекс.')
         elif self._busy:
-            hint = "Создание коммита…"
+            hint = tr('Создание коммита…')
         elif not has_staged:
-            hint = "Нет staged-изменений: добавьте файлы в индекс."
+            hint = tr('Нет staged-изменений: добавьте файлы в индекс.')
         elif not has_message:
-            hint = "Введите сообщение коммита."
+            hint = tr('Введите сообщение коммита.')
         else:
             hint = (
-                "В коммит войдут только файлы из Staged "
-                f"({self._staged_count})."
+                tr('В коммит войдут только файлы из Staged ({0}).', self._staged_count)
             )
         self.hint_label.setText(hint)
         toned_style(self.hint_label,
             f"color: {_INFO_COLOR if enabled else _REASON_COLOR};"
         )
         self.commit_button.setToolTip(
-            "Создать коммит только из файлов в Staged" if enabled and not is_amend else hint
+            tr('Создать коммит только из файлов в Staged') if enabled and not is_amend else hint
         )
 
     def _submit(self) -> None:

@@ -5,6 +5,7 @@ diff Application заранее обрезает текст и выставля�
 """
 
 from __future__ import annotations
+from git_visualizer.localization import tr, translated_static
 
 from git_visualizer.presentation.theme import toned_style
 from git_visualizer.presentation.widgets.shimmer_label import ShimmerLabel
@@ -213,9 +214,9 @@ class DiffView(QWidget):
         self.mode_bar = QWidget()
         mode = QHBoxLayout(self.mode_bar)
         mode.setContentsMargins(0, 0, 0, 0)
-        self.unified_button = QPushButton("Единый")
+        self.unified_button = QPushButton(tr('Единый'))
         self.unified_button.setObjectName("diff_mode_unified")
-        self.side_button = QPushButton("Рядом")
+        self.side_button = QPushButton(tr('Рядом'))
         self.side_button.setObjectName("diff_mode_side_by_side")
         self.unified_button.setCheckable(True)
         self.side_button.setCheckable(True)
@@ -273,18 +274,18 @@ class DiffView(QWidget):
         if pair is not None:
             self.mode_bar.show()
             self.side_button.setEnabled(pair.reason is None and bool(pair.rows))
-            self.side_reason.setText("" if pair.reason is None else REASONS.get(pair.reason, "Режим недоступен."))
+            self.side_reason.setText("" if pair.reason is None else translated_static(REASONS).get(pair.reason, tr('Режим недоступен.')))
         self.header_label.setText(title)
         self.base_label.setText(base_text)
         self.notice_label.setVisible(diff.is_truncated)
         if diff.is_truncated:
-            self.notice_label.setText(_TRUNCATED_TEXT)
+            self.notice_label.setText(tr(_TRUNCATED_TEXT))
 
         if diff.is_binary:
-            self._show_message(_BINARY_DIFF_TEXT)
+            self._show_message(tr(_BINARY_DIFF_TEXT))
             return
         if not diff.text.strip():
-            self._show_message("Diff превышает предел чтения; текст не получен." if diff.is_truncated else _EMPTY_DIFF_TEXT)
+            self._show_message(tr('Diff превышает предел чтения; текст не получен.') if diff.is_truncated else tr(_EMPTY_DIFF_TEXT))
             return
 
         self.editor.setPlainText(diff.text)
@@ -337,8 +338,8 @@ class DiffView(QWidget):
         if self._last_diff is not None and self._last_diff.side_by_side is not None:
             self.clear()
 
-    def clear(self, message: str = "Выберите файл, чтобы увидеть diff.") -> None:
-        self.show_message(message)
+    def clear(self, message: str | None = None) -> None:
+        self.show_message(tr("Выберите файл, чтобы увидеть diff.") if message is None else message)
 
     def _show_message(self, message: str) -> None:
         self.message_label.setText(message)

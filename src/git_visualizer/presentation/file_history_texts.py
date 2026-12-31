@@ -8,6 +8,7 @@ subject, статус и путь в соответствующей версии
 """
 
 from __future__ import annotations
+from git_visualizer.localization import tr
 
 from datetime import datetime
 
@@ -26,23 +27,23 @@ NO_DIFF_FOR_MERGE_TEXT = (
 
 def file_history_overlay_title() -> str:
     """Заголовок окна истории файла."""
-    return "История файла"
+    return tr('История файла')
 
 
 def file_history_path_text(path: str) -> str:
     """Строка с путём файла, для которого запрошена история."""
-    return f"Файл: {path}"
+    return tr('Файл: {0}', path)
 
 
 def file_history_start_text(commit: Commit) -> str:
     """Стартовый коммит истории: короткий hash и subject."""
-    return f"Стартовый коммит: {commit.short_hash} — {commit.subject}"
+    return tr('Стартовый коммит: {0} — {1}', commit.short_hash, commit.subject)
 
 
 def file_history_status_text(entry: FileHistoryEntry) -> str:
     """Статус изменения записи; без изменения — «изменение при слиянии»."""
     if entry.change_type is None:
-        return MERGE_CHANGE_TEXT
+        return tr(MERGE_CHANGE_TEXT)
     return change_label(entry.change_type)
 
 
@@ -60,4 +61,4 @@ def file_history_date_text(value: datetime) -> str:
 
 def file_history_count_text(count: int) -> str:
     """Строка о количестве загруженных записей."""
-    return f"Записей: {count}"
+    return tr('Записей: {0}', count)

@@ -3,6 +3,7 @@
 No full config, origin path, arbitrary value, include file bytes or secret is
 returned. The app lock protects participating worktrees, not external Git.
 """
+from git_visualizer.localization import tr
 import hashlib
 from pathlib import Path
 import re
@@ -35,11 +36,11 @@ def parse_values(result):
     """Distinguish rc=1/missing from rc=0/empty string and strict NUL rows."""
     raw = result.stdout
     if len(raw) > LIMIT:
-        refuse("Превышен предел 32 КиБ вывода Git Config.")
+        refuse(tr('Превышен предел 32 КиБ вывода Git Config.'))
     if result.returncode == 1 and not raw and not result.stderr:
         return ()
     if result.returncode != 0 or result.stderr or not raw or not raw.endswith(b"\0"):
-        refuse("Не удалось однозначно прочитать разрешённые значения Git Config.")
+        refuse(tr('Не удалось однозначно прочитать разрешённые значения Git Config.'))
     return tuple(raw[:-1].split(b"\0"))
 
 
@@ -69,12 +70,12 @@ def parse_row(key, local_result, effective_all, effective_get):
     local, effective, last = map(parse_values, (local_result, effective_all, effective_get))
     if (len(last) > 1 or bool(effective) != bool(last)
             or effective and effective[-1] != last[0]):
-        refuse("Эффективное значение изменилось во время чтения. Перечитайте Git Config.")
+        refuse(tr('Эффективное значение изменилось во время чтения. Перечитайте Git Config.'))
     # Effective includes the exact local key; an impossible difference is
     # uncertainty rather than an invented scope or fallback.
     remaining = iter(effective)
     if not all(any(item == expected for item in remaining) for expected in local):
-        refuse("Не подтверждён источник эффективного Git Config.")
+        refuse(tr('Не подтверждён источник эффективного Git Config.'))
     return ConfigRow(key=key, local=observation(key, local, local=True),
                      effective=observation(key, effective, local=False))
 
@@ -82,7 +83,7 @@ def parse_row(key, local_result, effective_all, effective_get):
 def _remain(deadline):
     remaining = deadline - monotonic()
     if remaining <= 0:
-        refuse("Истёк общий предел времени Git Config (30 с).")
+        refuse(tr('Истёк общий предел времени Git Config (30 с).'))
     return remaining
 
 
@@ -110,21 +111,21 @@ class GitConfigStorage:
 
     def _physical(self, location, deadline):
         if self._location(deadline) != location or location.worktree.path != self.path.resolve(strict=True):
-            refuse(_STALE)
+            refuse(tr(_STALE))
         for directory in (location.worktree, location.git_dir, location.common_dir):
             if directory.path.drive.startswith("\\\\") or _chain(directory.path) != directory:
-                refuse(_UNSAFE)
+                refuse(tr(_UNSAFE))
         # rev-parse confirms the path selected by Git. No --file write to an
         # arbitrary caller path or to config.worktree, no read of file bytes.
         actual = self._raw(["rev-parse", "--git-path", "config"], deadline, limit=65536).stdout
         if not actual.endswith(b"\n") or b"\n" in actual[:-1] or b"\0" in actual:
-            refuse(_UNSAFE)
+            refuse(tr(_UNSAFE))
         value = actual[:-1].removesuffix(b"\r").decode("utf-8", "strict")
         if not value or any(ord(c) < 32 for c in value):
-            refuse(_UNSAFE)
+            refuse(tr(_UNSAFE))
         expected = location.common_dir.path / "config"
         if _path_key(_link_path(self.path, value)) != _path_key(expected):
-            refuse(_UNSAFE)
+            refuse(tr(_UNSAFE))
         return expected
 
     @staticmethod
@@ -144,7 +145,7 @@ class GitConfigStorage:
         local_environment()
         source = self._location(deadline)
         if expected_location is not None and source != expected_location:
-            refuse(_STALE)
+            refuse(tr(_STALE))
         config = self._physical(source, deadline)
         stamp, locked = self._file_state(config)
         rows = []
@@ -158,10 +159,10 @@ class GitConfigStorage:
                                  deadline, check=False)
             output_size += sum(len(x.stdout) for x in (local, all_values, effective))
             if output_size > LIMIT:
-                refuse("Превышен суммарный предел 32 КиБ Git Config.")
+                refuse(tr('Превышен суммарный предел 32 КиБ Git Config.'))
             rows.append(parse_row(key, local, all_values, effective))
         if self._physical(source, deadline) != config or self._file_state(config) != (stamp, locked):
-            refuse(_STALE)
+            refuse(tr(_STALE))
         return ConfigSnapshot(source=source, rows=tuple(rows), config_stamp=stamp, locked=locked)
 
     def read(self, *, timeout=30, expected_location=None):
@@ -172,12 +173,12 @@ class GitConfigStorage:
             if isinstance(error, ConfigRefusal):
                 raise
             if isinstance(error, GitEnvironmentUnverified):
-                raise ConfigRefusal(_ENVIRONMENT) from None
+                raise ConfigRefusal(tr(_ENVIRONMENT)) from None
             if isinstance(error, GitTimeoutError):
-                raise ConfigRefusal("Истёк общий предел времени Git Config (30 с).") from None
+                raise ConfigRefusal(tr('Истёк общий предел времени Git Config (30 с).')) from None
             if isinstance(error, GitReadLimitError):
-                raise ConfigRefusal("Превышен предел вывода Git Config; снимок не подтверждён.") from None
-            raise ConfigRefusal(_UNSAFE) from None
+                raise ConfigRefusal(tr('Превышен предел вывода Git Config; снимок не подтверждён.')) from None
+            raise ConfigRefusal(tr(_UNSAFE)) from None
 
     def apply(self, plan, *, timeout=30, pre_write_check=None):
         row = validate_plan(plan)  # Reject forged keys/values before any command.
@@ -186,17 +187,17 @@ class GitConfigStorage:
         try:
             live = self._read(deadline, expected_location=source)
             if live.locked:
-                return ConfigApplyResult(snapshot=live, verified=False, message=_LOCKED)
+                return ConfigApplyResult(snapshot=live, verified=False, message=tr(_LOCKED))
             if live != plan.snapshot:
-                return ConfigApplyResult(snapshot=live, verified=False, message=_STALE)
+                return ConfigApplyResult(snapshot=live, verified=False, message=tr(_STALE))
             if plan.value is not None and row.local.value == plan.value and row.local.kind is ConfigKind.VALID:
-                return ConfigApplyResult(snapshot=live, verified=True, message="Локальное значение уже установлено. Записи не было.")
+                return ConfigApplyResult(snapshot=live, verified=True, message=tr('Локальное значение уже установлено. Записи не было.'))
             config = self._physical(source, deadline)
             if self._file_state(config) != (live.config_stamp, False):
-                refuse(_STALE)
+                refuse(tr(_STALE))
         except (OSError, ValueError, UnicodeError, GitError) as error:
             reason = (str(error) if isinstance(error, ConfigRefusal) else
-                      _ENVIRONMENT if isinstance(error, GitEnvironmentUnverified) else _UNSAFE)
+                      tr(_ENVIRONMENT) if isinstance(error, GitEnvironmentUnverified) else tr(_UNSAFE))
             return ConfigApplyResult(snapshot=None, verified=False, message=reason)
 
         # The common-dir reservation is held by Presentation across read,
@@ -219,13 +220,13 @@ class GitConfigStorage:
         try:
             after = self._read(deadline, expected_location=source)
         except (OSError, ValueError, UnicodeError, GitError):
-            return ConfigApplyResult(snapshot=None, verified=False, message=_UNCONFIRMED, writer_attempted=True)
+            return ConfigApplyResult(snapshot=None, verified=False, message=tr(_UNCONFIRMED), writer_attempted=True)
         target = after.row(plan.key).local
         expected = (target.kind is ConfigKind.ABSENT if plan.value is None else
                     target.kind is ConfigKind.VALID and target.value == plan.value and target.count == 1)
         other = all(after.row(k).local == live.row(k).local and after.row(k).effective == live.row(k).effective
                     for k in ConfigKey if k is not plan.key)
         if not writer_ok or not expected or not other or after.locked:
-            return ConfigApplyResult(snapshot=after, verified=False, message=_LOCKED if after.locked else _UNCONFIRMED, writer_attempted=True)
+            return ConfigApplyResult(snapshot=after, verified=False, message=tr(_LOCKED) if after.locked else tr(_UNCONFIRMED), writer_attempted=True)
         return ConfigApplyResult(snapshot=after, verified=True,
-                                 message="Локальное значение сохранено. Эффективное значение перечитано.", writer_attempted=True)
+                                 message=tr('Локальное значение сохранено. Эффективное значение перечитано.'), writer_attempted=True)

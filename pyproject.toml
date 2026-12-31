@@ -1,13 +1,15 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "git-visualizer"
-version = "1.1.0"
+version = "1.1.1"
 description = "Desktop Git client with an interactive commit graph"
 readme = "README.md"
 requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = [
     # Essentials содержит QtCore/QtGui/QtWidgets — этого достаточно для проекта.
     # Метапакет PySide6 дополнительно тянет Addons и WebEngine (сотни МБ), они не нужны.
@@ -27,7 +29,7 @@ git-visualizer = "git_visualizer.main:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-git_visualizer = ["assets/GitVisualizer.ico", "assets/fonts/*.ttf", "assets/fonts/OFL.txt"]
+git_visualizer = ["assets/GitVisualizer.ico", "assets/fonts/*.ttf", "assets/fonts/OFL.txt", "assets/translations/*.ts", "assets/translations/*.qm"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

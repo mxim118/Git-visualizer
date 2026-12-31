@@ -7,6 +7,7 @@
 """
 
 from __future__ import annotations
+from git_visualizer.localization import tr
 
 from git_visualizer.presentation.theme import toned_style
 
@@ -39,28 +40,28 @@ class CreateBranchDialog(QDialog):
         super().__init__(parent)
         self._commit = commit
         self.setObjectName("create_branch_dialog")
-        self.setWindowTitle("Новая ветка")
+        self.setWindowTitle(tr('Новая ветка'))
         self.setModal(True)
         self.setMinimumWidth(480)
 
-        title = QLabel("Имя новой ветки", self)
+        title = QLabel(tr('Имя новой ветки'), self)
         title.setObjectName("create_branch_title")
         title.setProperty("typographyRole", "heading")
         title.setStyleSheet("font-size: 16px; font-weight: 600;")
 
         self.name_edit = QLineEdit(self)
         self.name_edit.setObjectName("create_branch_name_edit")
-        self.name_edit.setPlaceholderText("Например, feature/new")
-        self.name_edit.setAccessibleName("Имя новой ветки")
+        self.name_edit.setPlaceholderText(tr('Например, feature/new'))
+        self.name_edit.setAccessibleName(tr('Имя новой ветки'))
         self.name_edit.setMaxLength(255)
 
         self.from_commit_checkbox = QuietCheckBox(
-            "Создать от выбранного коммита", self
+            tr('Создать от выбранного коммита'), self
         )
         self.from_commit_checkbox.setObjectName("create_branch_from_commit")
         if commit is not None:
             self.from_commit_checkbox.setText(
-                f"Создать от коммита {commit.short_hash}"
+                tr('Создать от коммита {0}', commit.short_hash)
             )
             self.from_commit_checkbox.setToolTip(
                 f"{commit.hash}\n{commit.subject}"
@@ -68,7 +69,7 @@ class CreateBranchDialog(QDialog):
         else:
             self.from_commit_checkbox.setEnabled(False)
             self.from_commit_checkbox.setToolTip(
-                "Сначала выберите коммит в графе истории."
+                tr('Сначала выберите коммит в графе истории.')
             )
 
         self.hint_label = QLabel(self)
@@ -86,9 +87,9 @@ class CreateBranchDialog(QDialog):
             QDialogButtonBox.StandardButton.Save
         )
         style_dialog_button(self.create_button, role="primary")
-        self.create_button.setText("Создать")
+        self.create_button.setText(tr('Создать'))
         self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(
-            "Отмена"
+            tr('Отмена')
         )
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
@@ -124,23 +125,19 @@ class CreateBranchDialog(QDialog):
 
     def _update_hint(self, *_args: object) -> None:
         safety = (
-            "Незакоммиченные изменения не удаляются: при конфликте Git "
-            "откажет в создании ветки."
+            tr('Незакоммиченные изменения не удаляются: при конфликте Git откажет в создании ветки.')
         )
         if self._commit is None:
             self.hint_label.setText(
-                "Ветка создаётся от текущего HEAD и сразу становится текущей. "
-                f"{safety}"
+                tr('Ветка создаётся от текущего HEAD и сразу становится текущей. {0}', safety)
             )
         elif self.from_commit_checkbox.isChecked():
             self.hint_label.setText(
-                f"Ветка будет создана от коммита {self._commit.short_hash} "
-                f"и сразу станет текущей. {safety}"
+                tr('Ветка будет создана от коммита {0} и сразу станет текущей. {1}', self._commit.short_hash, safety)
             )
         else:
             self.hint_label.setText(
-                "Ветка создаётся от текущего HEAD. Отметьте пункт выше, чтобы "
-                f"создать её от коммита {self._commit.short_hash}. {safety}"
+                tr('Ветка создаётся от текущего HEAD. Отметьте пункт выше, чтобы создать её от коммита {0}. {1}', self._commit.short_hash, safety)
             )
 
     def _accept_if_valid(self) -> None:

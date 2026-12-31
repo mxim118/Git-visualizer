@@ -8,6 +8,7 @@ Git (SSH, Git Credential Manager, credential helpers).
 """
 
 from __future__ import annotations
+from git_visualizer.localization import tr, translated_static
 
 from git_visualizer.application.errors import (
     InvalidRemoteNameError,
@@ -67,14 +68,14 @@ _SHORT_PROGRESS = {
 def remote_loading_phrases(operation: str) -> tuple[str, str]:
     """Indeterminate wording uses the actual operation, not an imagined phase."""
     return ({
-        "fetch": "Получаем обновления",
-        "fetch-tags": "Получаем теги",
-        "pull": "Получаем изменения",
-        "push": "Отправляем изменения",
-        "delete-branch": "Удаляем ветку",
-        "push-tag": "Отправляем тег",
-        "delete-tag": "Удаляем тег",
-    }.get(operation, "Выполняем запрос"), "Ждём ответ Git")
+        "fetch": tr('Получаем обновления'),
+        "fetch-tags": tr('Получаем теги'),
+        "pull": tr('Получаем изменения'),
+        "push": tr('Отправляем изменения'),
+        "delete-branch": tr('Удаляем ветку'),
+        "push-tag": tr('Отправляем тег'),
+        "delete-tag": tr('Удаляем тег'),
+    }.get(operation, tr('Выполняем запрос')), tr('Ждём ответ Git'))
 
 
 _SHORT_ERRORS = {
@@ -199,78 +200,78 @@ def remote_progress_text(context: RemoteOperationContext) -> str:
     """Короткое сообщение о выполняемой сетевой операции."""
     if context.operation == "fetch":
         remote = f" «{context.remote}»" if context.remote else ""
-        return f"Fetch{remote}: получение изменений…"
+        return tr('Fetch{0}: получение изменений…', remote)
     if context.operation == "fetch-tags":
         remote = f" «{context.remote}»" if context.remote else ""
-        return f"Fetch тегов{remote}: получение всех тегов…"
+        return tr('Fetch тегов{0}: получение всех тегов…', remote)
     if context.operation == "pull":
-        branch = f" ветки «{context.branch}»" if context.branch else ""
-        return f"Pull{branch} (--ff-only): выполняется…"
+        branch = tr(' ветки «{0}»', context.branch) if context.branch else ""
+        return tr('Pull{0} (--ff-only): выполняется…', branch)
     if context.operation == "delete-branch":
-        branch = f"«{context.branch}»" if context.branch else "ветки"
-        remote = f" на remote «{context.remote}»" if context.remote else ""
-        return f"Удаление удалённой ветки {branch}{remote}…"
+        branch = f"«{context.branch}»" if context.branch else tr('ветки')
+        remote = tr(' на remote «{0}»', context.remote) if context.remote else ""
+        return tr('Удаление удалённой ветки {0}{1}…', branch, remote)
     if context.operation == "push-tag":
-        tag = f"«{context.tag}»" if context.tag else "тега"
-        remote = f" на remote «{context.remote}»" if context.remote else ""
-        return f"Push тега {tag}{remote}: отправка…"
+        tag = f"«{context.tag}»" if context.tag else tr('тега')
+        remote = tr(' на remote «{0}»', context.remote) if context.remote else ""
+        return tr('Push тега {0}{1}: отправка…', tag, remote)
     if context.operation == "delete-tag":
-        tag = f"«{context.tag}»" if context.tag else "тега"
-        remote = f" на remote «{context.remote}»" if context.remote else ""
-        return f"Удаление тега {tag}{remote}…"
+        tag = f"«{context.tag}»" if context.tag else tr('тега')
+        remote = tr(' на remote «{0}»', context.remote) if context.remote else ""
+        return tr('Удаление тега {0}{1}…', tag, remote)
     branch = f" «{context.branch}»" if context.branch else ""
-    remote = f" в «{context.remote}»" if context.remote else ""
-    return f"Push{branch}{remote}: отправка…"
+    remote = tr(' в «{0}»', context.remote) if context.remote else ""
+    return tr('Push{0}{1}: отправка…', branch, remote)
 
 
 def remote_result_text(result: RemoteOperationResult) -> str:
     """Короткий итог успешной операции для статусной строки."""
     output = result.output.lower()
     if result.operation == "fetch":
-        return f"Fetch «{result.remote}»: выполнено."
+        return tr('Fetch «{0}»: выполнено.', result.remote)
 
     if result.operation == "fetch-tags":
-        return f"Fetch тегов «{result.remote}»: выполнено."
+        return tr('Fetch тегов «{0}»: выполнено.', result.remote)
 
     if result.operation == "delete-branch":
         target = (
             f"{result.remote}/{result.branch}"
             if result.remote and result.branch
-            else result.branch or "ветка"
+            else result.branch or tr('ветка')
         )
-        return f"Ветка «{target}» удалена на remote."
+        return tr('Ветка «{0}» удалена на remote.', target)
 
     if result.operation == "push-tag":
-        tag = result.tag or "тег"
-        remote = f" на remote «{result.remote}»" if result.remote else ""
+        tag = result.tag or tr('тег')
+        remote = tr(' на remote «{0}»', result.remote) if result.remote else ""
         if "everything up-to-date" in output:
-            return f"Тег «{tag}»{remote}: уже отправлен."
-        return f"Тег «{tag}»{remote}: отправлен."
+            return tr('Тег «{0}»{1}: уже отправлен.', tag, remote)
+        return tr('Тег «{0}»{1}: отправлен.', tag, remote)
 
     if result.operation == "delete-tag":
-        tag = result.tag or "тег"
-        remote = f" на remote «{result.remote}»" if result.remote else ""
-        return f"Тег «{tag}»{remote}: удалён."
+        tag = result.tag or tr('тег')
+        remote = tr(' на remote «{0}»', result.remote) if result.remote else ""
+        return tr('Тег «{0}»{1}: удалён.', tag, remote)
 
     if result.operation == "pull":
         base = f"Pull «{result.branch}»"
         if result.upstream:
             base += f" ({result.upstream})"
         if "already up to date" in output:
-            return f"{base}: уже актуально."
+            return tr('{0}: уже актуально.', base)
         if "fast-forward" in output:
-            return f"{base}: fast-forward выполнен."
-        return f"{base}: выполнено."
+            return tr('{0}: fast-forward выполнен.', base)
+        return tr('{0}: выполнено.', base)
 
     base = f"Push «{result.branch}»"
     if result.remote:
-        base += f" в «{result.remote}»"
+        base += tr(' в «{0}»', result.remote)
     elif result.upstream:
         base += f" → {result.upstream}"
     if "everything up-to-date" in output:
-        base += ": всё уже отправлено."
+        base += tr(': всё уже отправлено.')
     else:
-        base += ": выполнено."
+        base += tr(': выполнено.')
     if result.remote and result.upstream:
         base += f" Upstream: {result.upstream}."
     return base
@@ -283,46 +284,46 @@ def remote_progress_short_text(context: RemoteOperationContext) -> str:
     строке: длинная строка в верхней панели расширяет окно и вытесняет правую
     панель и правые кнопки за край экрана.
     """
-    return _SHORT_PROGRESS.get(context.operation, "Операция…")
+    return translated_static(_SHORT_PROGRESS).get(context.operation, tr('Операция…'))
 
 
 def remote_result_short_text(result: RemoteOperationResult) -> str:
     """Короткий итог операции: одно-три слова без имён remote/ветки/тега."""
     output = result.output.lower()
     if result.operation == "delete-branch":
-        return "Ветка удалена"
+        return tr('Ветка удалена')
     if result.operation == "fetch":
-        return "Fetch выполнен"
+        return tr('Fetch выполнен')
     if result.operation == "fetch-tags":
-        return "Fetch тегов выполнен"
+        return tr('Fetch тегов выполнен')
     if result.operation == "push-tag":
         if "everything up-to-date" in output:
-            return "Тег уже отправлен"
-        return "Тег отправлен"
+            return tr('Тег уже отправлен')
+        return tr('Тег отправлен')
     if result.operation == "delete-tag":
-        return "Тег удалён"
+        return tr('Тег удалён')
     if result.operation == "pull":
         if "already up to date" in output:
-            return "Pull: уже актуально"
+            return tr('Pull: уже актуально')
         if "fast-forward" in output:
             return "Pull: fast-forward"
-        return "Pull выполнен"
+        return tr('Pull выполнен')
     if result.operation == "push":
         if "everything up-to-date" in output:
-            return "Push: уже отправлено"
-        return "Push выполнен"
-    return "Операция выполнена"
+            return tr('Push: уже отправлено')
+        return tr('Push выполнен')
+    return tr('Операция выполнена')
 
 
 def remote_error_short_text(operation: str) -> str:
     """Короткий заголовок ошибки для верхней панели; подробности — в tooltip."""
-    return _SHORT_ERRORS.get(operation, "Ошибка операции")
+    return translated_static(_SHORT_ERRORS).get(operation, tr('Ошибка операции'))
 
 
 def remote_configuration_progress_text(context: RemoteConfigurationContext) -> str:
     """Короткое сообщение о выполняемой настройке remote."""
     name = context.remote_name or context.new_name
-    action = _CONFIG_PROGRESS.get(context.operation, "Операция с remote")
+    action = translated_static(_CONFIG_PROGRESS).get(context.operation, tr('Операция с remote'))
     return f"{action} «{name}»…" if name else f"{action}…"
 
 
@@ -330,18 +331,18 @@ def remote_configuration_result_text(result: RemoteConfigurationResult) -> str:
     """Короткий итог успешной настройки remote для окна и статусной строки."""
     name = result.remote_name or "remote"
     if result.operation == "add":
-        return f"Remote «{name}» добавлен."
+        return tr('Remote «{0}» добавлен.', name)
     if result.operation == "remove":
-        return f"Remote «{name}» удалён."
+        return tr('Remote «{0}» удалён.', name)
     if result.new_name and result.new_name != result.remote_name:
-        return f"Remote «{name}» переименован в «{result.new_name}»."
-    return f"Remote «{name}» изменён."
+        return tr('Remote «{0}» переименован в «{1}».', name, result.new_name)
+    return tr('Remote «{0}» изменён.', name)
 
 
 def remote_configuration_error_title(context: RemoteConfigurationContext) -> str:
     """Заголовок диалога ошибки настройки remote."""
-    return _CONFIG_ERROR_TITLES.get(
-        context.operation, "Не удалось изменить remote"
+    return translated_static(_CONFIG_ERROR_TITLES).get(
+        context.operation, tr('Не удалось изменить remote')
     )
 
 
@@ -360,63 +361,51 @@ def remote_configuration_user_message(
 
     if isinstance(error, InvalidRemoteNameError):
         return (
-            f"Имя remote «{name}» недопустимо. "
-            f"{_REMOTE_NAME_RULES_TEXT}"
+            tr('Имя remote «{0}» недопустимо. {1}', name, tr(_REMOTE_NAME_RULES_TEXT))
         )
     if isinstance(error, InvalidRemoteUrlError):
         return (
-            f"URL remote «{name}» недопустим. "
-            f"{_REMOTE_URL_RULES_TEXT}"
+            tr('URL remote «{0}» недопустим. {1}', name, tr(_REMOTE_URL_RULES_TEXT))
         )
     if isinstance(error, UnknownRemoteError):
         return (
-            f"Remote «{error.remote_name}» не найден в этом репозитории. "
-            "Возможно, его удалили; обновите список remote и повторите операцию."
+            tr('Remote «{0}» не найден в этом репозитории. Возможно, его удалили; обновите список remote и повторите операцию.', error.remote_name)
         )
     if isinstance(error, RemoteOperationValidationError):
         return (
-            "Операция с remote не выполнена: проверьте имя remote и URL. "
-            "Технические подробности доступны в разделе «Подробнее»."
+            tr('Операция с remote не выполнена: проверьте имя remote и URL. Технические подробности доступны в разделе «Подробнее».')
         )
 
     if isinstance(error, GitCommandError):
         if error.kind is GitErrorKind.REMOTE_ALREADY_EXISTS:
             target = context.new_name or context.remote_name or "remote"
             return (
-                f"Remote «{target}» уже существует. Выберите другое имя или "
-                "измените существующий remote."
+                tr('Remote «{0}» уже существует. Выберите другое имя или измените существующий remote.', target)
             )
         if error.kind is GitErrorKind.INVALID_REMOTE_NAME:
             return (
-                f"Git отклонил имя remote «{name}». "
-                f"{_REMOTE_NAME_RULES_TEXT}"
+                tr('Git отклонил имя remote «{0}». {1}', name, tr(_REMOTE_NAME_RULES_TEXT))
             )
         if error.kind is GitErrorKind.REMOTE_NOT_CONFIGURED:
             return (
-                f"Remote «{name}» не найден в локальной конфигурации Git. "
-                "Обновите список remote и повторите операцию."
+                tr('Remote «{0}» не найден в локальной конфигурации Git. Обновите список remote и повторите операцию.', name)
             )
         if error.kind is GitErrorKind.UNKNOWN:
             excerpt = _output_excerpt(error)
-            title = _CONFIG_PROGRESS.get(context.operation, "Операция с remote")
+            title = translated_static(_CONFIG_PROGRESS).get(context.operation, tr('Операция с remote'))
             if excerpt:
                 return (
-                    f"{title} не выполнено (код {error.returncode}). "
-                    "Сообщение Git:\n\n"
-                    f"{excerpt}\n\n"
-                    "Полная команда и вывод — в разделе «Подробнее»."
+                    tr('{0} не выполнено (код {1}). Сообщение Git:\n\n{2}\n\nПолная команда и вывод — в разделе «Подробнее».', title, error.returncode, excerpt)
                 )
             return (
-                f"{title} не выполнено (код {error.returncode}). Проверьте "
-                "локальную конфигурацию Git; технические подробности — в разделе "
-                "«Подробнее»."
+                tr('{0} не выполнено (код {1}). Проверьте локальную конфигурацию Git; технические подробности — в разделе «Подробнее».', title, error.returncode)
             )
     return user_message(error)
 
 
 def remote_error_title(operation: str) -> str:
     """Заголовок диалога ошибки сетевой операции."""
-    return _ERROR_TITLES.get(operation, "Не удалось выполнить сетевую операцию")
+    return translated_static(_ERROR_TITLES).get(operation, tr('Не удалось выполнить сетевую операцию'))
 
 
 def remote_user_message(
@@ -441,123 +430,105 @@ def remote_user_message(
 
     if isinstance(error, UnknownRemoteError):
         return (
-            f"Remote «{error.remote_name}» не настроен в этом репозитории. "
-            "Проверьте список remote (git remote -v) и повторите операцию."
+            tr('Remote «{0}» не настроен в этом репозитории. Проверьте список remote (git remote -v) и повторите операцию.', error.remote_name)
         )
     if isinstance(error, NoCurrentBranchError):
-        return _NO_CURRENT_BRANCH_TEXT
+        return tr(_NO_CURRENT_BRANCH_TEXT)
     if isinstance(error, UpstreamNotConfiguredError):
         quoted_branch = f"«{error.branch_name}»"
         if operation == "pull":
             return (
-                f"Pull невозможен: у ветки {quoted_branch} не настроен upstream. "
-                "Настройте его (например, выполните первый Push с параметром -u) "
-                "и повторите Pull."
+                tr('Pull невозможен: у ветки {0} не настроен upstream. Настройте его (например, выполните первый Push с параметром -u) и повторите Pull.', quoted_branch)
             )
         return (
-            f"Push невозможен: у ветки {quoted_branch} не настроен upstream. "
-            "Выполните первый Push с явным выбором remote и параметром -u."
+            tr('Push невозможен: у ветки {0} не настроен upstream. Выполните первый Push с явным выбором remote и параметром -u.', quoted_branch)
         )
     if isinstance(error, InvalidTagNameError):
         return (
-            f"Недопустимое имя тега «{error.tag_name}». Проверьте имя: пробелы, "
-            "символы ~ ^ : ? * [ \\ и последовательности «..»/«@{» недопустимы."
+            tr('Недопустимое имя тега «{0}». Проверьте имя: пробелы, символы ~ ^ : ? * [ \\ и последовательности «..»/«@{{» недопустимы.', error.tag_name)
         )
     if isinstance(error, TagNotFoundError):
         return (
-            f"Локальный тег «{error.tag_name}» не найден. Обновите список тегов и "
-            "повторите; на сервере ничего не изменялось."
+            tr('Локальный тег «{0}» не найден. Обновите список тегов и повторите; на сервере ничего не изменялось.', error.tag_name)
         )
     if isinstance(error, RemoteOperationValidationError):
-        return _VALIDATION_TEXT
+        return tr(_VALIDATION_TEXT)
     if isinstance(error, RemoteBranchCleanupError):
-        return _REMOTE_CLEANUP_TEXT.format(
+        return tr(_REMOTE_CLEANUP_TEXT).format(
             remote=error.remote_name, branch=error.branch_name
         )
 
     if isinstance(error, GitTimeoutError):
         return (
-            "Сетевая операция не завершилась за отведённое время "
-            f"({error.timeout:g} с). Проверьте подключение и доступность remote "
-            f"{remote_label}, затем повторите. Технические подробности доступны "
-            "в разделе «Подробнее»."
+            tr('Сетевая операция не завершилась за отведённое время ({0:g} с). Проверьте подключение и доступность remote {1}, затем повторите. Технические подробности доступны в разделе «Подробнее».', error.timeout, remote_label)
         )
     if isinstance(error, GitNotFoundError):
-        return "Git не найден. Установите Git и перезапустите приложение."
+        return tr('Git не найден. Установите Git и перезапустите приложение.')
 
     if isinstance(error, GitCommandError):
         if error.kind is GitErrorKind.REMOTE_NOT_FOUND:
-            return _REMOTE_NOT_FOUND_TEXT.format(remote=remote_label)
+            return tr(_REMOTE_NOT_FOUND_TEXT).format(remote=remote_label)
         if error.kind is GitErrorKind.REMOTE_BRANCH_NOT_FOUND:
-            return _REMOTE_BRANCH_NOT_FOUND_TEXT.format(
-                branch=branch_name or "удалённая ветка", remote=remote_label
+            return tr(_REMOTE_BRANCH_NOT_FOUND_TEXT).format(
+                branch=branch_name or tr('удалённая ветка'), remote=remote_label
             )
         if error.kind is GitErrorKind.REMOTE_DELETE_REJECTED:
-            return _REMOTE_DELETE_REJECTED_TEXT.format(
-                branch=branch_name or "удалённая ветка", remote=remote_label
+            return tr(_REMOTE_DELETE_REJECTED_TEXT).format(
+                branch=branch_name or tr('удалённая ветка'), remote=remote_label
             )
         if error.kind is GitErrorKind.TAG_FETCH_CONFLICT:
-            return _TAG_FETCH_CONFLICT_TEXT
+            return tr(_TAG_FETCH_CONFLICT_TEXT)
         if error.kind is GitErrorKind.TAG_ALREADY_EXISTS:
-            return _REMOTE_TAG_CONFLICT_TEXT.format(
-                tag=tag_name or "тег", remote=remote_label
+            return tr(_REMOTE_TAG_CONFLICT_TEXT).format(
+                tag=tag_name or tr('тег'), remote=remote_label
             )
         if error.kind is GitErrorKind.TAG_NOT_FOUND:
-            return _REMOTE_TAG_NOT_FOUND_TEXT.format(
-                tag=tag_name or "тег", remote=remote_label
+            return tr(_REMOTE_TAG_NOT_FOUND_TEXT).format(
+                tag=tag_name or tr('тег'), remote=remote_label
             )
         if error.kind is GitErrorKind.AUTHENTICATION_FAILED:
-            return _AUTH_TEXT.format(remote=remote_label)
+            return tr(_AUTH_TEXT).format(remote=remote_label)
         if error.kind is GitErrorKind.PERMISSION_DENIED:
-            return _PERMISSION_TEXT.format(remote=remote_label)
+            return tr(_PERMISSION_TEXT).format(remote=remote_label)
         if error.kind is GitErrorKind.NETWORK_ERROR:
-            return _NETWORK_TEXT.format(remote=remote_label)
+            return tr(_NETWORK_TEXT).format(remote=remote_label)
         if error.kind is GitErrorKind.NON_FAST_FORWARD:
             if operation == "pull":
-                return _NON_FAST_FORWARD_PULL_TEXT.format(
-                    branch=branch_name or "текущая",
-                    upstream=upstream or "удалённая ветка",
+                return tr(_NON_FAST_FORWARD_PULL_TEXT).format(
+                    branch=branch_name or tr('текущая'),
+                    upstream=upstream or tr('удалённая ветка'),
                 )
-            return _NON_FAST_FORWARD_PUSH_TEXT
+            return tr(_NON_FAST_FORWARD_PUSH_TEXT)
         if error.kind is GitErrorKind.MERGE_CONFLICT:
-            return _MERGE_CONFLICT_TEXT
+            return tr(_MERGE_CONFLICT_TEXT)
         if error.kind is GitErrorKind.DIRTY_WORKTREE:
             lines = [
-                "Операция отменена: незакоммиченные изменения рабочей директории "
-                "были бы перезаписаны. Приложение их не удаляет и не перезаписывает."
+                tr('Операция отменена: незакоммиченные изменения рабочей директории были бы перезаписаны. Приложение их не удаляет и не перезаписывает.')
             ]
             excerpt = _output_excerpt(error)
             if excerpt:
-                lines.append(f"Сообщение Git:\n\n{excerpt}")
+                lines.append(tr('Сообщение Git:\n\n{0}', excerpt))
             lines.append(
-                "Закоммитьте изменения или уберите их вручную и повторите операцию."
+                tr('Закоммитьте изменения или уберите их вручную и повторите операцию.')
             )
             return "\n\n".join(lines)
         if error.kind is GitErrorKind.UNMERGED_FILES:
             return (
-                "Операция невозможна: в индексе есть неразрешённые конфликты. "
-                "Разрешите их в Git и повторите; приложение не разрешает "
-                "конфликты автоматически."
+                tr('Операция невозможна: в индексе есть неразрешённые конфликты. Разрешите их в Git и повторите; приложение не разрешает конфликты автоматически.')
             )
         if error.kind is GitErrorKind.OPERATION_IN_PROGRESS:
             return (
-                "Операция невозможна: в репозитории есть незавершённый merge, "
-                "rebase или cherry-pick. Завершите или прервите его и повторите."
+                tr('Операция невозможна: в репозитории есть незавершённый merge, rebase или cherry-pick. Завершите или прервите его и повторите.')
             )
         if error.kind is GitErrorKind.UNKNOWN:
             excerpt = _output_excerpt(error)
-            title = _OPERATION_TITLES.get(operation, "Операция")
+            title = translated_static(_OPERATION_TITLES).get(operation, tr('Операция'))
             if excerpt:
                 return (
-                    f"{title} не выполнен (код {error.returncode}). "
-                    "Сообщение Git:\n\n"
-                    f"{excerpt}\n\n"
-                    "Полная команда и вывод — в разделе «Подробнее»."
+                    tr('{0} не выполнен (код {1}). Сообщение Git:\n\n{2}\n\nПолная команда и вывод — в разделе «Подробнее».', title, error.returncode, excerpt)
                 )
             return (
-                f"{title} не выполнен (код {error.returncode}). Проверьте "
-                "настройки remote, состояние ветки и рабочей директории; "
-                "технические подробности — в разделе «Подробнее»."
+                tr('{0} не выполнен (код {1}). Проверьте настройки remote, состояние ветки и рабочей директории; технические подробности — в разделе «Подробнее».', title, error.returncode)
             )
     # Прочие виды ошибок Git (блокировка индекса, права на .git, LFS и т. п.)
     # уже имеют понятные русские тексты: не подменяем их сетевым сообщением.

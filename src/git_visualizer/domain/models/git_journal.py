@@ -3,6 +3,7 @@
 No process arguments/streams, paths, exceptions, or environment are retained.
 The task context is captured independently of the Git command.
 """
+from git_visualizer.localization import tr
 from collections import deque
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -50,7 +51,7 @@ def safe_repository_name(name: str | None) -> str | None:
     # Never derive it from a command's cwd/URL or expose a path-like value.
     if (type(name) is not str or not name.strip() or len(name) > 100
             or name in (".", "..") or not all(c.isalnum() or c in " ._-()[]" for c in name)):
-        return "Репозиторий"
+        return tr('Репозиторий')
     return name
 
 

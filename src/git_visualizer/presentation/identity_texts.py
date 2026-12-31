@@ -1,6 +1,7 @@
 """Русские тексты окна Git Identity и его операций."""
 
 from __future__ import annotations
+from git_visualizer.localization import tr, translated_static
 
 from git_visualizer.application.errors import (
     IdentityRefreshError,
@@ -27,17 +28,16 @@ _SCOPE_EFFECT = {
 
 def identity_update_progress_text(scope: IdentityScope) -> str:
     """Текст «Выполняется…» для сохранения выбранной области."""
-    return f"Сохранение {_SCOPE_LABELS[scope]} Git Identity…"
+    return tr('Сохранение {0} Git Identity…', _SCOPE_LABELS[scope])
 
 
 def identity_update_result_text(scope: IdentityScope) -> str:
     """Текст успешного сохранения."""
     if scope is IdentityScope.GLOBAL:
         return (
-            "Global Git Identity сохранён. Новые значения затрагивают другие "
-            "репозитории пользователя, где не задан Local."
+            tr('Global Git Identity сохранён. Новые значения затрагивают другие репозитории пользователя, где не задан Local.')
         )
-    return "Local Git Identity сохранён."
+    return tr('Local Git Identity сохранён.')
 
 
 def identity_write_error_message(error: IdentityWriteError) -> str:
@@ -48,28 +48,25 @@ def identity_write_error_message(error: IdentityWriteError) -> str:
     были ли перечитаны Local/Global/Effective.
     """
     scope = _SCOPE_LABELS[error.scope]
-    failed = _FIELD_LABELS[error.failed_field]
+    failed = translated_static(_FIELD_LABELS)[error.failed_field]
     lines: list[str] = []
     if error.saved_fields:
-        saved = "» и «".join(
-            _FIELD_LABELS[field] for field in error.saved_fields
+        saved = tr('» и «').join(
+            translated_static(_FIELD_LABELS)[field] for field in error.saved_fields
         )
         lines.append(
-            f"Частичный успех: поле «{saved}» сохранено, поле «{failed}» "
-            "не сохранено."
+            tr('Частичный успех: поле «{0}» сохранено, поле «{1}» не сохранено.', saved, failed)
         )
     else:
         lines.append(
-            f"Не удалось сохранить {scope} Git Identity: поле «{failed}» "
-            "не записано. Прежние значения не изменены."
+            tr('Не удалось сохранить {0} Git Identity: поле «{1}» не записано. Прежние значения не изменены.', scope, failed)
         )
-    lines.append(_SCOPE_EFFECT[error.scope])
+    lines.append(translated_static(_SCOPE_EFFECT)[error.scope])
     if error.identity is not None:
-        lines.append("Значения Local, Global и Effective перечитаны из Git.")
+        lines.append(tr('Значения Local, Global и Effective перечитаны из Git.'))
     else:
         lines.append(
-            "Перечитать Local/Global/Effective не удалось: закройте и откройте "
-            "окно Git Identity заново."
+            tr('Перечитать Local/Global/Effective не удалось: закройте и откройте окно Git Identity заново.')
         )
     return " ".join(lines)
 
@@ -78,7 +75,5 @@ def identity_refresh_error_message(error: IdentityRefreshError) -> str:
     """Запись прошла, но перечитывание значений не удалось."""
     scope = _SCOPE_LABELS[error.scope]
     return (
-        f"{scope} Git Identity сохранён, но перечитать Local/Global/Effective "
-        "не удалось. Значения записаны в конфигурацию Git; закройте и откройте "
-        "окно, чтобы прочитать их заново."
+        tr('{0} Git Identity сохранён, но перечитать Local/Global/Effective не удалось. Значения записаны в конфигурацию Git; закройте и откройте окно, чтобы прочитать их заново.', scope)
     )

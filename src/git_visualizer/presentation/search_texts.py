@@ -6,6 +6,7 @@
 """
 
 from __future__ import annotations
+from git_visualizer.localization import tr
 
 from git_visualizer.application.errors import (
     SEARCH_QUERY_EMPTY,
@@ -35,35 +36,34 @@ def search_query_error_text(error: InvalidSearchQueryError) -> str:
     """Понятный русский текст отказа Application до запуска Git."""
     if error.reason == SEARCH_QUERY_MULTILINE:
         return (
-            "Запрос поиска должен быть одной строкой: переводы строк и возврат "
-            "каретки не допускаются."
+            tr('Запрос поиска должен быть одной строкой: переводы строк и возврат каретки не допускаются.')
         )
     if error.reason == SEARCH_QUERY_TOO_LONG:
         limit = error.max_length
-        suffix = f" не более {limit} символов" if limit is not None else " короче"
-        return f"Запрос поиска слишком длинный: допустимо{suffix}."
+        suffix = tr(' не более {0} символов', limit) if limit is not None else tr(' короче')
+        return tr('Запрос поиска слишком длинный: допустимо{0}.', suffix)
     if error.reason == SEARCH_QUERY_EMPTY:
-        return "Введите запрос или выберите хотя бы один фильтр."
+        return tr('Введите запрос или выберите хотя бы один фильтр.')
     if error.reason == SEARCH_QUERY_NUL:
-        return "Запрос не должен содержать NUL."
+        return tr('Запрос не должен содержать NUL.')
     if error.reason == SEARCH_QUERY_DATES:
-        return "Недопустимый диапазон дат: «С» не позже «По», даты должны быть допустимы для локального календаря и Git."
+        return tr('Недопустимый диапазон дат: «С» не позже «По», даты должны быть допустимы для локального календаря и Git.')
     if error.reason == SEARCH_QUERY_BRANCH:
-        return "Выберите доступную ветку из списка. При необходимости обновите историю."
-    return "Запрос поиска недопустим. Измените его и повторите."
+        return tr('Выберите доступную ветку из списка. При необходимости обновите историю.')
+    return tr('Запрос поиска недопустим. Измените его и повторите.')
 
 
 def search_empty_text(query: str) -> str:
     """Пустое состояние результатов."""
-    return f"По запросу «{query}» ничего не найдено."
+    return tr('По запросу «{0}» ничего не найдено.', query)
 
 
 def search_results_status(count: int, *, has_more: bool) -> str:
     """Строка состояния результатов: сколько найдено и есть ли ещё."""
     if count == 0:
-        return "Ничего не найдено."
-    suffix = " Показаны не все: нажмите «Загрузить ещё»." if has_more else ""
-    return f"Найдено коммитов: {count}.{suffix}"
+        return tr('Ничего не найдено.')
+    suffix = tr(' Показаны не все: нажмите «Загрузить ещё».') if has_more else ""
+    return tr('Найдено коммитов: {0}.{1}', count, suffix)
 
 
 def search_match_preview(commit: Commit, query: str) -> str:
@@ -104,48 +104,44 @@ SEARCH_DATES_WARNING = (
 def advanced_search_summary(query: SearchQuery) -> str:
     fields = []
     if query.text:
-        fields.append(f"сообщение: {query.text}")
+        fields.append(tr('сообщение: {0}', query.text))
     if query.author:
-        fields.append(f"автор: {query.author}")
+        fields.append(tr('автор: {0}', query.author))
     if query.date_from is not None:
-        fields.append(f"с {query.date_from:%d.%m.%Y}")
+        fields.append(tr('с {0:%d.%m.%Y}', query.date_from))
     if query.date_to is not None:
-        fields.append(f"по {query.date_to:%d.%m.%Y}")
+        fields.append(tr('по {0:%d.%m.%Y}', query.date_to))
     if (query.since is not None or query.until is not None) and query.date_from is None and query.date_to is None:
-        fields.append("даты коммитера")
+        fields.append(tr('даты коммитера'))
     if query.branch_oid:
-        fields.append(f"ветка: {query.branch_ref or query.branch_oid} ({query.branch_oid[:12]})")
-    return "Фильтры результата: " + "; ".join(fields)
+        fields.append(tr('ветка: {0} ({1})', query.branch_ref or query.branch_oid, query.branch_oid[:12]))
+    return tr('Фильтры результата: ') + "; ".join(fields)
 
 
 def search_reveal_progress_text(loaded: int) -> str:
     """Прогресс перехода к коммиту в строке состояния (FR-GRAPH-13 п. 9)."""
-    return f"Загрузка истории: загружено {loaded} коммитов…"
+    return tr('Загрузка истории: загружено {0} коммитов…', loaded)
 
 
 def search_reveal_success_text(short_hash: str) -> str:
-    return f"Коммит {short_hash} показан на графе."
+    return tr('Коммит {0} показан на графе.', short_hash)
 
 
 def search_reveal_exhausted_text(short_hash: str) -> str:
     """История закончилась, а коммит в ней не найден."""
     return (
-        f"Коммит {short_hash} не найден в доступной истории: возможно, refs "
-        "изменились после поиска. Искусственный узел не создаётся — обновите "
-        "историю и повторите поиск."
+        tr('Коммит {0} не найден в доступной истории: возможно, refs изменились после поиска. Искусственный узел не создаётся — обновите историю и повторите поиск.', short_hash)
     )
 
 
 def search_reveal_stale_text(short_hash: str) -> str:
     """Очередная страница не добавила коммитов: история изменилась снаружи."""
     return (
-        f"Не удалось показать коммит {short_hash}: история изменилась снаружи. "
-        "Обновите историю и повторите поиск."
+        tr('Не удалось показать коммит {0}: история изменилась снаружи. Обновите историю и повторите поиск.', short_hash)
     )
 
 
 def search_reveal_failed_text(short_hash: str) -> str:
     return (
-        f"Не удалось загрузить историю до коммита {short_hash}. "
-        "Коммит не показан."
+        tr('Не удалось загрузить историю до коммита {0}. Коммит не показан.', short_hash)
     )

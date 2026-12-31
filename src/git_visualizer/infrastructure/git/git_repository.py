@@ -14,6 +14,7 @@ pull только с ``--ff-only``, push в upstream и первый push с ``-
 
 Минимальная версия Git: ``switch`` и ``restore`` требуют Git 2.23+.
 """
+from git_visualizer.localization import tr
 
 import os
 import re
@@ -1739,7 +1740,7 @@ class GitRepository:
         occupied = self._run(["show-ref", "--verify", "--quiet", f"refs/heads/{name}"],
                              check=False, timeout=30)
         if occupied.returncode == 0:
-            raise ValueError("Ветка с таким именем уже существует.")
+            raise ValueError(tr('Ветка с таким именем уже существует.'))
         if occupied.returncode != 1:
             raise GitCommandError(occupied.returncode, command=occupied.command,
                                   stdout=occupied.stdout, stderr=occupied.stderr)
@@ -1747,7 +1748,7 @@ class GitRepository:
         # attach the user's current worktree to the recovered commit.
         head = self._run(["symbolic-ref", "-q", "HEAD"], check=False, timeout=30)
         if head.returncode == 0 and os.path.normcase(head.stdout.rstrip("\n")) == os.path.normcase(f"refs/heads/{name}"):
-            raise ValueError("Это имя текущей ветки. Выберите другое имя.")
+            raise ValueError(tr('Это имя текущей ветки. Выберите другое имя.'))
         if head.returncode not in (0, 1):
             raise GitCommandError(head.returncode, command=head.command, stdout=head.stdout, stderr=head.stderr)
         self._require_reflog_commit(oid)
@@ -1762,7 +1763,7 @@ class GitRepository:
         obj = self._run(["cat-file", "-t", oid], check=False, timeout=30)
         if (obj.returncode == 0 and obj.stdout.strip() != "commit") or (
                 obj.returncode == 128 and "could not get object info" in obj.stderr.lower()):
-            raise ReflogCommitUnavailableError("Коммит больше недоступен", command=obj.command)
+            raise ReflogCommitUnavailableError(tr('Коммит больше недоступен'), command=obj.command)
         if obj.returncode:
             raise GitCommandError(obj.returncode, command=obj.command, stdout=obj.stdout, stderr=obj.stderr)
 
@@ -2424,7 +2425,7 @@ class GitRepository:
             pair = f"{source_oid}:refs/heads/{branch}"
             if err.returncode == 1 and any(line.split("\t") == ["!",pair,"[rejected] (stale info)"]
                                             for line in err.stdout.splitlines()):
-                raise ValueError("Удалённая ветка изменилась или удалена; отправка отклонена по lease.") from err
+                raise ValueError(tr('Удалённая ветка изменилась или удалена; отправка отклонена по lease.')) from err
             raise
         return parse_outcome(result.stdout, source_oid, branch, result.command)
 

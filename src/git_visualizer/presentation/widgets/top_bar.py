@@ -1,6 +1,7 @@
 """Верхняя панель основного окна: репозиторий, ветка, remote и основные действия."""
 
 from __future__ import annotations
+from git_visualizer.localization import tr
 
 from git_visualizer.presentation.theme import colors, toned_style
 from git_visualizer.presentation.widgets.action_menu import ActionMenu, command_icon
@@ -210,7 +211,7 @@ class TopBar(QFrame):
         self.repository_name_label.setProperty("typographyRole", "heading")
         self.repository_name_label.setStyleSheet("font-weight: 600;")
 
-        self.branch_label = _CompactLabel("Ветка: —", max_width=205, min_width=56)
+        self.branch_label = _CompactLabel(tr('Ветка: —'), max_width=205, min_width=56)
         self.branch_label.setObjectName("current_branch_label")
         toned_style(self.branch_label, "color: #334155;")
 
@@ -229,8 +230,8 @@ class TopBar(QFrame):
 
         self.remote_combo = _RemoteCombo(self)
         self.remote_combo.setObjectName("remote_combo")
-        self.remote_combo.setAccessibleName("Удалённый репозиторий (Remote) для Fetch и первого Push")
-        self.remote_combo.setToolTip("Remote для Fetch и первого Push")
+        self.remote_combo.setAccessibleName(tr('Удалённый репозиторий (Remote) для Fetch и первого Push'))
+        self.remote_combo.setToolTip(tr('Remote для Fetch и первого Push'))
         self.remote_label.setBuddy(self.remote_combo)
         self.remote_combo.setMinimumContentsLength(10)
         self.remote_combo.setSizeAdjustPolicy(
@@ -279,13 +280,13 @@ class TopBar(QFrame):
         self.fetch_group.setFrameShape(QFrame.Shape.NoFrame)
         self.fetch_options_button = _FetchOptionsButton(self.fetch_group)
         self.fetch_options_button.setObjectName("fetch_options_button")
-        self.fetch_options_button.setAccessibleName("Дополнительные варианты Fetch")
+        self.fetch_options_button.setAccessibleName(tr('Дополнительные варианты Fetch'))
         self.fetch_options_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.fetch_options_button.setFixedSize(26, 24)
         self.fetch_options_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.fetch_options_button.setStyleSheet("QToolButton {padding: 0;} QToolButton::menu-indicator {image:none;width:0;}")
         fetch_menu = ActionMenu(self.fetch_options_button)
-        self.fetch_tags_action = fetch_menu.command("Fetch с тегами", glyph="fetch")
+        self.fetch_tags_action = fetch_menu.command(tr('Fetch с тегами'), glyph="fetch")
         self.fetch_tags_action.setObjectName("fetch_tags_action")
         self.fetch_tags_action.triggered.connect(lambda _checked=False: self.fetch_requested.emit(True))
         self.fetch_options_button.setMenu(fetch_menu)
@@ -297,7 +298,7 @@ class TopBar(QFrame):
         fetch_group_layout.addWidget(self.fetch_options_button)
 
         self.remote_settings_button = self._make_action_button(
-            "Настройки remote", "remote_settings_button"
+            tr('Настройки remote'), "remote_settings_button"
         )
         self.remote_settings_button.clicked.connect(
             self.remote_settings_requested
@@ -328,8 +329,8 @@ class TopBar(QFrame):
         self.compare_base_reset_button.setIconSize(QSize(20,20))
         self.compare_base_reset_button.setIcon(command_icon("close"))
         self.compare_base_reset_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.compare_base_reset_button.setAccessibleName("Сбросить точку A сравнения")
-        self.compare_base_reset_button.setToolTip("Сбросить точку A сравнения")
+        self.compare_base_reset_button.setAccessibleName(tr('Сбросить точку A сравнения'))
+        self.compare_base_reset_button.setToolTip(tr('Сбросить точку A сравнения'))
         self.compare_base_reset_button.clicked.connect(
             self.compare_base_reset_requested
         )
@@ -337,14 +338,14 @@ class TopBar(QFrame):
         indicator_layout.addWidget(self.compare_base_reset_button)
         self.compare_base_indicator.hide()
 
-        self.refresh_button = self._make_action_button("Обновить", "refresh_button")
-        self.refresh_button.setToolTip("Обновить историю репозитория")
+        self.refresh_button = self._make_action_button(tr('Обновить'), "refresh_button")
+        self.refresh_button.setToolTip(tr('Обновить историю репозитория'))
         self.refresh_button.clicked.connect(self.refresh_requested)
 
         self.close_button = self._make_action_button(
-            "Закрыть", "close_repository_button"
+            tr('Закрыть'), "close_repository_button"
         )
-        self.close_button.setToolTip("Закрыть репозиторий и вернуться на стартовый экран")
+        self.close_button.setToolTip(tr('Закрыть репозиторий и вернуться на стартовый экран'))
         self.close_button.clicked.connect(self.close_repository_requested)
 
         self.fetch_button.clicked.connect(lambda _checked=False: self.fetch_requested.emit(False))
@@ -367,7 +368,7 @@ class TopBar(QFrame):
         options.setText("⋯")
         options.setFixedWidth(36)
         options.setStyleSheet("QToolButton {font-size: 19px; padding: 2px;} QToolButton::menu-indicator {image:none;width:0;}")
-        options.setAccessibleName("Действия репозитория")
+        options.setAccessibleName(tr('Действия репозитория'))
         options.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         menu = ActionMenu(options)
         items = [(b, menu.command(b.text(), b.click, glyph=glyph)) for b, glyph in
@@ -400,7 +401,7 @@ class TopBar(QFrame):
         self._repository = repository
         self.repository_name_label.setText(repository.name)
         self.repository_name_label.setToolTip(str(repository.path))
-        self.branch_label.setText(f"Ветка: {_branch_text(repository)}")
+        self.branch_label.setText(tr('Ветка: {0}', _branch_text(repository)))
         self.branch_label.setToolTip(_branch_tooltip(repository))
         # Пока данные новой загрузки не пришли, старые Ahead/Behind не показываем.
         self.clear_branch_tracking()
@@ -423,28 +424,26 @@ class TopBar(QFrame):
         upstream.
         """
         if upstream is None:
-            text = "Нет upstream"
+            text = tr('Нет upstream')
             tooltip = (
-                "У текущей ветки не настроен upstream: Ahead/Behind недоступны."
+                tr('У текущей ветки не настроен upstream: Ahead/Behind недоступны.')
             )
         elif not upstream_exists:
-            text = "Upstream недоступен"
+            text = tr('Upstream недоступен')
             tooltip = (
-                f"Настроенный upstream «{upstream}» не найден. Выполните Fetch "
-                "или выберите другую ветку."
+                tr('Настроенный upstream «{0}» не найден. Выполните Fetch или выберите другую ветку.', upstream)
             )
         elif status is None:
             text = "↑ —  ↓ —"
             tooltip = (
-                f"Upstream: {upstream}. Не удалось получить Ahead/Behind."
+                tr('Upstream: {0}. Не удалось получить Ahead/Behind.', upstream)
             )
         else:
             text = (
                 f"↑ {status.ahead_count}  ↓ {status.behind_count}"
             )
             tooltip = (
-                f"Upstream: {upstream}. Впереди (Ahead): {status.ahead_count}; "
-                f"позади (Behind): {status.behind_count}. Значения на момент последнего Fetch."
+                tr('Upstream: {0}. Впереди (Ahead): {1}; позади (Behind): {2}. Значения на момент последнего Fetch.', upstream, status.ahead_count, status.behind_count)
             )
         self.branch_tracking_label.setText(text)
         self.branch_tracking_label.setToolTip(tooltip)
@@ -492,8 +491,8 @@ class TopBar(QFrame):
 
     def _update_remote_tooltip(self):
         name = self.remote_combo.currentText()
-        tooltip = (f"Удалённый репозиторий: {name}. Remote для Fetch и первого Push"
-                   if name else "В репозитории не настроен ни один remote")
+        tooltip = (tr('Удалённый репозиторий: {0}. Remote для Fetch и первого Push', name)
+                   if name else tr('В репозитории не настроен ни один remote'))
         self.remote_combo.setToolTip(tooltip)
         self.remote_combo.setAccessibleDescription(tooltip)
 
@@ -514,8 +513,7 @@ class TopBar(QFrame):
         short = commit_hash[:7]
         self.compare_base_label.setText(f"A: {short}")
         self.compare_base_label.setToolTip(
-            f"Точка A: {commit_hash}\n"
-            "Сравнение выполняется от A к выбранному коммиту B."
+            tr('Точка A: {0}\nСравнение выполняется от A к выбранному коммиту B.', commit_hash)
         )
         self.compare_base_indicator.setToolTip(self.compare_base_label.toolTip())
         self.compare_base_indicator.show()
@@ -533,7 +531,7 @@ class TopBar(QFrame):
         self._remote_names = ()
         self.repository_name_label.setText(_PLACEHOLDER)
         self.repository_name_label.setToolTip("")
-        self.branch_label.setText("Ветка: —")
+        self.branch_label.setText(tr('Ветка: —'))
         self.branch_label.setToolTip("")
         self.clear_branch_tracking()
         self.clear_compare_base()
@@ -551,12 +549,12 @@ class TopBar(QFrame):
         self._busy_message = message if busy else None
         self._busy_phrases = phrases if busy else ()
         if busy:
-            text = message or "Загрузка…"
+            text = message or tr('Загрузка…')
             if self._remote_loading:
                 self.status_label.set_status_text(text)
             else:
                 self.status_label.start_status_progress(text,*(
-                    phrases or (message or "Выполняем операцию","Ожидаем завершения")))
+                    phrases or (message or tr('Выполняем операцию'),tr('Ожидаем завершения'))))
             self.status_label.setToolTip(text)
         else:
             self.status_label.stop_loading()
@@ -582,7 +580,7 @@ class TopBar(QFrame):
         self.status_label.stop_loading()
         self.status_label.hide()
         self.remote_status_label.start_status_progress(short_text or text,*(
-            phrases or (short_text or text,"Ждём ответ Git")))
+            phrases or (short_text or text,tr('Ждём ответ Git'))))
         toned_style(self.remote_status_label, f"color: {_OPERATION_COLOR};")
         self.remote_status_label.setToolTip(text)
         self.remote_status_label.show()
@@ -683,74 +681,68 @@ class TopBar(QFrame):
 
     def _remote_settings_tooltip(self, ready: bool) -> str:
         if self._busy:
-            return "Выполняется операция Git…"
+            return tr('Выполняется операция Git…')
         if not self._has_repository:
-            return "Репозиторий ещё не открыт."
+            return tr('Репозиторий ещё не открыт.')
         return (
-            "Просмотреть, добавить, изменить или удалить remote. "
-            "Операции выполняются через Git CLI."
+            tr('Просмотреть, добавить, изменить или удалить remote. Операции выполняются через Git CLI.')
         )
 
     def _identity_settings_tooltip(self, ready: bool) -> str:
         if self._busy:
-            return "Выполняется операция Git…"
+            return tr('Выполняется операция Git…')
         if not self._has_repository:
-            return "Репозиторий ещё не открыт."
+            return tr('Репозиторий ещё не открыт.')
         return (
-            "Просмотреть Local, Global и Effective user.name/user.email "
-            "и изменить Local или Global Git Identity."
+            tr('Просмотреть Local, Global и Effective user.name/user.email и изменить Local или Global Git Identity.')
         )
 
     def _fetch_tooltip(self, ready: bool, has_remotes: bool, *, tags=False) -> str:
         if self._busy:
-            return "Выполняется операция Git…"
+            return tr('Выполняется операция Git…')
         if not self._has_repository:
-            return "Репозиторий ещё не открыт."
+            return tr('Репозиторий ещё не открыт.')
         if not has_remotes:
-            return "В репозитории не настроен ни один remote."
+            return tr('В репозитории не настроен ни один remote.')
         remote = self.selected_remote or "remote"
         if tags:
             return (
-                f"Получить изменения и все теги из «{remote}» "
-                f"(git fetch {remote} --tags)."
+                tr('Получить изменения и все теги из «{0}» (git fetch {1} --tags).', remote, remote)
             )
         return (
-            f"Получить изменения из «{remote}» (git fetch). Для явной загрузки "
-            "всех тегов выберите «Fetch с тегами» в меню рядом."
+            tr('Получить изменения из «{0}» (git fetch). Для явной загрузки всех тегов выберите «Fetch с тегами» в меню рядом.', remote)
         )
 
     def _branch_tooltip(self, ready: bool, has_remotes: bool) -> str:
         if self._busy:
-            return "Выполняется операция Git…"
+            return tr('Выполняется операция Git…')
         if not self._has_repository:
-            return "Репозиторий ещё не открыт."
+            return tr('Репозиторий ещё не открыт.')
         if not has_remotes:
-            return "В репозитории не настроен ни один remote."
+            return tr('В репозитории не настроен ни один remote.')
         repository = self._repository
         if repository is not None and repository.is_unborn:
-            return "В репозитории ещё нет коммитов."
+            return tr('В репозитории ещё нет коммитов.')
         if repository is not None and repository.current_branch is None:
-            return "HEAD не указывает на локальную ветку (detached HEAD)."
+            return tr('HEAD не указывает на локальную ветку (detached HEAD).')
         return (
-            "Получить изменения текущей ветки только fast-forward "
-            "(--ff-only); при расхождении веток ничего не изменится."
+            tr('Получить изменения текущей ветки только fast-forward (--ff-only); при расхождении веток ничего не изменится.')
         )
 
     def _push_tooltip(self, ready: bool, has_remotes: bool) -> str:
         if self._busy:
-            return "Выполняется операция Git…"
+            return tr('Выполняется операция Git…')
         if not self._has_repository:
-            return "Репозиторий ещё не открыт."
+            return tr('Репозиторий ещё не открыт.')
         if not has_remotes:
-            return "В репозитории не настроен ни один remote."
+            return tr('В репозитории не настроен ни один remote.')
         repository = self._repository
         if repository is not None and repository.is_unborn:
-            return "В репозитории ещё нет коммитов."
+            return tr('В репозитории ещё нет коммитов.')
         if repository is not None and repository.current_branch is None:
-            return "HEAD не указывает на локальную ветку (detached HEAD)."
+            return tr('HEAD не указывает на локальную ветку (detached HEAD).')
         return (
-            "Отправить текущую ветку в настроенный upstream. Если upstream нет, "
-            "будет предложен явный выбор remote и первый Push с -u."
+            tr('Отправить текущую ветку в настроенный upstream. Если upstream нет, будет предложен явный выбор remote и первый Push с -u.')
         )
 
     def _make_action_button(self, text: str, object_name: str) -> QPushButton:
@@ -762,8 +754,8 @@ class TopBar(QFrame):
 
 def _branch_text(repository: Repository) -> str:
     if repository.is_unborn:
-        branch = repository.current_branch or "новая ветка"
-        return f"{branch} (коммитов нет)"
+        branch = repository.current_branch or tr('новая ветка')
+        return tr('{0} (коммитов нет)', branch)
     if repository.is_detached:
         if repository.head_commit:
             return f"detached HEAD ({repository.head_commit[:7]})"
@@ -773,9 +765,9 @@ def _branch_text(repository: Repository) -> str:
 
 def _branch_tooltip(repository: Repository) -> str:
     if repository.is_unborn:
-        return "В репозитории ещё нет коммитов"
+        return tr('В репозитории ещё нет коммитов')
     if repository.is_detached:
-        return "HEAD не указывает на ветку (detached HEAD)"
+        return tr('HEAD не указывает на ветку (detached HEAD)')
     if repository.current_branch is None:
-        return "Текущая ветка не определена"
-    return f"Текущая ветка: {repository.current_branch}"
+        return tr('Текущая ветка не определена')
+    return tr('Текущая ветка: {0}', repository.current_branch)

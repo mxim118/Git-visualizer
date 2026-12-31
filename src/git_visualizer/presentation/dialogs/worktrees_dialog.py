@@ -1,4 +1,5 @@
 """Native, owner-bound view for the bounded shared worktree registry."""
+from git_visualizer.localization import tr
 from git_visualizer.presentation.typography import mono_font
 from PySide6.QtCore import QTimer, Qt
 from git_visualizer.presentation.widgets.quiet_inputs import QuietComboBox
@@ -22,12 +23,12 @@ def explain_worktree(error):
     if isinstance(error, (WorktreeRefusal, ManualActionCancelled)):
         return str(error)
     if isinstance(error, GitEnvironmentUnverified):
-        return "Среда запуска содержит неподтверждённые параметры Git. Для локальной проверки откройте приложение из обычного терминала; защита не отключается."
+        return tr('Среда запуска содержит неподтверждённые параметры Git. Для локальной проверки откройте приложение из обычного терминала; защита не отключается.')
     if isinstance(error, GitReadLimitError):
-        return "Вывод Git превысил допустимый предел. Список не подтверждён, запись недоступна."
+        return tr('Вывод Git превысил допустимый предел. Список не подтверждён, запись недоступна.')
     if isinstance(error, GitTimeoutError):
-        return "Истекло время выполнения Git. Состояние проверяется; автоматического повтора не будет."
-    return "Не удалось выполнить проверку или команду Git. Обновите список; автоматического удаления или повтора не будет."
+        return tr('Истекло время выполнения Git. Состояние проверяется; автоматического повтора не будет.')
+    return tr('Не удалось выполнить проверку или команду Git. Обновите список; автоматического удаления или повтора не будет.')
 
 
 class WorktreesDialog(QDialog):
@@ -38,10 +39,10 @@ class WorktreesDialog(QDialog):
         self.page = 0
         self._busy = self._writing = self._retired = False
         self.setObjectName("worktrees_dialog")
-        self.setWindowTitle("Рабочие деревья")
+        self.setWindowTitle(tr('Рабочие деревья'))
         self.resize(900, 600)
         layout = large_dialog_layout(self)
-        self.status = QLabel("Загрузка списка…", self)
+        self.status = QLabel(tr('Загрузка списка…'), self)
         self.status.setObjectName("worktree_status")
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.TextFormat.PlainText)
@@ -50,7 +51,7 @@ class WorktreesDialog(QDialog):
         self.table.verticalHeader().hide()
         self.table.setShowGrid(False)
         self.table.setObjectName("worktree_table")
-        self.table.setHorizontalHeaderLabels(("Путь", "Ветка", "Коммит", "Состояние"))
+        self.table.setHorizontalHeaderLabels((tr('Путь'), tr('Ветка'), tr('Коммит'), tr('Состояние')))
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -63,10 +64,10 @@ class WorktreesDialog(QDialog):
         self.table.setColumnWidth(3, 250)
         layout.addWidget(self.table, 1)
         navigation = QHBoxLayout()
-        self.prev = QPushButton("Назад", self)
-        self.more = QPushButton("Далее", self)
+        self.prev = QPushButton(tr('Назад'), self)
+        self.more = QPushButton(tr('Далее'), self)
         self.page_label = QLabel(self)
-        self.reload = QPushButton("Обновить список", self)
+        self.reload = QPushButton(tr('Обновить список'), self)
         for widget in (self.prev, self.page_label, self.more):
             navigation.addWidget(widget)
         navigation.addStretch()
@@ -78,21 +79,21 @@ class WorktreesDialog(QDialog):
         self.branch.setObjectName("worktree_branch")
         self.oid = QLineEdit(self)
         self.oid.setObjectName("worktree_oid")
-        self.oid.setPlaceholderText("Полный OID локального коммита (40 hex)")
+        self.oid.setPlaceholderText(tr('Полный OID локального коммита (40 hex)'))
         self.target = QLineEdit(self)
         self.target.setObjectName("worktree_target")
-        self.target.setPlaceholderText("Абсолютный путь к новой, ещё не созданной папке")
-        form.addRow("Ветка / detached:", self.branch)
-        form.addRow("Коммит detached:", self.oid)
-        form.addRow("Новая папка:", self.target)
+        self.target.setPlaceholderText(tr('Абсолютный путь к новой, ещё не созданной папке'))
+        form.addRow(tr('Ветка / detached:'), self.branch)
+        form.addRow(tr('Коммит detached:'), self.oid)
+        form.addRow(tr('Новая папка:'), self.target)
         layout.addLayout(form)
 
         actions = QHBoxLayout()
-        self.open_button = QPushButton("Открыть", self)
+        self.open_button = QPushButton(tr('Открыть'), self)
         self.open_button.setObjectName("worktree_open")
-        self.add_button = QPushButton("Добавить рабочее дерево", self)
+        self.add_button = QPushButton(tr('Добавить рабочее дерево'), self)
         self.add_button.setObjectName("worktree_add")
-        self.remove_button = QPushButton("Удалить выбранное дерево", self)
+        self.remove_button = QPushButton(tr('Удалить выбранное дерево'), self)
         style_dialog_button(self.remove_button, role="danger")
         self.remove_button.setObjectName("worktree_remove")
         self.open_button.setDefault(True)
@@ -149,8 +150,8 @@ class WorktreesDialog(QDialog):
         allowed = bool(writable and entry and entry.removable
                        and entry.location != self.snapshot.source and self._closed_target(entry))
         self.remove_button.setEnabled(allowed)
-        self.remove_button.setToolTip("Удалить только закрытое, чистое и проверенное связанное дерево; ветка сохранится."
-                                      if allowed else "Удаление недоступно: дерево основное, открыто, заблокировано или не проверено.")
+        self.remove_button.setToolTip(tr('Удалить только закрытое, чистое и проверенное связанное дерево; ветка сохранится.')
+                                      if allowed else tr('Удаление недоступно: дерево основное, открыто, заблокировано или не проверено.'))
 
     def _page(self, direction):
         if self._busy or self.snapshot is None:
@@ -163,19 +164,19 @@ class WorktreesDialog(QDialog):
         self.table.setRowCount(0)
         for i, entry in enumerate(entries[self.page * PAGE:(self.page + 1) * PAGE]):
             self.table.insertRow(i)
-            kinds = ["Основное" if entry.main else "Связанное"]
+            kinds = [tr('Основное') if entry.main else tr('Связанное')]
             if self.snapshot and entry.location == self.snapshot.source:
-                kinds.append("текущее")
+                kinds.append(tr('текущее'))
             if entry.locked is True:
-                kinds.append("заблокировано")
+                kinds.append(tr('заблокировано'))
             elif entry.locked is None:
-                kinds.append("блокировка не проверена")
+                kinds.append(tr('блокировка не проверена'))
             if entry.prunable:
-                kinds.append("недоступно (prunable)")
+                kinds.append(tr('недоступно (prunable)'))
             if entry.reason:
                 kinds.append(entry.reason)
             elif entry.location and self.pane._tab_host and not self._closed_target(entry):
-                kinds.append("открыто")
+                kinds.append(tr('открыто'))
             values = (str(entry.path), entry.branch.removeprefix("refs/heads/") if entry.branch
                       else "detached" if entry.detached else "—", entry.oid[:12] if entry.oid else "—",
                       "; ".join(kinds))
@@ -198,14 +199,14 @@ class WorktreesDialog(QDialog):
         self.page = 0
         self.table.setRowCount(0)
         self.branch.clear()
-        self.status.setText("Загрузка и проверка списка…")
+        self.status.setText(tr('Загрузка и проверка списка…'))
         self._controls()
         if not self.controller.load_worktrees(self.view, self._loaded):
             self._busy = False
-            self.status.setText("Репозиторий занят. Повторите обновление списка.")
+            self.status.setText(tr('Репозиторий занят. Повторите обновление списка.'))
             self._controls()
         elif self.controller.worktree_list_waiting:
-            self.status.setText("Ожидание текущего локального чтения. Список загрузится автоматически…")
+            self.status.setText(tr('Ожидание текущего локального чтения. Список загрузится автоматически…'))
 
     def _publish(self, snapshot, error=None):
         self.snapshot = snapshot
@@ -214,13 +215,13 @@ class WorktreesDialog(QDialog):
         if snapshot is not None:
             for branch in snapshot.branches:
                 self.branch.addItem(branch.name, branch)
-            self.branch.addItem("Detached — указать полный OID", None)
+            self.branch.addItem(tr('Detached — указать полный OID'), None)
         if error is not None:
-            self.status.setText(explain_worktree(error) + (" Список перечитан." if snapshot else " Список не подтверждён."))
+            self.status.setText(explain_worktree(error) + (tr(' Список перечитан.') if snapshot else tr(' Список не подтверждён.')))
         elif snapshot and snapshot.warning:
             self.status.setText(snapshot.warning)
         elif snapshot:
-            self.status.setText(f"Рабочих деревьев: {len(snapshot.entries)}." if snapshot.entries else "Список пуст.")
+            self.status.setText(tr('Рабочих деревьев: {0}.', len(snapshot.entries)) if snapshot.entries else tr('Список пуст.'))
         self._show_entries()
 
     def _loaded(self, snapshot, error):
@@ -254,11 +255,11 @@ class WorktreesDialog(QDialog):
     def _prepare(self, **args):
         self._busy = True
         self.preview = None
-        self.status.setText("Проверка выбранного действия…")
+        self.status.setText(tr('Проверка выбранного действия…'))
         self._controls()
         if not self.controller.prepare_worktree(self.view, self.snapshot, self._prepared, **args):
             self._busy = False
-            self.status.setText("Не удалось начать проверку. Обновите список.")
+            self.status.setText(tr('Не удалось начать проверку. Обновите список.'))
             self._controls()
 
     def _prepared(self, plan, error):
@@ -270,7 +271,7 @@ class WorktreesDialog(QDialog):
             self._controls()
             return
         self.preview = plan
-        self.status.setText("Ожидается подтверждение действия.")
+        self.status.setText(tr('Ожидается подтверждение действия.'))
         # TaskRunner releases the preview reservation after succeeded returns.
         QTimer.singleShot(0, self._offer_confirmation)
 
@@ -289,33 +290,31 @@ class WorktreesDialog(QDialog):
             return
         if isinstance(plan, WorktreeRemovePlan):
             if not self._closed_target(plan.entry):
-                self.status.setText("Рабочее дерево открыто или открывается. Закройте вкладку.")
+                self.status.setText(tr('Рабочее дерево открыто или открывается. Закройте вкладку.'))
                 return
-            title = "Удалить связанное рабочее дерево?"
-            text = (f"Папка будет удалена:\n{plan.entry.path}\n\n"
-                    f"Ветка / коммит: {plan.entry.branch or plan.entry.oid}\n"
-                    "Локальная ветка не удаляется. Данные не должны быть изменены.")
+            title = tr('Удалить связанное рабочее дерево?')
+            text = (tr('Папка будет удалена:\n{0}\n\nВетка / коммит: {1}\nЛокальная ветка не удаляется. Данные не должны быть изменены.', plan.entry.path, plan.entry.branch or plan.entry.oid))
         elif isinstance(plan, WorktreeAddPlan):
-            title = "Добавить рабочее дерево?"
-            text = f"Создать рабочее дерево:\n{plan.target}\n\nВетка / коммит: {plan.branch or 'detached'}\n{plan.oid}"
+            title = tr('Добавить рабочее дерево?')
+            text = tr('Создать рабочее дерево:\n{0}\n\nВетка / коммит: {1}\n{2}', plan.target, plan.branch or 'detached', plan.oid)
         else:
             return
         if QMessageBox.question(self, title, text, QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                 QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
-            self.status.setText("Действие отменено.")
+            self.status.setText(tr('Действие отменено.'))
             self.preview = None
             self._controls()
             return
         if not self._active() or self.preview is not plan or (
                 isinstance(plan, WorktreeRemovePlan) and not self._closed_target(plan.entry)):
-            self.status.setText("Контекст изменился. Обновите список.")
+            self.status.setText(tr('Контекст изменился. Обновите список.'))
             return
         self._writing = self._busy = True
-        self.status.setText("Выполняется поздняя проверка и операция Git…")
+        self.status.setText(tr('Выполняется поздняя проверка и операция Git…'))
         self._controls()
         if not self.controller.perform_worktree(self.view, plan, self._finished):
             self._writing = self._busy = False
-            self.status.setText("Действие не начато: контекст изменился или репозиторий занят.")
+            self.status.setText(tr('Действие не начато: контекст изменился или репозиторий занят.'))
             self._controls()
 
     def _finished(self, snapshot, error, current):
@@ -325,17 +324,17 @@ class WorktreesDialog(QDialog):
         if host is not None:
             host.invalidate_worktree_views(self.pane)
         if not current or self._retired:
-            text = explain_worktree(error) if error else "Операция с рабочим деревом завершена. Обновите список."
+            text = explain_worktree(error) if error else tr('Операция с рабочим деревом завершена. Обновите список.')
             if not self.pane._closing:
                 if self.pane._active_tab():
-                    self.pane.action_problem(text, title="Рабочие деревья") if error else self.pane.statusBar().showMessage(text)
+                    self.pane.action_problem(text, title=tr('Рабочие деревья')) if error else self.pane.statusBar().showMessage(text)
                 else:
                     self.pane._defer_tab_message(lambda: self.pane.statusBar().show_important_message(text))
             self.close()
             return
         self._publish(snapshot, error)
         if error is None:
-            self.status.setText("Операция завершена. Список подтверждён.")
+            self.status.setText(tr('Операция завершена. Список подтверждён.'))
             self.target.clear()
 
     def deactivate(self):
@@ -348,7 +347,7 @@ class WorktreesDialog(QDialog):
 
     def closeEvent(self, event):
         if self._writing and not self._retired:
-            self.status.setText("Дождитесь завершения операции.")
+            self.status.setText(tr('Дождитесь завершения операции.'))
             event.ignore()
             return
         self._retired = True
@@ -357,7 +356,7 @@ class WorktreesDialog(QDialog):
 
     def reject(self):
         if self._writing and not self._retired:
-            self.status.setText("Дождитесь завершения операции.")
+            self.status.setText(tr('Дождитесь завершения операции.'))
             return
         self._retired = True
         self.controller.cancel_worktree_view(self.view)

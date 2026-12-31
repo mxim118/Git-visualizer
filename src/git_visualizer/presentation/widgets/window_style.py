@@ -5,6 +5,7 @@ dialogs keep their OS title bar and ordinary native content, not a second
 card/title pretending to be an overlay. Geometry and dismissal guards are
 independent of these visual styles.
 """
+from git_visualizer.localization import tr
 
 from git_visualizer.presentation.theme import toned_style
 from math import ceil
@@ -167,8 +168,8 @@ class BusyGuardedDialog(QDialog):
 
     def _explain_busy_close(self):
         show_action_feedback(
-            self, "Окно нельзя закрыть",
-            "Дождитесь завершения операции Git и обновления состояния.",
+            self, tr('Окно нельзя закрыть'),
+            tr('Дождитесь завершения операции Git и обновления состояния.'),
         )
 
     def reject(self):

@@ -1,4 +1,5 @@
 """Owner-bound, nonmodal feedback for a rejected user action."""
+from git_visualizer.localization import tr
 
 from git_visualizer.presentation.theme import toned_style
 from PySide6.QtCore import QEvent, Qt
@@ -11,7 +12,7 @@ class ActionFeedback(QFrame):
     def __init__(self, owner):
         super().__init__(owner)
         self.setObjectName("action_feedback")
-        self.setAccessibleName("Уведомление о действии")
+        self.setAccessibleName(tr('Уведомление о действии'))
         toned_style(self,
             "QFrame#action_feedback {background:#fff4dd;color:#382900;"
             "border:none;border-radius:7px;}"
@@ -31,8 +32,8 @@ class ActionFeedback(QFrame):
         dismiss = QToolButton(self)
         dismiss.setObjectName("dismiss_action_feedback")
         dismiss.setText("×")
-        dismiss.setAccessibleName("Закрыть уведомление")
-        dismiss.setToolTip("Закрыть уведомление")
+        dismiss.setAccessibleName(tr('Закрыть уведомление'))
+        dismiss.setToolTip(tr('Закрыть уведомление'))
         self._dismiss_button = dismiss
         self._on_dismiss = None
         dismiss.clicked.connect(self.dismiss)
@@ -64,7 +65,7 @@ class ActionFeedback(QFrame):
             self._on_dismiss = None
             old()
         self._on_dismiss = on_dismiss
-        label = "Отменить запрос" if on_dismiss is not None else "Закрыть уведомление"
+        label = tr('Отменить запрос') if on_dismiss is not None else tr('Закрыть уведомление')
         self._dismiss_button.setAccessibleName(label)
         self._dismiss_button.setToolTip(label)
         self.heading.setText(title)

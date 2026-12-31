@@ -1,4 +1,5 @@
 """A small cached rendering of the loaded topology, not a second Git query/scene."""
+from git_visualizer.localization import tr
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen, QPixmap, QPolygonF, QTransform
 from PySide6.QtWidgets import QFrame
@@ -9,8 +10,8 @@ class GraphMap(QFrame):
     def __init__(self, view):
         super().__init__(view)
         self.setObjectName("mini_map")
-        self.setAccessibleName("Мини-карта истории")
-        self.setToolTip("Область просмотра. Нажмите, чтобы переместить граф.")
+        self.setAccessibleName(tr('Мини-карта истории'))
+        self.setToolTip(tr('Область просмотра. Нажмите, чтобы переместить граф.'))
         self.setFixedSize(136, 88)
         self.view = view
         self.cached = None

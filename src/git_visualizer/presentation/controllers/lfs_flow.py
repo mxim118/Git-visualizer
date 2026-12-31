@@ -1,4 +1,5 @@
 """Worker ownership for local LFS inspection and restoration."""
+from git_visualizer.localization import tr
 from functools import partial
 
 from git_visualizer.presentation.workers.task_runner import ResourceKey
@@ -22,7 +23,7 @@ class LFSFlow:
                 return False
             def claim():
                 if self.lfs_session != session:
-                    raise ValueError("Контекст изменился.")
+                    raise ValueError(tr('Контекст изменился.'))
                 permit.claim()
             work = partial(service.restore_lfs, location, detail, permit.is_set, claim)
         else:
@@ -34,7 +35,7 @@ class LFSFlow:
             elif kind == "detail":
                 work = partial(service.detail_lfs, location, entry, permit.is_set)
             else:
-                raise ValueError("Неизвестный запрос LFS.")
+                raise ValueError(tr('Неизвестный запрос LFS.'))
         task = self._runner.submit(work, key=key, name=f"lfs-{kind}")
         if task is None:
             return False
@@ -45,7 +46,7 @@ class LFSFlow:
             if write:
                 self._confirmed_write_name = None
             if self.lfs_session != session or not permit.is_set():
-                callback(None, ValueError("Контекст или запрос отменён. Обновите просмотр перед повтором."))
+                callback(None, ValueError(tr('Контекст или запрос отменён. Обновите просмотр перед повтором.')))
                 return
             callback(value,error)
 

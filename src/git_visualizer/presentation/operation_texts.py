@@ -3,6 +3,7 @@
 Presentation не вычисляет состояние операции: оно приходит из Application.
 Здесь только подписи типа/причины/конфликта и подтверждения опасных действий.
 """
+from git_visualizer.localization import tr, translated_static
 
 from dataclasses import dataclass
 
@@ -104,81 +105,70 @@ _ACTION_SUCCESS_TEXTS: dict[str, str] = {
 
 def operation_kind_text(kind: GitOperationKind) -> str:
     """Русская подпись типа операции."""
-    return _KIND_TEXTS[kind]
+    return translated_static(_KIND_TEXTS)[kind]
 
 
 def conflict_type_text(conflict_type: ConflictType | None) -> str:
     """Русская подпись unmerged-кода; ``None`` — общая пометка конфликта."""
     if conflict_type is None:
-        return "конфликт (unmerged)"
-    return _CONFLICT_TEXTS[conflict_type]
+        return tr('конфликт (unmerged)')
+    return translated_static(_CONFLICT_TEXTS)[conflict_type]
 
 
 def reason_text(reason: str | None) -> str:
     """Безопасное пояснение причины из ``REASON_*``."""
     if not reason:
         return ""
-    return _REASON_TEXTS.get(reason, "Действие недоступно для текущего состояния.")
+    return translated_static(_REASON_TEXTS).get(reason, tr('Действие недоступно для текущего состояния.'))
 
 
 def operation_title_text(state: GitOperationState) -> str:
     """Подпись текущей операции в окне."""
-    result = f"Операция Git: {operation_kind_text(state.kind)}"
+    result = tr('Операция Git: {0}', operation_kind_text(state.kind))
     step = state.rebase
     if step is not None:
         if step.owned_plan:
-            result = "Операция Git: Интерактивный Rebase"
-        result += f" · Ветка: {step.branch}"
+            result = tr('Операция Git: Интерактивный Rebase')
+        result += tr(' · Ветка: {0}', step.branch)
         if step.group_size > 1:
-            result += f" · Группа: {step.group_size} коммитов ({step.group_action})"
+            result += tr(' · Группа: {0} коммитов ({1})', step.group_size, step.group_action)
         if step.number is not None:
-            result += f" · Шаг {step.number} из {step.total}"
+            result += tr(' · Шаг {0} из {1}', step.number, step.total)
     return result
 
 
 def bisect_details(step):
     if step.phase is BisectPhase.CHANGED:
         if step.reason == "origin-changed":
-            return ("Исходная ветка изменилась. Возврат к исходному состоянию не доказан; Bisect сохранён. "
-                    "Сохраните свои изменения, проверьте git status, git bisect log и исходный ref. "
-                    "Ручной git bisect reset может перейти на новую вершину, а не сохранённый OID; "
-                    "выполняйте его вне приложения только если сознательно согласны с этим. "
-                    "Приложение не запускает reset и не удаляет служебные ссылки.")
-        return ("Состояние изменилось или не удалось доказать его. Сохраните свои изменения, "
-                "проверьте git status и git bisect log. Если решите завершить поиск вне приложения, "
-                "учтите, что git bisect reset переключает рабочее дерево. Автоматического reset нет.")
+            return (tr('Исходная ветка изменилась. Возврат к исходному состоянию не доказан; Bisect сохранён. Сохраните свои изменения, проверьте git status, git bisect log и исходный ref. Ручной git bisect reset может перейти на новую вершину, а не сохранённый OID; выполняйте его вне приложения только если сознательно согласны с этим. Приложение не запускает reset и не удаляет служебные ссылки.'))
+        return (tr('Состояние изменилось или не удалось доказать его. Сохраните свои изменения, проверьте git status и git bisect log. Если решите завершить поиск вне приложения, учтите, что git bisect reset переключает рабочее дерево. Автоматического reset нет.'))
     if step.reason == "dirty":
-        return ("Индекс или рабочее дерево изменены. Сохраните данные самостоятельно, "
-                "верните рабочее дерево в чистое состояние и обновите статус. Ничего не сбрасывается.")
+        return (tr('Индекс или рабочее дерево изменены. Сохраните данные самостоятельно, верните рабочее дерево в чистое состояние и обновите статус. Ничего не сбрасывается.'))
     if step.phase is BisectPhase.CANDIDATE:
-        return ("Проверьте текущий коммит вручную. Выберите «Работает», «Не работает» или "
-                "«Не могу проверить». Git переключит рабочее дерево к следующему кандидату. "
-                "Приложение не запускает программы репозитория.")
+        return (tr('Проверьте текущий коммит вручную. Выберите «Работает», «Не работает» или «Не могу проверить». Git переключит рабочее дерево к следующему кандидату. Приложение не запускает программы репозитория.'))
     if step.phase is BisectPhase.FOUND:
-        return ("Найден первый проблемный коммит. Это не обязательно текущий checkout. "
-                "Завершите поиск явно и вернитесь к подтверждённой исходной ветке."
+        return (tr('Найден первый проблемный коммит. Это не обязательно текущий checkout. Завершите поиск явно и вернитесь к подтверждённой исходной ветке.')
                 if step.native_active else
-                "Найден первый проблемный коммит; Git уже закончил однозначный поиск без переключения. "
-                "Подтвердите завершение. Повторный reset не требуется.")
+                tr('Найден первый проблемный коммит; Git уже закончил однозначный поиск без переключения. Подтвердите завершение. Повторный reset не требуется.'))
     if step.phase is BisectPhase.AMBIGUOUS:
-        return "Однозначный результат невозможен из-за Skip. Возможные коммиты приведены ниже."
+        return tr('Однозначный результат невозможен из-за Skip. Возможные коммиты приведены ниже.')
     if step.phase is BisectPhase.LIMIT:
-        return "Более 1000 возможных проблемных коммитов: превышён предел доказательства. Точный результат не заявляется."
-    return "Поиск завершён."
+        return tr('Более 1000 возможных проблемных коммитов: превышён предел доказательства. Точный результат не заявляется.')
+    return tr('Поиск завершён.')
 
 
 def bisect_evidence_text(step):
-    rows = [f"Исходная ветка: {step.branch}", f"Исходный OID: {step.original_head}",
-            f"Действительный OID исходного ref: {step.current_origin or 'отсутствует / не подтверждён'}"]
+    rows = [tr('Исходная ветка: {0}', step.branch), tr('Исходный OID: {0}', step.original_head),
+            tr('Действительный OID исходного ref: {0}', step.current_origin or tr('отсутствует / не подтверждён'))]
     if step.candidate:
-        rows.append(f"Текущий checkout: {step.candidate}")
+        rows.append(tr('Текущий checkout: {0}', step.candidate))
     if step.bad:
-        rows.append(f"Известный bad: {step.bad}")
-    rows.append(f"Good-границ: {step.good_count}; Skip: {step.skip_count}; возможных кандидатов: {step.remaining}")
+        rows.append(tr('Известный bad: {0}', step.bad))
+    rows.append(tr('Good-границ: {0}; Skip: {1}; возможных кандидатов: {2}', step.good_count, step.skip_count, step.remaining))
     if step.found:
-        rows.extend(("", "Первый проблемный коммит:", step.found))
+        rows.extend(("", tr('Первый проблемный коммит:'), step.found))
     if step.possibilities:
-        rows.extend(("", f"Возможные первые bad (показано {len(step.possibilities)} из {step.remaining}):", *step.possibilities))
+        rows.extend(("", tr('Возможные первые bad (показано {0} из {1}):', len(step.possibilities), step.remaining), *step.possibilities))
     return "\n".join(rows)
 
 
@@ -190,15 +180,15 @@ def operation_details_text(state: GitOperationState) -> str:
         return reason_text(state.reason)
     if state.conflicted_paths:
         count = len(state.conflicted_paths)
-        text = f"Конфликтующих файлов: {count}. Разрешите их во внешнем редакторе и отметьте готовые."
+        text = tr('Конфликтующих файлов: {0}. Разрешите их во внешнем редакторе и отметьте готовые.', count)
         if state.rebase and state.rebase.continue_block_reason:
             text += " " + reason_text(state.rebase.continue_block_reason)
         elif state.rebase and state.rebase.group_size > 1:
             text += " " + reason_text(REASON_GROUP_SKIP)
         return text
     if state.can_continue:
-        return "Конфликты не обнаружены — можно продолжить операцию."
-    return reason_text(state.reason) or "Продолжение сейчас недоступно."
+        return tr('Конфликты не обнаружены — можно продолжить операцию.')
+    return reason_text(state.reason) or tr('Продолжение сейчас недоступно.')
 
 
 def operation_blocks_writes(state: GitOperationState | None) -> bool:
@@ -212,11 +202,10 @@ def operation_status_text(state: GitOperationState) -> str:
         return f"Bisect: {bisect_details(state.bisect)}"
     if not state.is_supported:
         return (
-            f"{operation_kind_text(state.kind)}: действия записи заблокированы."
+            tr('{0}: действия записи заблокированы.', operation_kind_text(state.kind))
         )
     return (
-        f"{operation_kind_text(state.kind)}: конфликтующих файлов "
-        f"{len(state.conflicted_paths)}. Действия записи заблокированы."
+        tr('{0}: конфликтующих файлов {1}. Действия записи заблокированы.', operation_kind_text(state.kind), len(state.conflicted_paths))
     )
 
 
@@ -224,50 +213,47 @@ def operation_write_blocked_text(state: GitOperationState) -> str:
     """Пояснение отказа действия записи при активной операции."""
     if not state.is_supported:
         return f"{operation_title_text(state)}. {operation_details_text(state)}"
-    button = "Конфликты" if state.conflicted_paths else "Операция Git"
+    button = tr('Конфликты') if state.conflicted_paths else tr('Операция Git')
     return (
-        f"{operation_title_text(state)}. Действия записи заблокированы, пока "
-        f"операция не завершена. Откройте «{button}» на панели «Изменения», "
-        "чтобы посмотреть состояние операции и доступные действия."
+        tr('{0}. Действия записи заблокированы, пока операция не завершена. Откройте «{1}» на панели «Изменения», чтобы посмотреть состояние операции и доступные действия.', operation_title_text(state), button)
     )
 
 
 def operation_progress_text(action: str) -> str:
-    return _ACTION_PROGRESS_TEXTS.get(action, "Выполняется Git-операция…")
+    return translated_static(_ACTION_PROGRESS_TEXTS).get(action, tr('Выполняется Git-операция…'))
 
 
 def operation_success_text(action: str) -> str:
-    return _ACTION_SUCCESS_TEXTS.get(action, "Git-операция завершена.")
+    return translated_static(_ACTION_SUCCESS_TEXTS).get(action, tr('Git-операция завершена.'))
 
 
 def operation_continue_unavailable_text(state: GitOperationState) -> str:
     """Причина, по которой Continue недоступно (для подсказки кнопки)."""
     if not state.is_supported:
-        return "Для этой операции Continue не поддерживается."
-    return reason_text(state.reason) or "Продолжение недоступно."
+        return tr('Для этой операции Continue не поддерживается.')
+    return reason_text(state.reason) or tr('Продолжение недоступно.')
 
 
 def operation_skip_unavailable_text(state: GitOperationState) -> str:
     if state.kind is GitOperationKind.MERGE:
-        return "Для Merge Skip не поддерживается."
+        return tr('Для Merge Skip не поддерживается.')
     if state.rebase and state.rebase.group_size > 1:
         return reason_text(REASON_GROUP_SKIP)
-    return reason_text(state.reason) or "Skip недоступен."
+    return reason_text(state.reason) or tr('Skip недоступен.')
 
 
 def operation_abort_unavailable_text(state: GitOperationState) -> str:
     if not state.is_supported:
-        return "Для этой операции Abort не поддерживается."
-    return "Отмена сейчас недоступна."
+        return tr('Для этой операции Abort не поддерживается.')
+    return tr('Отмена сейчас недоступна.')
 
 
 def conflict_resolution_status_text(path: str, *, resolved: bool) -> str:
     """Итог отметки конфликтного файла по фактическому status."""
     if resolved:
-        return f"Файл отмечен разрешённым: {path}."
+        return tr('Файл отмечен разрешённым: {0}.', path)
     return (
-        f"Git всё ещё сообщает конфликт для «{path}». Проверьте файл, сохраните "
-        "изменения и отметьте его снова."
+        tr('Git всё ещё сообщает конфликт для «{0}». Проверьте файл, сохраните изменения и отметьте его снова.', path)
     )
 
 
@@ -284,10 +270,10 @@ class OperationConfirmation:
 def continue_confirmation(state: GitOperationState) -> OperationConfirmation:
     """Only stopped rebase requires confirmation for Continue."""
     return OperationConfirmation(
-        title="Продолжение Rebase", question="Продолжить перебазирование?",
-        warning="Git запишет подготовленное разрешение и перейдёт к следующему коммиту. Возможен новый конфликт.",
+        title=tr('Продолжение Rebase'), question=tr('Продолжить перебазирование?'),
+        warning=tr('Git запишет подготовленное разрешение и перейдёт к следующему коммиту. Возможен новый конфликт.'),
         details=(f"{operation_title_text(state)}\n"
-                 + ("Git: Continue с доверенным внутренним редактором подтверждённого сообщения"
+                 + (tr('Git: Continue с доверенным внутренним редактором подтверждённого сообщения')
                     if state.rebase and state.rebase.owned_plan else "Git: git -c core.editor=true rebase --continue")),
     )
 
@@ -296,18 +282,14 @@ def abort_confirmation(state: GitOperationState) -> OperationConfirmation:
     """Подтверждение отмены: по умолчанию безопасная кнопка «Нет»."""
     kind_text = operation_kind_text(state.kind)
     return OperationConfirmation(
-        title=f"Отмена операции — {kind_text}",
-        question=f"Отменить текущую операцию «{kind_text}»?",
+        title=tr('Отмена операции — {0}', kind_text),
+        question=tr('Отменить текущую операцию «{0}»?', kind_text),
         warning=(
-            ("Git отменит весь перенос и вернёт исходную ветку. Сохраните отдельно ценные изменения: "
-             "могут быть потеряны и другие незакоммиченные правки. " if state.rebase else "Git отменит текущую операцию. ")
-            + "Незакоммиченные результаты "
-            "разрешения конфликтов могут быть потеряны; приложение не "
-            "восстанавливает изменения, внесённые извне во время операции."
+            (tr('Git отменит весь перенос и вернёт исходную ветку. Сохраните отдельно ценные изменения: могут быть потеряны и другие незакоммиченные правки. ') if state.rebase else tr('Git отменит текущую операцию. '))
+            + tr('Незакоммиченные результаты разрешения конфликтов могут быть потеряны; приложение не восстанавливает изменения, внесённые извне во время операции.')
         ),
         details=(
-            f"{operation_title_text(state)}\nКонфликтующих файлов: {len(state.conflicted_paths)}\n"
-            f"Git: {_abort_command_text(state.kind)}"
+            tr('{0}\nКонфликтующих файлов: {1}\nGit: {2}', operation_title_text(state), len(state.conflicted_paths), _abort_command_text(state.kind))
         ),
     )
 
@@ -316,16 +298,15 @@ def skip_confirmation(state: GitOperationState) -> OperationConfirmation:
     """Подтверждение Skip: текущий коммит/патч и разрешения отбрасываются."""
     kind_text = operation_kind_text(state.kind)
     return OperationConfirmation(
-        title=f"Пропуск шага — {kind_text}",
-        question="Пропустить текущий шаг операции?",
+        title=tr('Пропуск шага — {0}', kind_text),
+        question=tr('Пропустить текущий шаг операции?'),
         warning=(
-            "Текущий применяемый коммит/патч и его разрешения конфликтов будут "
-            "отброшены. Пустой коммит не создаётся."
-            + (" Git также может отбросить другие незакоммиченные правки; сохраните их отдельно." if state.rebase else "")
+            tr('Текущий применяемый коммит/патч и его разрешения конфликтов будут отброшены. Пустой коммит не создаётся.')
+            + (tr(' Git также может отбросить другие незакоммиченные правки; сохраните их отдельно.') if state.rebase else "")
         ),
         details=(
-            f"{operation_title_text(state)}\nКонфликтующих файлов: {len(state.conflicted_paths)}\n"
-            + (f"Коммит: {state.rebase.commit}\n" if state.rebase else "")
+            tr('{0}\nКонфликтующих файлов: {1}\n', operation_title_text(state), len(state.conflicted_paths))
+            + (tr('Коммит: {0}\n', state.rebase.commit) if state.rebase else "")
             + f"Git: {_skip_command_text(state.kind)}"
         ),
     )

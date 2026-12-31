@@ -1,4 +1,5 @@
 """Parent/child reservation and session-bound confirmation for direct gitlinks."""
+from git_visualizer.localization import tr
 from dataclasses import replace
 from functools import partial
 from os.path import normcase
@@ -172,7 +173,7 @@ class SubmoduleFlow:
                 self._submodule_snapshot = snapshot
                 detail = SubmoduleDetail(entry=plan.entry, state=SubmoduleState.MATCH,
                     location=child, oid=plan.target_oid, branch=plan.branch if plan.old_oid == plan.target_oid else None,
-                    reason="Локальный результат подтверждён. Повторный checkout не требуется.")
+                    reason=tr('Локальный результат подтверждён. Повторный checkout не требуется.'))
                 self._submodule_detail = detail
             callback(snapshot if current else None, detail, error, current, child, projected)
         task.succeeded.connect(done)

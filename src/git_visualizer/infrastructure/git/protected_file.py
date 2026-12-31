@@ -3,6 +3,7 @@
 ReplaceFileW has documented partial failure outcomes. Never assume that a
 reported failure means rollback, and never write over an unrecognised file.
 """
+from git_visualizer.localization import tr
 import ctypes
 import hashlib
 from dataclasses import dataclass
@@ -39,7 +40,7 @@ class _SA(ctypes.Structure):
 
 def _api():
     if os.name != "nt":
-        raise ProtectedFileError("Безопасное сохранение доступно только в Windows.")
+        raise ProtectedFileError(tr('Безопасное сохранение доступно только в Windows.'))
     k = ctypes.WinDLL("kernel32", use_last_error=True)
     a = ctypes.WinDLL("advapi32", use_last_error=True)
     k.CreateFileW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, ctypes.POINTER(_SA), w.DWORD, w.DWORD, w.HANDLE]
@@ -72,7 +73,7 @@ def _info(k, handle):
     _ok(k.GetFileInformationByHandle(handle, ctypes.byref(info)))
     identity = (info.volume, info.file_hi, info.file_lo)
     if not any(identity[1:]):
-        raise ProtectedFileError("Невозможно установить физическую идентичность файла.")
+        raise ProtectedFileError(tr('Невозможно установить физическую идентичность файла.'))
     return info, identity
 
 
@@ -86,11 +87,11 @@ def _dacl(k, a, handle):
     try:
         size = a.GetSecurityDescriptorLength(sd)
         if not 0 < size <= 256 * 1024:
-            raise ProtectedFileError("Невозможно проверить DACL файла.")
+            raise ProtectedFileError(tr('Невозможно проверить DACL файла.'))
         raw = ctypes.string_at(sd, size)
         revision, _, flags, owner, group, _, acl = struct.unpack_from("<BBHIIII", raw)
         if revision != 1 or not flags & 0x8000 or not owner or not group:
-            raise ProtectedFileError("Невозможно сопоставить дескриптор безопасности.")
+            raise ProtectedFileError(tr('Невозможно сопоставить дескриптор безопасности.'))
         # GetSecurityInfo may lay out a self-relative descriptor differently
         # and Windows sets SE_DACL_AUTO_INHERITED when it recalculates inherited
         # ACEs. Compare the real owner/group, protection, ordered ACEs and
@@ -130,9 +131,9 @@ def _handle(k, path, *, directory=False, create_acl=None, create=False, deleting
     try:
         info, key = _info(k, h)
         if info.attrs & _REPARSE or bool(info.attrs & _DIR) != directory:
-            raise ProtectedFileError("Ссылка, junction/reparse или иной тип файла не поддерживается.")
+            raise ProtectedFileError(tr('Ссылка, junction/reparse или иной тип файла не поддерживается.'))
         if not directory and info.links != 1 and not (installed_executable and stable):
-            raise ProtectedFileError("Редактор не изменяет файл с несколькими жёсткими ссылками.")
+            raise ProtectedFileError(tr('Редактор не изменяет файл с несколькими жёсткими ссылками.'))
         yield h, info, key
     finally:
         k.CloseHandle(h)
@@ -145,7 +146,7 @@ def checked_target(root: Path, relative: str):
                    or '<' in p or '>' in p or ':' in p or any(ord(c) < 32 for c in p)
                    or (os.path.isreserved(p) if hasattr(os.path, "isreserved") else Path(p).is_reserved())
                    for p in parts)):
-        raise ProtectedFileError("Неподдерживаемый или неоднозначный путь Windows.")
+        raise ProtectedFileError(tr('Неподдерживаемый или неоднозначный путь Windows.'))
     return root.joinpath(*parts)
 
 
@@ -161,11 +162,11 @@ def _pinned(path: Path):
 def _proof(k, a, parents, h, info, key, *, limit=BYTE_LIMIT):
     size = (info.size_hi << 32) + info.size_lo
     if size > limit:
-        raise ProtectedFileError(f"Файл превышает лимит {limit // 1024} КиБ.")
+        raise ProtectedFileError(tr('Файл превышает лимит {0} КиБ.', limit // 1024))
     buf, count = ctypes.create_string_buffer(size + 1), w.DWORD()
     _ok(k.ReadFile(h, buf, size + 1, ctypes.byref(count), None))
     if count.value != size:
-        raise ProtectedFileError("Размер файла изменился во время чтения.")
+        raise ProtectedFileError(tr('Размер файла изменился во время чтения.'))
     return FileProof(parents=parents, identity=key, mode=(info.attrs & ~(0x20 | 0x80),),
                      acl=_dacl(k, a, h), data=bytes(buf[:size]))
 
@@ -180,7 +181,7 @@ def _discard(k, a, parents, path, expected, *, inspect=_proof):
     # handle, with third-party writes/renames held off until it is closed.
     with _handle(k, path, deleting=True) as opened:
         if inspect(k, a, parents, *opened) != expected:
-            raise ProtectedFileError("Временная копия изменилась.")
+            raise ProtectedFileError(tr('Временная копия изменилась.'))
         disposition = ctypes.c_ubyte(1)
         _ok(k.SetFileInformationByHandle(opened[0], 4, ctypes.byref(disposition), 1))
 
@@ -193,9 +194,9 @@ def captured_file(path):
             proof = _read(k, a, parents, path)
             yield proof
             if _read(k, a, parents, path) != proof:
-                raise ProtectedFileError("Рабочий файл изменился во время чтения.")
+                raise ProtectedFileError(tr('Рабочий файл изменился во время чтения.'))
     except FileNotFoundError as e:
-        raise ProtectedFileError("Рабочий файл или его каталог отсутствует; редактор их не создаёт.") from e
+        raise ProtectedFileError(tr('Рабочий файл или его каталог отсутствует; редактор их не создаёт.')) from e
 
 
 def read_file(path):
@@ -203,7 +204,7 @@ def read_file(path):
         with _pinned(path) as (k, a, parents):
             return _read(k, a, parents, path)
     except FileNotFoundError as e:
-        raise ProtectedFileError("Рабочий файл или его каталог отсутствует; редактор их не создаёт.") from e
+        raise ProtectedFileError(tr('Рабочий файл или его каталог отсутствует; редактор их не создаёт.')) from e
 
 
 def _replace(k, path, temp, backup):
@@ -223,7 +224,7 @@ def write_file(path, original, proposed, validate):
     with _pinned(path) as (k, a, parents):
         def fresh():
             if _read(k, a, parents, path) != original:
-                raise ProtectedFileError("Файл изменился на диске. Каталог, содержимое, режим или DACL изменились.")
+                raise ProtectedFileError(tr('Файл изменился на диске. Каталог, содержимое, режим или DACL изменились.'))
 
         fresh()
         if original.data == proposed:
@@ -231,9 +232,9 @@ def write_file(path, original, proposed, validate):
             fresh()
             return original
         if original.mode[0] & ~(0x1 | 0x2 | 0x4 | 0x2000):
-            raise ProtectedFileError("Особый режим рабочего файла не поддерживается.")
+            raise ProtectedFileError(tr('Особый режим рабочего файла не поддерживается.'))
         if original.mode[0] & 1:
-            raise ProtectedFileError("Файл помечен «только для чтения».")
+            raise ProtectedFileError(tr('Файл помечен «только для чтения».'))
         token = uuid.uuid4().hex
         temp, backup = (path.with_name(f".gv-{token}.{suffix}") for suffix in ("tmp", "bak"))
         temp_id = None
@@ -242,21 +243,21 @@ def write_file(path, original, proposed, validate):
             with _handle(k, temp, create_acl=original.acl) as (h, _, key):
                 temp_id = key
                 if _dacl(k, a, h) != original.acl:
-                    raise ProtectedFileError("Нельзя создать временный файл с теми же правами доступа.")
+                    raise ProtectedFileError(tr('Нельзя создать временный файл с теми же правами доступа.'))
                 count = w.DWORD()
                 _ok(k.WriteFile(h, proposed, len(proposed), ctypes.byref(count), None))
                 _ok(k.FlushFileBuffers(h))
                 if count.value != len(proposed):
-                    raise ProtectedFileError("Временная копия записана не полностью.")
+                    raise ProtectedFileError(tr('Временная копия записана не полностью.'))
                 if original.mode[0]:
                     mode = _BasicInfo(attrs=original.mode[0] | 0x20)
                     _ok(k.SetFileInformationByHandle(h, 0, ctypes.byref(mode), ctypes.sizeof(mode)))
             staging = _read(k, a, parents, temp)
             if staging.identity != temp_id or staging.data != proposed or _maybe(k, a, parents, backup) is not None:
-                raise ProtectedFileError("Временные имена больше не принадлежат этой операции.")
+                raise ProtectedFileError(tr('Временные имена больше не принадлежат этой операции.'))
             validate()  # Git operation, repo, index, available objects and active session
             if _read(k, a, parents, temp) != staging or _maybe(k, a, parents, backup) is not None:
-                raise ProtectedFileError("Временные файлы изменились перед заменой.")
+                raise ProtectedFileError(tr('Временные файлы изменились перед заменой.'))
             fresh()     # compare file identity/mode, original bytes and protected DACL last
             attempted = True
             try:
@@ -276,17 +277,16 @@ def write_file(path, original, proposed, validate):
                 if leftover is not None:
                     _discard(k, a, parents, temp, staging)
                 attempted = False
-                raise ProtectedFileError("Файл не изменён: Windows отклонила замену. Черновик остался в окне.") from error
+                raise ProtectedFileError(tr('Файл не изменён: Windows отклонила замену. Черновик остался в окне.')) from error
             raise OSError("Uncertain ReplaceFile outcome") from error
         except (OSError, ProtectedFileError) as error:
             if attempted:
                 raise ProtectedFileError(
-                    f"Исход замены не подтверждён. Не повторяйте запись: сравните {path.name}, "
-                    f"{backup.name} и {temp.name}, если они существуют. Черновик доступен для копирования."
+                    tr('Исход замены не подтверждён. Не повторяйте запись: сравните {0}, {1} и {2}, если они существуют. Черновик доступен для копирования.', path.name, backup.name, temp.name)
                 ) from error
             if isinstance(error, ProtectedFileError):
                 raise
-            raise ProtectedFileError("Не удалось подготовить запись. Оригинал не заменялся; черновик сохранён в окне.") from error
+            raise ProtectedFileError(tr('Не удалось подготовить запись. Оригинал не заменялся; черновик сохранён в окне.')) from error
         finally:
             if temp_id is not None and not attempted:
                 try:
@@ -329,12 +329,12 @@ def create_file(path, expected_parents, proposed, validate):
     with _pinned(path) as (k, a, parents):
         def absent():
             if parents != expected_parents:
-                raise ProtectedFileError("Файл изменился на диске: родительский каталог сменился.")
+                raise ProtectedFileError(tr('Файл изменился на диске: родительский каталог сменился.'))
             try:
                 path.lstat()  # A competing leaf, even a link, need never be opened.
             except FileNotFoundError:
                 return
-            raise ProtectedFileError("Файл изменился на диске: имя уже занято.")
+            raise ProtectedFileError(tr('Файл изменился на диске: имя уже занято.'))
         absent()
         temp = path.with_name(f".gv-{uuid.uuid4().hex}.tmp")
         key = None
@@ -345,20 +345,20 @@ def create_file(path, expected_parents, proposed, validate):
                 _ok(k.WriteFile(h, proposed, len(proposed), ctypes.byref(count), None))
                 _ok(k.FlushFileBuffers(h))
                 if count.value != len(proposed):
-                    raise ProtectedFileError("Не все байты записаны во временный файл.")
+                    raise ProtectedFileError(tr('Не все байты записаны во временный файл.'))
             with _handle(k, temp, deleting=True) as held:
                 proof = _proof(k, a, parents, *held)
                 if proof.identity != key or proof.data != proposed or proof.mode != (0,):
-                    raise ProtectedFileError("Временная копия изменилась.")
+                    raise ProtectedFileError(tr('Временная копия изменилась.'))
                 validate()
                 absent()
                 _publish(k, held[0], path)
                 published = True
                 if _read(k, a, parents, path) != proof:
-                    raise ProtectedFileError("Создание не подтверждено. Проверьте файл перед повторной записью.")
+                    raise ProtectedFileError(tr('Создание не подтверждено. Проверьте файл перед повторной записью.'))
                 return proof
         except FileExistsError as error:
-            raise ProtectedFileError("Файл изменился на диске: другой процесс уже создал его.") from error
+            raise ProtectedFileError(tr('Файл изменился на диске: другой процесс уже создал его.')) from error
         finally:
             if key is not None and not published:
                 try:
@@ -390,9 +390,9 @@ def _header(k, a, h, info, identity):
 def _stream(k, a, parents, h, info, identity, *, limit, check, sink=None):
     before = _header(k, a, h, info, identity)
     if before[1] > limit:
-        raise ProtectedFileError("Файл превышает лимит потоковой проверки.")
+        raise ProtectedFileError(tr('Файл превышает лимит потоковой проверки.'))
     if before[4] != 1 or before[2][0] & (_DIR | _REPARSE):
-        raise ProtectedFileError("Неподдерживаемый тип исходного файла.")
+        raise ProtectedFileError(tr('Неподдерживаемый тип исходного файла.'))
     block = ctypes.create_string_buffer(1024 * 1024)
     digest, size = hashlib.sha256(), 0
     count, written = w.DWORD(), w.DWORD()
@@ -403,14 +403,14 @@ def _stream(k, a, parents, h, info, identity, *, limit, check, sink=None):
             break
         size += count.value
         if size > limit or size > before[1]:
-            raise ProtectedFileError("Размер увеличился во время потокового чтения.")
+            raise ProtectedFileError(tr('Размер увеличился во время потокового чтения.'))
         digest.update(block[:count.value])
         if sink is not None:
             _ok(k.WriteFile(sink, block, count.value, ctypes.byref(written), None))
             if written.value != count.value:
-                raise ProtectedFileError("Неполная потоковая запись.")
+                raise ProtectedFileError(tr('Неполная потоковая запись.'))
     if size != before[1] or _header(k, a, h, *_info(k, h)) != before:
-        raise ProtectedFileError("Файл изменился во время потоковой проверки.")
+        raise ProtectedFileError(tr('Файл изменился во время потоковой проверки.'))
     return StreamProof(parents=parents, identity=identity, mode=before[2], acl=before[3],
                        size=size, sha256=digest.hexdigest())
 
@@ -436,14 +436,14 @@ def replace_from_stream(path, original, source, source_header, *, size, digest, 
     ReplaceFileW leaves the original and the cache untouched.
     """
     if not 0 <= size <= limit:
-        raise ProtectedFileError("Размер превышает лимит локального восстановления.")
+        raise ProtectedFileError(tr('Размер превышает лимит локального восстановления.'))
     with _pinned(path) as (k, a, parents), _pinned(source) as (_, _, source_parents):
         def fresh():
             if _read(k, a, parents, path) != original:
-                raise ProtectedFileError("Файл изменился на диске.")
+                raise ProtectedFileError(tr('Файл изменился на диске.'))
         fresh()
         if original.mode[0] & ~(0x2 | 0x4 | 0x2000):
-            raise ProtectedFileError("Особый режим либо только чтение; запись запрещена.")
+            raise ProtectedFileError(tr('Особый режим либо только чтение; запись запрещена.'))
         token = uuid.uuid4().hex
         temp, backup = (path.with_name(f".gv-{token}.{suffix}") for suffix in ("tmp", "bak"))
         temp_id, attempted = None, False
@@ -471,17 +471,17 @@ def replace_from_stream(path, original, source, source_header, *, size, digest, 
         with _handle(k, source, stable=True) as source_opened:
             initial = _header(k, a, *source_opened)
             if (source_parents, initial) != source_header or initial[1] != size:
-                raise ProtectedFileError("Локальный payload или его каталог изменился.")
+                raise ProtectedFileError(tr('Локальный payload или его каталог изменился.'))
             staged = None
             try:
                 with _handle(k, temp, create_acl=original.acl, deleting=True) as (handle, _, temp_id):
                     try:
                         if _dacl(k, a, handle) != original.acl:
-                            raise ProtectedFileError("Не удалось сохранить ACL временного файла.")
+                            raise ProtectedFileError(tr('Не удалось сохранить ACL временного файла.'))
                         copied = _stream(k, a, source_parents, *source_opened,
                                          limit=size, check=check, sink=handle)
                         if copied.size != size or copied.sha256 != digest:
-                            raise ProtectedFileError("SHA-256 или размер локального payload не совпадает с pointer.")
+                            raise ProtectedFileError(tr('SHA-256 или размер локального payload не совпадает с pointer.'))
                         _ok(k.FlushFileBuffers(handle))
                         if original.mode[0]:
                             mode = _BasicInfo(attrs=original.mode[0] | 0x20)
@@ -490,18 +490,18 @@ def replace_from_stream(path, original, source, source_header, *, size, digest, 
                         staged = inspect(k, a, parents, handle, *_info(k, handle))
                         if (staged.identity != temp_id or staged.mode != original.mode or staged.acl != original.acl
                                 or staged.size != size or staged.sha256 != digest or not absent(backup)):
-                            raise ProtectedFileError("Не доказана временная копия payload.")
+                            raise ProtectedFileError(tr('Не доказана временная копия payload.'))
                         validate()
                         check()
                         if _header(k, a, source_opened[0], *_info(k, source_opened[0])) != initial:
-                            raise ProtectedFileError("Локальный payload изменился.")
+                            raise ProtectedFileError(tr('Локальный payload изменился.'))
                         fresh()
                         check()
                         authorize()
                         fresh()
                         check()
                         if not absent(backup):
-                            raise ProtectedFileError("Имя backup занято.")
+                            raise ProtectedFileError(tr('Имя backup занято.'))
                     except Exception:
                         # Still exclusively held CREATE_NEW handle: no external
                         # writer could replace or edit the temporary file.
@@ -526,13 +526,12 @@ def replace_from_stream(path, original, source, source_header, *, size, digest, 
                     if not absent(temp):
                         cleanup_own(staged)
                     attempted = False
-                    raise ProtectedFileError("Windows отклонила замену. Исходный pointer сохранён.") from error
+                    raise ProtectedFileError(tr('Windows отклонила замену. Исходный pointer сохранён.')) from error
                 raise OSError("Uncertain ReplaceFile outcome") from error
             except (OSError, ValueError) as err:
                 if attempted:
                     raise ProtectedFileError(
-                        f"Исход публикации не подтверждён. Не повторяйте: сравните {path.name}, "
-                        f"{backup.name} и {temp.name}, если они существуют.") from err
+                        tr('Исход публикации не подтверждён. Не повторяйте: сравните {0}, {1} и {2}, если они существуют.', path.name, backup.name, temp.name)) from err
                 raise
             finally:
                 # After the CREATE_NEW handle closes, delete only a verified

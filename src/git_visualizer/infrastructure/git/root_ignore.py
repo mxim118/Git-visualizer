@@ -1,4 +1,5 @@
 """Root .gitignore: a bounded file editor and native, saved-state rule queries."""
+from git_visualizer.localization import tr
 import os
 import re
 import stat
@@ -17,17 +18,17 @@ def stage_entries(raw, path):
     if not raw:
         return ()
     if not raw.endswith(b"\0"):
-        raise Refusal("Git вернул неполные стадии индекса.")
+        raise Refusal(tr('Git вернул неполные стадии индекса.'))
     modes = []
     for row in raw[:-1].split(b"\0"):
         head, tab, actual = row.partition(b"\t")
         match = _INDEX.fullmatch(head)
         if not tab or actual != path or not match:
-            raise Refusal("Не удалось однозначно проверить путь в индексе; укажите один файл.")
+            raise Refusal(tr('Не удалось однозначно проверить путь в индексе; укажите один файл.'))
         modes.append((match[1], int(match[2])))
     stages = [s for _, s in modes]
     if len(set(stages)) != len(stages) or (0 in stages and len(stages) > 1):
-        raise Refusal("Неоднозначные стадии индекса.")
+        raise Refusal(tr('Неоднозначные стадии индекса.'))
     return tuple(modes)
 
 
@@ -37,11 +38,11 @@ def parse_ignore(rc, raw, expected, stderr=""):
     parts = raw.split(b"\0")
     if (rc or stderr or len(parts) != 5 or parts[-1] or parts[3] != expected
             or not parts[0] or not re.fullmatch(rb"[1-9][0-9]{0,9}", parts[1]) or not parts[2]):
-        raise Refusal("Git не подтвердил правило для запрошенного пути.")
+        raise Refusal(tr('Git не подтвердил правило для запрошенного пути.'))
     try:
         source, pattern = (p.decode("utf-8", "strict") for p in (parts[0], parts[2]))
     except UnicodeError as error:
-        raise Refusal("Источник или правило нельзя точно отобразить как UTF-8.") from error
+        raise Refusal(tr('Источник или правило нельзя точно отобразить как UTF-8.')) from error
     return IgnoreMatch(kind="included" if parts[2].startswith(b"!") else "ignored",
                        source=source, line=int(parts[1]), pattern=pattern)
 
@@ -53,7 +54,7 @@ def _regular_if_present(path, *, directory=False):
         return
     if (getattr(s, "st_file_attributes", 0) & 0x400 or
             not (stat.S_ISDIR(s.st_mode) if directory else stat.S_ISREG(s.st_mode) and s.st_nlink == 1)):
-        raise Refusal("Путь к правилам содержит ссылку или неподдерживаемый тип файла.")
+        raise Refusal(tr('Путь к правилам содержит ссылку или неподдерживаемый тип файла.'))
 
 
 class RootIgnoreStorage:
@@ -75,14 +76,14 @@ class RootIgnoreStorage:
         rows = names.stdout.split(b"\0")
         if rows[-1] or names.stderr or any(n.lower().startswith((b"include.", b"includeif.")) or n.lower() in
                 (b"core.fsmonitor", b"core.excludesfile", b"core.worktree") for n in rows[:-1]):
-            raise Refusal("Безопасность локальной проверки настроек Git не подтверждена.")
+            raise Refusal(tr('Безопасность локальной проверки настроек Git не подтверждена.'))
         return LocalObjectReader(self.runner, self.root, 15)
 
     def _stages(self, reader, path):
         out = reader.run(["--literal-pathspecs", "ls-files", "--stage", "-z", "--", path],
                          limit=256*1024)
         if out.stderr:
-            raise Refusal("Git не подтвердил состояние индекса.")
+            raise Refusal(tr('Git не подтвердил состояние индекса.'))
         return stage_entries(out.stdout, path.encode("utf-8"))
 
     def _rule_sources(self, target):
@@ -97,14 +98,14 @@ class RootIgnoreStorage:
         _regular_if_present(self.location.common_dir.path / "info" / "exclude")
         config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home()/".config")
         if not config.is_absolute() or config.drive.startswith("\\\\"):
-            raise Refusal("Не подтверждён локальный каталог пользовательских правил.")
+            raise Refusal(tr('Не подтверждён локальный каталог пользовательских правил.'))
         for directory in [*reversed(config.parents), config, config/"git"]:
             _regular_if_present(directory, directory=True)
         _regular_if_present(config/"git"/"ignore")
 
     def check(self, path):
         if len(path) > 32767 or re.search(r"~[0-9]+(?:\.|/|$)", path):
-            raise Refusal("Неоднозначный короткий путь Windows: укажите полное имя.")
+            raise Refusal(tr('Неоднозначный короткий путь Windows: укажите полное имя.'))
         target = checked_target(self.root, path)
         self._rule_sources(target)
         reader = self._reader()
@@ -117,15 +118,15 @@ class RootIgnoreStorage:
 
     def save(self, snapshot, text, validate):
         if snapshot.location != self.location:
-            raise Refusal("Репозиторий изменился; откройте редактор заново.")
+            raise Refusal(tr('Репозиторий изменился; откройте редактор заново.'))
         proposed = snapshot.content.encode(text)
         def late():
             reader = self._reader()
             entries = self._stages(reader, ".gitignore")
             if any(stage != 0 or mode not in (b"100644", b"100755") for mode, stage in entries):
-                raise Refusal("Конфликт стадий или особый режим .gitignore: сохранение запрещено.")
+                raise Refusal(tr('Конфликт стадий или особый режим .gitignore: сохранение запрещено.'))
             if self.markers_present():
-                raise Refusal("В репозитории выполняется Git-операция. Сохранение запрещено.")
+                raise Refusal(tr('В репозитории выполняется Git-операция. Сохранение запрещено.'))
             validate()
         try:
             if snapshot.file is None:
@@ -134,7 +135,7 @@ class RootIgnoreStorage:
                 saved = write_file(self.path, snapshot.file, proposed, late)
         except (OSError, Refusal) as error:
             if isinstance(error, Refusal):
-                raise Refusal(f"Сохранение не подтверждено. {error}") from error
-            raise Refusal("Файл изменился на диске или Windows отказала в доступе. Черновик сохранён.") from error
+                raise Refusal(tr('Сохранение не подтверждено. {0}', error)) from error
+            raise Refusal(tr('Файл изменился на диске или Windows отказала в доступе. Черновик сохранён.')) from error
         return IgnoreSnapshot(location=self.location, parents=saved.parents, file=saved,
                               content=IgnoreText.parse(saved.data))

@@ -8,6 +8,7 @@ commit и открывает его тем же сценарием. Ожидае
 и пробрасываются как ``GitError``: Application намеренно импортирует только модуль
 ``git_errors`` слоя Infrastructure, потому что типы ошибок — часть контракта доступа к Git.
 """
+from git_visualizer.localization import tr
 
 import ipaddress
 import stat
@@ -310,13 +311,13 @@ class RepositoryService:
 
     def favorite_unavailable_reason(self, entry: FavoriteRepository) -> str | None:
         if not entry.openable_path or entry.location is None:
-            return 'Идентичность сохранённой рабочей копии не подтверждена.'
+            return tr('Идентичность сохранённой рабочей копии не подтверждена.')
         try:
             if not entry.location.worktree.path.is_dir():
-                return 'Сохранённая папка недоступна.'
+                return tr('Сохранённая папка недоступна.')
             self.verify_directories(entry.location)
         except (RepositoryLocationChangedError, OSError, RuntimeError, ValueError):
-            return 'Рабочая копия или её Git-каталог изменились.'
+            return tr('Рабочая копия или её Git-каталог изменились.')
         return None
 
     def init_repository(

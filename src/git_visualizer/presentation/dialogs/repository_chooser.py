@@ -4,6 +4,7 @@ The dialog only displays saved settings data. The owner performs all verificatio
 adoption, favorite mutations and Git operations through the established paths.
 """
 from __future__ import annotations
+from git_visualizer.localization import tr
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QAction, QKeySequence
@@ -25,7 +26,7 @@ class RepositoryChooser(QDialog):
     def __init__(self, parent):
         super().__init__(parent)
         self.setObjectName("repository_chooser")
-        self.setWindowTitle("Открыть репозиторий")
+        self.setWindowTitle(tr('Открыть репозиторий'))
         self.setModal(True)
         self.resize(690,420)
         self.choice: tuple[str,str | FavoriteRepository | None] | None = None
@@ -36,20 +37,20 @@ class RepositoryChooser(QDialog):
         self.favorite_list,self.favorite_empty = self._section(True)
         style_repository_history_tabs(self.tabs,compact=True)
 
-        self.browse_button = QPushButton("Открыть папку…",self)
+        self.browse_button = QPushButton(tr('Открыть папку…'),self)
         self.browse_button.setObjectName("repository_chooser_browse")
         style_dialog_button(self.browse_button, role="primary")
         self.browse_button.setIcon(command_icon("open"))
         self.browse_button.setAutoDefault(False)
         self.browse_button.clicked.connect(self._browse)
-        cancel = QPushButton("Отмена",self)
+        cancel = QPushButton(tr('Отмена'),self)
         cancel.setAutoDefault(False)
         cancel.clicked.connect(self.reject)
 
-        hint = QLabel("Выберите репозиторий из списка или откройте другую папку.",self)
+        hint = QLabel(tr('Выберите репозиторий из списка или откройте другую папку.'),self)
         hint.setWordWrap(True)
         toned_style(hint,"color: #64748b;")
-        self.pending_label = QLabel("Проверка избранного…",self)
+        self.pending_label = QLabel(tr('Проверка избранного…'),self)
         toned_style(self.pending_label,"color: #64748b;")
         self.pending_label.hide()
         footer = QHBoxLayout()
@@ -68,7 +69,7 @@ class RepositoryChooser(QDialog):
         page = QWidget(self.tabs)
         listing = RepositoryList(page,compact=False)
         listing.setObjectName("chooser_favorite_list" if favorites else "chooser_recent_list")
-        listing.setAccessibleName("Избранные репозитории" if favorites else "Недавние репозитории")
+        listing.setAccessibleName(tr('Избранные репозитории') if favorites else tr('Недавние репозитории'))
         listing.refresh_appearance()
         # One click on a row opens it; star press/release is consumed by
         # RepositoryList before any activation. Enter and trailing arrow work too.
@@ -84,15 +85,15 @@ class RepositoryChooser(QDialog):
         listing.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         listing.customContextMenuRequested.connect(
             lambda pos: listing.show_history_menu(pos,favorites=favorites,remove=remove))
-        delete = QAction("Убрать запись из списка",listing)
+        delete = QAction(tr('Убрать запись из списка'),listing)
         delete.setShortcut(QKeySequence(Qt.Key.Key_Delete))
         delete.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         delete.setAutoRepeat(False)
         delete.triggered.connect(remove)
         listing.addAction(delete)
 
-        empty = QLabel("Нажмите звезду рядом с репозиторием в недавних." if favorites
-                       else "Недавних репозиториев пока нет.",page)
+        empty = QLabel(tr('Нажмите звезду рядом с репозиторием в недавних.') if favorites
+                       else tr('Недавних репозиториев пока нет.'),page)
         empty.setWordWrap(True)
         toned_style(empty,"color: #64748b;")
         body = QVBoxLayout(page)
@@ -100,7 +101,7 @@ class RepositoryChooser(QDialog):
         body.setSpacing(0)
         body.addWidget(empty)
         body.addWidget(listing,1)
-        self.tabs.addTab(page,"Избранные" if favorites else "Недавние")
+        self.tabs.addTab(page,tr('Избранные') if favorites else tr('Недавние'))
         return listing,empty
 
     def set_recent_repositories(self,paths):

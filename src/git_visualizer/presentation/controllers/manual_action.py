@@ -4,6 +4,7 @@ Only the original UI callback is held, before its normal confirmation/submission
 No writer reservation is bypassed, and no competing writer is queued. A fresh
 worker proof is attached only to writes submitted by that resumed interaction.
 """
+from git_visualizer.localization import tr
 from dataclasses import dataclass
 from time import monotonic
 
@@ -50,7 +51,7 @@ class ManualActionGate(QObject):
         self._owner_connection = None
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
-        self.timer.timeout.connect(lambda: self.cancel("Локальное обновление не завершилось за 12 секунд. Повторите действие."))
+        self.timer.timeout.connect(lambda: self.cancel(tr('Локальное обновление не завершилось за 12 секунд. Повторите действие.')))
 
     def _visible(self, owner):
         return (not self.pane._closing and self.pane._active_tab() and
@@ -76,9 +77,10 @@ class ManualActionGate(QObject):
 
     def _owner_closed(self, intent):
         if self.pending is intent:
-            self.cancel("Окно закрыто. Ручной запрос отменён.")
+            self.cancel(tr('Окно закрыто. Ручной запрос отменён.'))
 
-    def cancel(self, reason=CANCELLED):
+    def cancel(self, reason=None):
+        reason = tr(CANCELLED) if reason is None else reason
         if self._permit is not None:
             self._permit.clear()
             self._permit = None
@@ -90,13 +92,13 @@ class ManualActionGate(QObject):
         self.controller.foreground_action_waiting = False
         self._clear_notice(intent.owner)
         if self._visible(intent.owner):
-            show_action_feedback(intent.owner, "Ручной запрос отменён", reason)
+            show_action_feedback(intent.owner, tr('Ручной запрос отменён'), reason)
         else:
             self.pane.statusBar().show_important_message(reason)
 
     def _busy(self, owner, text):
         if self._visible(owner):
-            show_action_feedback(owner, "Действие не выполнено", text)
+            show_action_feedback(owner, tr('Действие не выполнено'), text)
         else:
             self.pane.action_problem(text)
 
@@ -116,13 +118,13 @@ class ManualActionGate(QObject):
 
                 def checked():
                     if not intent.permit.is_set() or monotonic() >= deadline:
-                        raise ManualActionCancelled(CANCELLED)
+                        raise ManualActionCancelled(tr(CANCELLED))
                     if not controller.verify_foreground_evidence(
                             intent.repository, intent.location, intent.fingerprint, intent.snapshot,
                             require_tree=intent.require_tree, require_index=intent.require_index):
-                        raise ManualActionCancelled(STALE)
+                        raise ManualActionCancelled(tr(STALE))
                     if not intent.permit.claim(deadline):
-                        raise ManualActionCancelled(CANCELLED)
+                        raise ManualActionCancelled(tr(CANCELLED))
                 return checked
 
             with scope.foreground_check(make_check):
@@ -155,15 +157,15 @@ class ManualActionGate(QObject):
             network = any(t.name == "auto-fetch" or
                           t.name.startswith("remote-") and not t.name.startswith("remote-config-")
                           for t in blockers)
-            self._busy(owner, "Другая сетевая операция уже выполняется…" if network
-                       else "Другая операция Git уже выполняется. Дождитесь её окончания.")
+            self._busy(owner, tr('Другая сетевая операция уже выполняется…') if network
+                       else tr('Другая операция Git уже выполняется. Дождитесь её окончания.'))
             return None
         workspace, snapshot = controller.workspace, controller.displayed_operation
         evidence = snapshot.manual_evidence if snapshot is not None else None
         if (workspace is None or workspace.remote_request_fingerprint is None
                 or controller.location is None or evidence is None
                 or require_tree and evidence.worktree is None):
-            self._busy(owner, "Идёт локальное обновление; актуальность действия нельзя надёжно проверить. Дождитесь его окончания и повторите.")
+            self._busy(owner, tr('Идёт локальное обновление; актуальность действия нельзя надёжно проверить. Дождитесь его окончания и повторите.'))
             return None
         token = token or (lambda: None)
         permit = RemoteRequestPermit()
@@ -182,15 +184,13 @@ class ManualActionGate(QObject):
             task.finished.connect(lambda i=intent: self._resume(i))
             task.failed.connect(lambda _f, i=intent: self._failed(i))
         self.timer.start(WAIT_MS)
-        show_action_feedback(owner, "Ожидание локального обновления",
-            "Ручное действие ещё не начато. Оно продолжится после локального чтения "
-            "(до 12 секунд), только если выбранный контекст не изменился. "
-            "Крестик отменяет запрос.", on_dismiss=self.cancel)
+        show_action_feedback(owner, tr('Ожидание локального обновления'),
+            tr('Ручное действие ещё не начато. Оно продолжится после локального чтения (до 12 секунд), только если выбранный контекст не изменился. Крестик отменяет запрос.'), on_dismiss=self.cancel)
         return None
 
     def _failed(self, intent):
         if self.pending is intent:
-            self.cancel("Локальное обновление завершилось ошибкой. Повторите действие.")
+            self.cancel(tr('Локальное обновление завершилось ошибкой. Повторите действие.'))
 
     def _matches(self, intent):
         controller = self.controller
@@ -216,7 +216,7 @@ class ManualActionGate(QObject):
         if blockers and blockers <= intent.blockers:
             return
         if (blockers or monotonic() >= intent.expires or not self._matches(intent)):
-            self.cancel(STALE if not blockers else "Репозиторий заняла другая операция Git. Повторите действие.")
+            self.cancel(tr(STALE) if not blockers else tr('Репозиторий заняла другая операция Git. Повторите действие.'))
             return
         self.pending = None
         self.timer.stop()
@@ -230,12 +230,12 @@ class ManualActionGate(QObject):
         if intent is None:
             return self.run(callback)
         if not intent.permit.is_set() or not self._matches(intent):
-            self.cancel(STALE)
-            self._busy(intent.owner, STALE)
+            self.cancel(tr(STALE))
+            self._busy(intent.owner, tr(STALE))
             return
         if self.controller.foreground_blockers(exclusive=intent.exclusive):
-            self.cancel(STALE)
-            self._busy(intent.owner, STALE)
+            self.cancel(tr(STALE))
+            self._busy(intent.owner, tr(STALE))
             return
         return self._run(callback, intent)
 

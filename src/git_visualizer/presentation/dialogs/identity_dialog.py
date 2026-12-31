@@ -9,6 +9,7 @@
 """
 
 from __future__ import annotations
+from git_visualizer.localization import tr
 
 from git_visualizer.presentation.theme import toned_style
 
@@ -55,26 +56,23 @@ class IdentityDialog(BusyGuardedDialog):
         self._identity: GitIdentity | None = None
 
         hint = QLabel(
-            "Local хранится в текущем репозитории и имеет приоритет над Global. "
-            "Effective — значения, которые Git применит при создании коммита; "
-            "они только для чтения. System scope приложение не показывает и не "
-            "изменяет.",
+            tr('Local хранится в текущем репозитории и имеет приоритет над Global. Effective — значения, которые Git применит при создании коммита; они только для чтения. System scope приложение не показывает и не изменяет.'),
             self,
         )
         hint.setObjectName("identity_hint")
         hint.setWordWrap(True)
         toned_style(hint, f"color: {_INFO_COLOR};")
 
-        self.local_group = QGroupBox("Local (текущий репозиторий)", self)
+        self.local_group = QGroupBox(tr('Local (текущий репозиторий)'), self)
         self.local_group.setObjectName("identity_local_group")
         self.local_name_edit = self._make_edit(
-            "identity_local_name", _EMPTY_VALUE
+            "identity_local_name", tr(_EMPTY_VALUE)
         )
         self.local_email_edit = self._make_edit(
-            "identity_local_email", _EMPTY_VALUE
+            "identity_local_email", tr(_EMPTY_VALUE)
         )
         self.local_save_button = self._make_save_button(
-            "Сохранить Local", "identity_local_save_button"
+            tr('Сохранить Local'), "identity_local_save_button"
         )
         self.local_save_button.clicked.connect(self._on_local_save)
         _fill_identity_group(
@@ -83,23 +81,22 @@ class IdentityDialog(BusyGuardedDialog):
             self.local_email_edit,
             self.local_save_button,
             hint=(
-                "Изменяет user.name и user.email только для открытого "
-                "репозитория и не затрагивает Global."
+                tr('Изменяет user.name и user.email только для открытого репозитория и не затрагивает Global.')
             ),
         )
 
         self.global_group = QGroupBox(
-            "Global (все репозитории пользователя)", self
+            tr('Global (все репозитории пользователя)'), self
         )
         self.global_group.setObjectName("identity_global_group")
         self.global_name_edit = self._make_edit(
-            "identity_global_name", _EMPTY_VALUE
+            "identity_global_name", tr(_EMPTY_VALUE)
         )
         self.global_email_edit = self._make_edit(
-            "identity_global_email", _EMPTY_VALUE
+            "identity_global_email", tr(_EMPTY_VALUE)
         )
         self.global_save_button = self._make_save_button(
-            "Сохранить Global", "identity_global_save_button"
+            tr('Сохранить Global'), "identity_global_save_button"
         )
         self.global_save_button.clicked.connect(self._on_global_save)
         _fill_identity_group(
@@ -108,32 +105,29 @@ class IdentityDialog(BusyGuardedDialog):
             self.global_email_edit,
             self.global_save_button,
             hint=(
-                "Изменение затронет другие репозитории пользователя: они будут "
-                "использовать новые значения, если у них не задан Local. "
-                "Потребуется отдельное подтверждение."
+                tr('Изменение затронет другие репозитории пользователя: они будут использовать новые значения, если у них не задан Local. Потребуется отдельное подтверждение.')
             ),
         )
 
-        self.effective_group = QGroupBox("Effective (только чтение)", self)
+        self.effective_group = QGroupBox(tr('Effective (только чтение)'), self)
         self.effective_group.setObjectName("identity_effective_group")
         self.effective_name_edit = self._make_edit(
-            "identity_effective_name", _EMPTY_VALUE
+            "identity_effective_name", tr(_EMPTY_VALUE)
         )
         self.effective_email_edit = self._make_edit(
-            "identity_effective_email", _EMPTY_VALUE
+            "identity_effective_email", tr(_EMPTY_VALUE)
         )
         for edit in (self.effective_name_edit, self.effective_email_edit):
             edit.setReadOnly(True)
             edit.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            edit.setText(_EMPTY_VALUE)
+            edit.setText(tr(_EMPTY_VALUE))
         effective_form = QFormLayout(self.effective_group)
         effective_form.setContentsMargins(0, 8, 0, 4)
         effective_form.setSpacing(8)
-        effective_form.addRow("Имя (user.name):", self.effective_name_edit)
+        effective_form.addRow(tr('Имя (user.name):'), self.effective_name_edit)
         effective_form.addRow("Email (user.email):", self.effective_email_edit)
         effective_hint = QLabel(
-            "Значения вычисляет Git с учётом приоритетов областей; изменить их "
-            "нельзя.",
+            tr('Значения вычисляет Git с учётом приоритетов областей; изменить их нельзя.'),
             self.effective_group,
         )
         effective_hint.setObjectName("identity_effective_hint")
@@ -178,10 +172,10 @@ class IdentityDialog(BusyGuardedDialog):
             self.global_email_edit, identity.global_scope.email
         )
         self.effective_name_edit.setText(
-            identity.effective.name or _EMPTY_VALUE
+            identity.effective.name or tr(_EMPTY_VALUE)
         )
         self.effective_email_edit.setText(
-            identity.effective.email or _EMPTY_VALUE
+            identity.effective.email or tr(_EMPTY_VALUE)
         )
         self._update_actions()
 
@@ -195,7 +189,7 @@ class IdentityDialog(BusyGuardedDialog):
         ):
             group.setEnabled(not busy)
         if busy:
-            self._set_status(message or "Выполняется операция Git…", color=_OPERATION_COLOR)
+            self._set_status(message or tr('Выполняется операция Git…'), color=_OPERATION_COLOR)
         self._update_actions()
 
     def show_status(self, text: str, *, error: bool = False) -> None:
@@ -239,15 +233,10 @@ class IdentityDialog(BusyGuardedDialog):
         """Подтверждение влияния Global-изменения на другие репозитории."""
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Warning)
-        box.setWindowTitle("Изменение Global Git Identity")
-        box.setText("Сохранить Global user.name и user.email?")
+        box.setWindowTitle(tr('Изменение Global Git Identity'))
+        box.setText(tr('Сохранить Global user.name и user.email?'))
         box.setInformativeText(
-            "Изменение Global Git Identity затронет другие репозитории "
-            "пользователя: они будут использовать новые значения, если у них "
-            "не задан Local. Local-значения открытого репозитория не изменятся "
-            "и продолжат иметь приоритет.\n\n"
-            f"Имя: {self.global_name_edit.text().strip()}\n"
-            f"Email: {self.global_email_edit.text().strip()}"
+            tr('Изменение Global Git Identity затронет другие репозитории пользователя: они будут использовать новые значения, если у них не задан Local. Local-значения открытого репозитория не изменятся и продолжат иметь приоритет.\n\nИмя: {0}\nEmail: {1}', self.global_name_edit.text().strip(), self.global_email_edit.text().strip())
         )
         box.setStandardButtons(
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
@@ -297,15 +286,14 @@ class IdentityDialog(BusyGuardedDialog):
         self.local_save_button.setEnabled(ready and local_valid)
         self.global_save_button.setEnabled(ready and global_valid)
         self.local_save_button.setToolTip(
-            "Сохранить user.name и user.email только для текущего репозитория."
+            tr('Сохранить user.name и user.email только для текущего репозитория.')
             if local_valid
-            else "Заполните имя и email: пустые значения и переводы строк недопустимы."
+            else tr('Заполните имя и email: пустые значения и переводы строк недопустимы.')
         )
         self.global_save_button.setToolTip(
-            "Сохранить user.name и user.email для всех репозиториев пользователя. "
-            "Потребуется подтверждение."
+            tr('Сохранить user.name и user.email для всех репозиториев пользователя. Потребуется подтверждение.')
             if global_valid
-            else "Заполните имя и email: пустые значения и переводы строк недопустимы."
+            else tr('Заполните имя и email: пустые значения и переводы строк недопустимы.')
         )
 
     def _set_status(self, text: str, *, color: str) -> None:
@@ -335,7 +323,7 @@ def _fill_identity_group(
 
     form = QFormLayout()
     form.setSpacing(8)
-    form.addRow("Имя (user.name):", name_edit)
+    form.addRow(tr('Имя (user.name):'), name_edit)
     form.addRow("Email (user.email):", email_edit)
     layout.addLayout(form)
     layout.addWidget(save_button, 0, Qt.AlignmentFlag.AlignRight)

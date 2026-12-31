@@ -1,4 +1,5 @@
 """Modeless, read-only view over the application-owned safe in-memory ring."""
+from git_visualizer.localization import tr, translated_static
 
 from git_visualizer.presentation.widgets.window_style import action_row, large_dialog_layout
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QTimer
@@ -36,11 +37,11 @@ class JournalTableModel(QAbstractTableModel):
         return 0 if parent.isValid() else len(self._rows)
 
     def columnCount(self, parent=_ROOT):
-        return 0 if parent.isValid() else len(_HEADERS)
+        return 0 if parent.isValid() else len(translated_static(_HEADERS))
 
     def headerData(self, section, orientation, role=_DISPLAY):
-        if role == _DISPLAY and orientation == Qt.Orientation.Horizontal and 0 <= section < len(_HEADERS):
-            return _HEADERS[section]
+        if role == _DISPLAY and orientation == Qt.Orientation.Horizontal and 0 <= section < len(translated_static(_HEADERS)):
+            return translated_static(_HEADERS)[section]
         return None
 
     def data(self, index, role=_DISPLAY):
@@ -49,7 +50,7 @@ class JournalTableModel(QAbstractTableModel):
         entry = self._rows[index.row()]
         column = index.column()
         if role == _TOOLTIP:
-            return entry.operation.display if column == 5 else None
+            return tr(entry.operation.display) if column == 5 else None
         if column == 0:
             # On Windows, resolving the local zone for every offscreen row
             # on each tick can take seconds. Format only painted timestamps.
@@ -60,15 +61,15 @@ class JournalTableModel(QAbstractTableModel):
         if column == 1:
             return str(entry.duration_ms)
         if column == 2:
-            return entry.context.repository_name or "Без репозитория"
+            return entry.context.repository_name or tr('Без репозитория')
         if column == 3:
             return entry.context.scope.display if entry.context.scope is not None else "—"
         if column == 4:
-            return "Ручной" if entry.context.source is GitCommandSource.MANUAL else "Фоновый"
+            return tr('Ручной') if entry.context.source is GitCommandSource.MANUAL else tr('Фоновый')
         if column == 5:
-            return entry.operation.display
+            return tr(entry.operation.display)
         return (str(entry.exit_code) if entry.outcome is GitCommandOutcome.EXIT
-                and entry.exit_code is not None else _RESULT_LABELS.get(entry.outcome, "Не запущена"))
+                and entry.exit_code is not None else translated_static(_RESULT_LABELS).get(entry.outcome, tr('Не запущена')))
 
     def replace_rows(self, new, *, reset=False):
         old = self._rows
@@ -103,7 +104,7 @@ class GitJournalDialog(QDialog):
     def __init__(self, journal, current_tab_key, parent=None):
         super().__init__(parent)
         self.setObjectName("git_journal_dialog")
-        self.setWindowTitle("Журнал Git-команд")
+        self.setWindowTitle(tr('Журнал Git-команд'))
         self.setModal(False)
         self.resize(1060, 560)
         self._journal = journal
@@ -114,8 +115,8 @@ class GitJournalDialog(QDialog):
 
         self.filters = QTabBar(self)
         self.filters.setObjectName("git_journal_filter")
-        self.filters.addTab("Текущий репозиторий")
-        self.filters.addTab("Все за сеанс")
+        self.filters.addTab(tr('Текущий репозиторий'))
+        self.filters.addTab(tr('Все за сеанс'))
         self.filters.currentChanged.connect(self._filter_changed)
 
         self.table = QTableView(self)
@@ -131,18 +132,18 @@ class GitJournalDialog(QDialog):
         # Interactive widths avoid measuring every record to paint one viewport.
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         metrics = self.table.fontMetrics()
-        for col, sample in enumerate(("31.12 23:59:59.999", _HEADERS[1], "Репозиторий проекта",
-                                      "000:000:000", _HEADERS[4], "", "Лимит вывода")):
+        for col, sample in enumerate(("31.12 23:59:59.999", translated_static(_HEADERS)[1], tr('Репозиторий проекта'),
+                                      "000:000:000", translated_static(_HEADERS)[4], "", tr('Лимит вывода'))):
             self.table.setColumnWidth(col, metrics.horizontalAdvance(sample) + 22)
         header.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
-        self.empty_label = QLabel("Команд пока нет", self)
+        self.empty_label = QLabel(tr('Команд пока нет'), self)
         self.empty_label.setObjectName("git_journal_empty")
-        self.more_button = QPushButton("Ещё", self)
+        self.more_button = QPushButton(tr('Ещё'), self)
         self.more_button.setObjectName("git_journal_more")
         self.more_button.clicked.connect(self._more)
-        self.clear_button = QPushButton("Очистить", self)
+        self.clear_button = QPushButton(tr('Очистить'), self)
         self.clear_button.setObjectName("git_journal_clear")
-        self.clear_button.setToolTip("Очистить журнал в памяти приложения")
+        self.clear_button.setToolTip(tr('Очистить журнал в памяти приложения'))
         self.clear_button.clicked.connect(self._clear)
         self.more_button.setAutoDefault(False)
         self.clear_button.setAutoDefault(False)

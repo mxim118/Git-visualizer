@@ -7,6 +7,7 @@
 """
 
 from __future__ import annotations
+from git_visualizer.localization import tr
 
 from collections.abc import Sequence
 
@@ -43,18 +44,18 @@ class UpstreamDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("upstream_dialog")
-        self.setWindowTitle(f"Upstream ветки «{branch.name}»")
+        self.setWindowTitle(tr('Upstream ветки «{0}»', branch.name))
         self.setModal(True)
         self._branch = branch
         self._remote_branches = tuple(remote_branches)
         self._unset = False
 
-        title = QLabel(f"Локальная ветка: {branch.name}", self)
+        title = QLabel(tr('Локальная ветка: {0}', branch.name), self)
         title.setProperty("typographyRole", "heading")
         title.setStyleSheet("font-weight: 600;")
 
-        current = branch.upstream or "не настроен"
-        self.current_label = QLabel(f"Текущий upstream: {current}", self)
+        current = branch.upstream or tr('не настроен')
+        self.current_label = QLabel(tr('Текущий upstream: {0}', current), self)
         self.current_label.setObjectName("upstream_current_label")
 
         self.upstream_combo = QuietComboBox(self)
@@ -71,17 +72,17 @@ class UpstreamDialog(QDialog):
         self.hint_label.setObjectName("upstream_hint_label")
         self.hint_label.setWordWrap(True)
 
-        self.set_button = QPushButton("Назначить", self)
+        self.set_button = QPushButton(tr('Назначить'), self)
         self.set_button.setObjectName("upstream_set_button")
         self.set_button.setEnabled(self._can_assign())
         self.set_button.clicked.connect(self._accept_set)
 
-        self.unset_button = QPushButton("Снять upstream", self)
+        self.unset_button = QPushButton(tr('Снять upstream'), self)
         self.unset_button.setObjectName("upstream_unset_button")
         self.unset_button.setEnabled(branch.upstream is not None)
         self.unset_button.clicked.connect(self._accept_unset)
 
-        self.cancel_button = QPushButton("Отмена", self)
+        self.cancel_button = QPushButton(tr('Отмена'), self)
         self.cancel_button.setObjectName("upstream_cancel_button")
         self.cancel_button.clicked.connect(self.reject)
 
@@ -94,7 +95,7 @@ class UpstreamDialog(QDialog):
         layout = dialog_layout(self)
         layout.addWidget(title)
         layout.addWidget(self.current_label)
-        layout.addWidget(QLabel("Remote-tracking ветка:", self))
+        layout.addWidget(QLabel(tr('Remote-tracking ветка:'), self))
         layout.addWidget(self.upstream_combo)
         layout.addWidget(self.hint_label)
         layout.addLayout(buttons)
@@ -118,17 +119,14 @@ class UpstreamDialog(QDialog):
     def _hint_text(self) -> str:
         if self._branch.commit_hash is None:
             return (
-                "У ветки ещё нет коммитов: назначить upstream нельзя. "
-                "Сначала создайте коммит."
+                tr('У ветки ещё нет коммитов: назначить upstream нельзя. Сначала создайте коммит.')
             )
         if not self._remote_branches:
             return (
-                "Нет удалённых веток. Выполните Fetch, чтобы получить "
-                "remote-tracking ветки, и повторите."
+                tr('Нет удалённых веток. Выполните Fetch, чтобы получить remote-tracking ветки, и повторите.')
             )
         return (
-            "Upstream назначается из remote-tracking веток, известных "
-            "локальному Git после последнего Fetch."
+            tr('Upstream назначается из remote-tracking веток, известных локальному Git после последнего Fetch.')
         )
 
     def _accept_set(self) -> None:

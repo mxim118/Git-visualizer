@@ -1,4 +1,5 @@
 """Read-only objects from an immutable repository snapshot."""
+from git_visualizer.localization import tr
 from dataclasses import dataclass, field
 from pathlib import PureWindowsPath
 from datetime import datetime
@@ -14,7 +15,7 @@ _OID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 
 def require_oid(oid: str) -> None:
     if not isinstance(oid, str) or not _OID.fullmatch(oid):
-        raise ValueError("Требуется полный OID объекта.")
+        raise ValueError(tr('Требуется полный OID объекта.'))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -49,45 +50,45 @@ MAX_BLAME_LINES = 10_000
 
 def validate_snapshot_path(parts: tuple[bytes, ...]) -> tuple[str, ...]:
     if not isinstance(parts, tuple) or not parts:
-        raise ValueError("Требуется путь файла в коммите.")
+        raise ValueError(tr('Требуется путь файла в коммите.'))
     if any(not isinstance(part, bytes) or part in (b"", b".", b"..")
            or b"/" in part or b"\0" in part for part in parts):
-        raise ValueError("Недопустимый путь файла в коммите.")
+        raise ValueError(tr('Недопустимый путь файла в коммите.'))
     try:
         names = tuple(part.decode("utf-8", errors="strict") for part in parts)
     except UnicodeError:
-        raise ValueError("Имя файла не представимо в UTF-8.") from None
+        raise ValueError(tr('Имя файла не представимо в UTF-8.')) from None
     if PureWindowsPath("/".join(names)).is_absolute():
-        raise ValueError("Абсолютный путь файла недопустим.")
+        raise ValueError(tr('Абсолютный путь файла недопустим.'))
     return names
 
 
 def validate_historical_change_paths(change) -> None:
     """Verify exact Git path identity and components for either side of a diff."""
     if not change.path:
-        raise ValueError("Требуется путь файла в коммите.")
+        raise ValueError(tr('Требуется путь файла в коммите.'))
     for path, raw in ((change.path, change.raw_path), (change.old_path, change.raw_old_path)):
         if path is None:
             continue
         try:
             encoded = path.encode("utf-8", errors="strict")
         except UnicodeError:
-            raise ValueError("Путь файла не представим в UTF-8.") from None
+            raise ValueError(tr('Путь файла не представим в UTF-8.')) from None
         if raw is not None and raw != encoded or raw is None and "\ufffd" in path:
-            raise ValueError("Исходные байты имени файла недоступны; путь нельзя подменять.")
+            raise ValueError(tr('Исходные байты имени файла недоступны; путь нельзя подменять.'))
         validate_snapshot_path(tuple(encoded.split(b"/")))
 
 
 def snapshot_change_path(change) -> tuple[bytes, ...]:
     if change.change_type is FileChangeType.DELETED:
-        raise ValueError("Файл удалён в выбранном коммите.")
+        raise ValueError(tr('Файл удалён в выбранном коммите.'))
     try:
         encoded = change.path.encode("utf-8", errors="strict")
     except UnicodeError:
-        raise ValueError("Путь файла не представим в UTF-8.") from None
+        raise ValueError(tr('Путь файла не представим в UTF-8.')) from None
     raw = change.raw_path
     if raw is not None and raw != encoded or raw is None and "\ufffd" in change.path:
-        raise ValueError("Исходные байты имени файла недоступны; путь нельзя подменять.")
+        raise ValueError(tr('Исходные байты имени файла недоступны; путь нельзя подменять.'))
     parts = tuple(encoded.split(b"/"))
     validate_snapshot_path(parts)
     return parts

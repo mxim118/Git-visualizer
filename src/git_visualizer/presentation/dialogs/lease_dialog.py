@@ -1,4 +1,5 @@
 """Explicit lease confirmation, local refresh only, no automatic send/retry."""
+from git_visualizer.localization import tr
 
 from git_visualizer.presentation.controllers.manual_action import dispatch_dialog_action
 from git_visualizer.presentation.widgets.action_feedback import show_action_feedback
@@ -16,14 +17,14 @@ from .reset_dialog import message
 
 def send_error(err):
     if isinstance(err, GitTimeoutError) or isinstance(err,GitCommandError) and err.kind is GitErrorKind.NETWORK_ERROR:
-        return ("Превышено время ожидания Git. " if isinstance(err,GitTimeoutError) else "Связь прервана. ") + (
-            "Исход отправки неизвестен. Проверьте remote вручную; автоматического повтора нет.")
+        return (tr('Превышено время ожидания Git. ') if isinstance(err,GitTimeoutError) else tr('Связь прервана. ')) + (
+            tr('Исход отправки неизвестен. Проверьте remote вручную; автоматического повтора нет.'))
     if isinstance(err,GitOutputParseError):
-        return "Ответ Git неоднозначен. Исход отправки неизвестен. Проверьте историю remote вручную."
+        return tr('Ответ Git неоднозначен. Исход отправки неизвестен. Проверьте историю remote вручную.')
     if isinstance(err,GitCommandError) and err.kind is GitErrorKind.UNKNOWN:
         detail = redact(err.stderr).splitlines()
-        return f"Git отклонил отправку (код {err.returncode}). Проверьте историю. " + (detail[0][:240] if detail else "")
-    return message(err) + " Проверьте историю; при необходимости выполните Fetch вручную."
+        return tr('Git отклонил отправку (код {0}). Проверьте историю. ', err.returncode) + (detail[0][:240] if detail else "")
+    return message(err) + tr(' Проверьте историю; при необходимости выполните Fetch вручную.')
 
 
 class LeaseDialog(QDialog):
@@ -33,13 +34,13 @@ class LeaseDialog(QDialog):
         self.writing=False
         self.preview=None
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.setWindowTitle("Принудительно отправить с проверкой")
+        self.setWindowTitle(tr('Принудительно отправить с проверкой'))
         self.resize(650,300)
         layout = dialog_layout(self)
         self.details=QLabel()
         self.status=QLabel()
         self.word=QLineEdit()
-        self.word.setPlaceholderText("Точное имя целевой ветки")
+        self.word.setPlaceholderText(tr('Точное имя целевой ветки'))
         for label in (self.details,self.status):
             label.setWordWrap(True)
             label.setTextFormat(Qt.TextFormat.PlainText)
@@ -47,7 +48,7 @@ class LeaseDialog(QDialog):
         layout.addWidget(self.word)
         layout.addWidget(self.status)
         row=QHBoxLayout()
-        self.apply,self.retry,self.cancel=QPushButton("Отправить с проверкой"),QPushButton("Обновить предпросмотр"),QPushButton("Отмена")
+        self.apply,self.retry,self.cancel=QPushButton(tr('Отправить с проверкой')),QPushButton(tr('Обновить предпросмотр')),QPushButton(tr('Отмена'))
         style_dialog_button(self.apply, role="danger")
         for b in (self.apply,self.retry,self.cancel):
             b.setAutoDefault(False)
@@ -75,9 +76,9 @@ class LeaseDialog(QDialog):
         self.details.clear()
         self.buttons()
         if self.controller.recovery_read_failed:
-            self.status.setText("Запись заблокирована. Обновите репозиторий.")
+            self.status.setText(tr('Запись заблокирована. Обновите репозиторий.'))
         elif self.controller.read_branch_review(self.view):
-            self.status.setText("Загрузка…")
+            self.status.setText(tr('Загрузка…'))
 
     def ready(self,view,value,error):
         if view!=self.view:
@@ -85,14 +86,11 @@ class LeaseDialog(QDialog):
         self.preview=value
         if error:
             self.status.setText(message(error))
-            show_action_feedback(self, "Не удалось подготовить Push с lease", message(error))
+            show_action_feedback(self, tr('Не удалось подготовить Push с lease'), message(error))
         else:
             self.details.setText(
-                f"Локальная ветка: {value.current}\nЛокальный OID: {value.source_oid}\n"
-                f"Remote: {value.remote}\nЦелевая ветка: {value.branch}\n"
-                f"Ожидаемый удалённый OID (из tracking ref): {value.expected_oid}\n\n"
-                "Отправка может удалить чужие коммиты из истории ветки. Fetch не выполнялся.")
-            self.status.setText("Проверьте оба OID и введите точное имя целевой ветки.")
+                tr('Локальная ветка: {0}\nЛокальный OID: {1}\nRemote: {2}\nЦелевая ветка: {3}\nОжидаемый удалённый OID (из tracking ref): {4}\n\nОтправка может удалить чужие коммиты из истории ветки. Fetch не выполнялся.', value.current, value.source_oid, value.remote, value.branch, value.expected_oid))
+            self.status.setText(tr('Проверьте оба OID и введите точное имя целевой ветки.'))
         self.buttons()
 
     def submit(self):
@@ -104,12 +102,12 @@ class LeaseDialog(QDialog):
             return
         if self.controller.perform_lease_push(self.view,self.preview,self.word.text()):
             self.writing=True
-            self.status.setText("Выполняется…")
+            self.status.setText(tr('Выполняется…'))
             for w in (self.word,self.apply,self.retry,self.cancel):
                 w.setEnabled(False)
         else:
             self.load()
-            show_action_feedback(self, "Отправка не начата", "Проверьте обновлённые данные и подтвердите отправку заново.")
+            show_action_feedback(self, tr('Отправка не начата'), tr('Проверьте обновлённые данные и подтвердите отправку заново.'))
 
     def done_write(self,view,outcome,err,read_err):
         if view!=self.view:
@@ -123,26 +121,26 @@ class LeaseDialog(QDialog):
         if err:
             text=send_error(err)
         elif outcome is LeasePushOutcome.UP_TO_DATE:
-            text="На удалённой ветке уже этот коммит; ничего не отправлено."
+            text=tr('На удалённой ветке уже этот коммит; ничего не отправлено.')
         elif outcome is LeasePushOutcome.UPDATED:
-            text="Удалённая ветка обновлена."
+            text=tr('Удалённая ветка обновлена.')
         else:
-            text="Исход отправки неизвестен. Проверьте историю remote вручную."
+            text=tr('Исход отправки неизвестен. Проверьте историю remote вручную.')
         if read_err:
-            text+=" Не удалось перечитать локальное состояние. Запись заблокирована до обновления."
+            text+=tr(' Не удалось перечитать локальное состояние. Запись заблокирована до обновления.')
         self.status.setText(text)
         if err or read_err or outcome not in (LeasePushOutcome.UPDATED, LeasePushOutcome.UP_TO_DATE):
-            show_action_feedback(self, "Проверьте результат отправки", text)
+            show_action_feedback(self, tr('Проверьте результат отправки'), text)
 
     def reject(self):
         if not self.writing:
             super().reject()
         else:
-            show_action_feedback(self, "Окно нельзя закрыть", "Дождитесь завершения операции и обновления данных.")
+            show_action_feedback(self, tr('Окно нельзя закрыть'), tr('Дождитесь завершения операции и обновления данных.'))
 
     def closeEvent(self,event):
         if self.writing:
-            show_action_feedback(self, "Окно нельзя закрыть", "Дождитесь завершения операции и обновления данных.")
+            show_action_feedback(self, tr('Окно нельзя закрыть'), tr('Дождитесь завершения операции и обновления данных.'))
             event.ignore()
         else:
             super().closeEvent(event)

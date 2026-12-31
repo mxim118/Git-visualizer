@@ -8,6 +8,7 @@
 """
 
 from __future__ import annotations
+from git_visualizer.localization import tr, translated_static
 
 from git_visualizer.presentation.theme import toned_style
 from git_visualizer.presentation.widgets.shimmer_label import ShimmerLabel
@@ -85,8 +86,8 @@ class ComparisonOverlay(QWidget):
         self.title_label.setObjectName("comparison_overlay_title")
         style_title(self.title_label)
 
-        self.close_button = QPushButton("Закрыть сравнение", self.card)
-        self.close_button.setToolTip("Вернуться в рабочую область, не закрывая репозиторий")
+        self.close_button = QPushButton(tr('Закрыть сравнение'), self.card)
+        self.close_button.setToolTip(tr('Вернуться в рабочую область, не закрывая репозиторий'))
         self.close_button.setObjectName("comparison_overlay_close")
         self.close_button.clicked.connect(self._close)
 
@@ -116,7 +117,7 @@ class ComparisonOverlay(QWidget):
 
         self.files_tree = QTreeWidget(self.card)
         self.files_tree.setObjectName("comparison_files")
-        self.files_tree.setHeaderLabels(list(_COLUMNS))
+        self.files_tree.setHeaderLabels(list(translated_static(_COLUMNS)))
         self.files_tree.setRootIsDecorated(False)
         self.files_tree.setUniformRowHeights(True)
         self.files_tree.setAlternatingRowColors(True)
@@ -140,11 +141,11 @@ class ComparisonOverlay(QWidget):
                 column, QHeaderView.ResizeMode.ResizeToContents
             )
 
-        self.open_diff_button = QPushButton("Открыть diff", self.card)
+        self.open_diff_button = QPushButton(tr('Открыть diff'), self.card)
         self.open_diff_button.setObjectName("comparison_open_diff")
         self.open_diff_button.clicked.connect(self._request_file_diff)
 
-        self.repeat_button = QPushButton("Повторить сравнение", self.card)
+        self.repeat_button = QPushButton(tr('Повторить сравнение'), self.card)
         self.repeat_button.setObjectName("branch_comparison_repeat")
         self.repeat_button.clicked.connect(self._repeat_branch)
         self.repeat_button.hide()
@@ -195,8 +196,8 @@ class ComparisonOverlay(QWidget):
         self._comparison = None
         self.files_tree.clear()
         self.summary_label.clear()
-        self._set_status("Загрузка вершин и сравнение веток…", error=False,
-                         phrases=("Сравниваем ветки","Ждём ответ Git"))
+        self._set_status(tr('Загрузка вершин и сравнение веток…'), error=False,
+                         phrases=(tr('Сравниваем ветки'),tr('Ждём ответ Git')))
         self._open()
         self._update_state()
 
@@ -214,7 +215,7 @@ class ComparisonOverlay(QWidget):
 
     def _set_branch_refs(self, refs):
         self._branch_refs = refs
-        self.title_label.setText("Сравнение вершин веток A → B")
+        self.title_label.setText(tr('Сравнение вершин веток A → B'))
         self.base_label.setText("A (base): " + refs[0])
         self.base_label.setToolTip("")
         self.target_label.setText("B (target): " + refs[1])
@@ -231,8 +232,8 @@ class ComparisonOverlay(QWidget):
         self._comparison = None
         self.files_tree.clear()
         self.summary_label.clear()
-        self._set_status("Сравнение коммитов…", error=False,
-                         phrases=("Сравниваем коммиты","Ждём ответ Git"))
+        self._set_status(tr('Сравнение коммитов…'), error=False,
+                         phrases=(tr('Сравниваем коммиты'),tr('Ждём ответ Git')))
         self._open()
         self._update_state()
 
@@ -255,7 +256,7 @@ class ComparisonOverlay(QWidget):
         finally:
             self.files_tree.blockSignals(previous)
             self.files_tree.setUpdatesEnabled(True)
-        self.summary_label.setText("Различий нет" if self._branch_refs is not None and not comparison.files
+        self.summary_label.setText(tr('Различий нет') if self._branch_refs is not None and not comparison.files
                                    else format_comparison_summary(comparison.summary))
         self._set_status("", error=False, visible=False)
         self._open()
@@ -369,7 +370,7 @@ class ComparisonOverlay(QWidget):
         selected = self.selected_file
         self.repeat_button.setVisible(self._branch_refs is not None)
         self.repeat_button.setEnabled(self._branch_refs is not None and not self._loading)
-        reason = "Выберите файл в списке."
+        reason = tr('Выберите файл в списке.')
         addressable = False
         if selected is not None:
             try:
@@ -378,7 +379,7 @@ class ComparisonOverlay(QWidget):
                 reason = str(exc)
             else:
                 addressable = True
-                reason = "Открыть diff выбранного файла от A к B."
+                reason = tr('Открыть diff выбранного файла от A к B.')
         self.open_diff_button.setEnabled(addressable and not self._loading)
         self.open_diff_button.setToolTip(reason)
 

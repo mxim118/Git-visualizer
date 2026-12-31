@@ -1,4 +1,5 @@
 """Modeless HEAD journal. The confirmed target is an OID, never a row index."""
+from git_visualizer.localization import tr
 
 from git_visualizer.presentation.controllers.manual_action import dispatch_dialog_action
 from git_visualizer.presentation.widgets.window_style import ResponsiveActions, large_dialog_layout
@@ -20,9 +21,9 @@ from git_visualizer.infrastructure.git.git_errors import GitTimeoutError, Reflog
 
 def _message(error, name=""):
     if isinstance(error, ReflogCommitUnavailableError):
-        return "Коммит больше недоступен"
+        return tr('Коммит больше недоступен')
     if isinstance(error, GitTimeoutError):
-        return "Превышено время ожидания Git"
+        return tr('Превышено время ожидания Git')
     if isinstance(error, ValueError) and type(error) is ValueError:
         return str(error)
     return branch_user_message(error, operation="create", branch_name=name) if name else user_message(error)
@@ -31,7 +32,7 @@ def _message(error, name=""):
 class ReflogDialog(QDialog):
     def __init__(self, controller, parent):
         super().__init__(parent)
-        self.setWindowTitle("Журнал HEAD")
+        self.setWindowTitle(tr('Журнал HEAD'))
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.resize(790, 440)
         self.controller = controller
@@ -39,7 +40,7 @@ class ReflogDialog(QDialog):
         self.writing = self.loading = self.has_more = False
         layout = large_dialog_layout(self)
         self.table = QTreeWidget()
-        self.table.setHeaderLabels(["Селектор", "OID", "Время изменения ссылки", "Описание"])
+        self.table.setHeaderLabels([tr('Селектор'), "OID", tr('Время изменения ссылки'), tr('Описание')])
         self.table.setRootIsDecorated(False)
         self.table.setUniformRowHeights(True)
         self.table.setAlternatingRowColors(True)
@@ -51,10 +52,10 @@ class ReflogDialog(QDialog):
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
-        self.copy = QPushButton("Копировать полный OID")
-        self.recover = QPushButton("Восстановить в новой ветке…")
-        self.more = QPushButton("Ещё 100")
-        self.refresh = QPushButton("Обновить")
+        self.copy = QPushButton(tr('Копировать полный OID'))
+        self.recover = QPushButton(tr('Восстановить в новой ветке…'))
+        self.more = QPushButton(tr('Ещё 100'))
+        self.refresh = QPushButton(tr('Обновить'))
         self.actions = ResponsiveActions((self.copy, self.recover, self.more, self.refresh))
         layout.addWidget(self.actions)
         self.copy.clicked.connect(self._copy)
@@ -90,7 +91,7 @@ class ReflogDialog(QDialog):
                    and self.controller.displayed_operation is not None)
         self.copy.setEnabled(selected and not self.writing)
         self.recover.setEnabled(allowed)
-        self.recover.setToolTip("" if allowed else "Выберите запись и дождитесь чтения. Во время Git-операции запись недоступна.")
+        self.recover.setToolTip("" if allowed else tr('Выберите запись и дождитесь чтения. Во время Git-операции запись недоступна.'))
         self.more.setEnabled(self.has_more and not self.writing and not self.loading)
         self.refresh.setEnabled(not self.writing)
 
@@ -101,7 +102,7 @@ class ReflogDialog(QDialog):
     def _loading(self, view):
         if view == self.view:
             self.loading = True
-            self.status.setText("Загрузка…")
+            self.status.setText(tr('Загрузка…'))
             self._buttons()
 
     def _page(self, view, page):
@@ -119,38 +120,37 @@ class ReflogDialog(QDialog):
             self.table.addTopLevelItem(row)
         self.loading, self.has_more = False, page.has_more
         count = self.table.topLevelItemCount()
-        self.status.setText(f"Записей показано: {count}" if count else "Журнал пуст")
+        self.status.setText(tr('Записей показано: {0}', count) if count else tr('Журнал пуст'))
         self._buttons()
 
     def _failed(self, view, error):
         if view == self.view:
             self.loading = False
             self.status.setText(_message(error))
-            show_action_feedback(self, "Не удалось прочитать журнал HEAD", self.status.text())
+            show_action_feedback(self, tr('Не удалось прочитать журнал HEAD'), self.status.text())
             self._buttons()
 
     def _writing(self, view):
         if view == self.view:
             self.writing = True
-            self.status.setText("Выполняется…")
+            self.status.setText(tr('Выполняется…'))
             self._buttons()
 
     def _finished(self, view, name, error, read_error):
         if view != self.view:
             return
         self.writing = self.loading = False
-        result = _message(error, name) if error else (f"Создана ветка «{name}»." if name else "Состояние обновлено.")
+        result = _message(error, name) if error else (tr('Создана ветка «{0}».', name) if name else tr('Состояние обновлено.'))
         if read_error:
-            result += " Запись заблокирована до обновления. " + _message(read_error)
+            result += tr(' Запись заблокирована до обновления. ') + _message(read_error)
         self.status.setText(result)
         if error or read_error:
-            show_action_feedback(self, "Проверьте результат восстановления", result)
+            show_action_feedback(self, tr('Проверьте результат восстановления'), result)
         self._buttons()
 
     def _confirm(self, name, oid):
-        box = QMessageBox(QMessageBox.Icon.Question, "Восстановление коммита",
-                          f"Создать ветку «{name}» на коммите {oid}?\n"
-                          "Текущая ветка, индекс и файлы останутся на месте.",
+        box = QMessageBox(QMessageBox.Icon.Question, tr('Восстановление коммита'),
+                          tr('Создать ветку «{0}» на коммите {1}?\nТекущая ветка, индекс и файлы останутся на месте.', name, oid),
                           QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel, self)
         box.setTextFormat(Qt.TextFormat.PlainText)
         box.setDefaultButton(QMessageBox.StandardButton.Cancel)
@@ -166,31 +166,31 @@ class ReflogDialog(QDialog):
             return
         oid = self._oid()
         if not self.controller.prepare_recovery(self.view, oid):
-            self.status.setText("Запись недоступна. Обновите журнал и проверьте состояние Git.")
-            show_action_feedback(self, "Восстановление не начато", self.status.text())
+            self.status.setText(tr('Запись недоступна. Обновите журнал и проверьте состояние Git.'))
+            show_action_feedback(self, tr('Восстановление не начато'), self.status.text())
             return
-        name, ok = QInputDialog.getText(self, "Восстановление коммита", "Имя новой локальной ветки:")
+        name, ok = QInputDialog.getText(self, tr('Восстановление коммита'), tr('Имя новой локальной ветки:'))
         if not ok:
             return
         try:
             validate_recovery_target(name, oid)
         except ValueError as exc:
             self.status.setText(str(exc))
-            show_action_feedback(self, "Ветка не создана", self.status.text())
+            show_action_feedback(self, tr('Ветка не создана'), self.status.text())
             return
         if self._confirm(name, oid) and not self.controller.recover_reflog(self.view, name, oid):
-            self.status.setText("Операция недоступна. Обновите журнал и повторите.")
-            show_action_feedback(self, "Восстановление не начато", self.status.text())
+            self.status.setText(tr('Операция недоступна. Обновите журнал и повторите.'))
+            show_action_feedback(self, tr('Восстановление не начато'), self.status.text())
 
     def reject(self):
         if not self.writing:
             super().reject()
         else:
-            show_action_feedback(self, "Окно нельзя закрыть", "Дождитесь завершения создания ветки и обновления состояния.")
+            show_action_feedback(self, tr('Окно нельзя закрыть'), tr('Дождитесь завершения создания ветки и обновления состояния.'))
 
     def closeEvent(self, event):
         if self.writing:
-            show_action_feedback(self, "Окно нельзя закрыть", "Дождитесь завершения создания ветки и обновления состояния.")
+            show_action_feedback(self, tr('Окно нельзя закрыть'), tr('Дождитесь завершения создания ветки и обновления состояния.'))
             event.ignore()
         else:
             super().closeEvent(event)

@@ -14,6 +14,7 @@
 
 from pathlib import Path
 import tomllib
+from PySide6.QtCore import QLibraryInfo
 from PyInstaller.utils.win32.versioninfo import (
     FixedFileInfo, StringFileInfo, StringStruct, StringTable, VarFileInfo,
     VarStruct, VSVersionInfo,
@@ -23,6 +24,12 @@ ROOT = Path(SPECPATH)
 SRC = ROOT / "src"
 ICON = SRC / "git_visualizer" / "assets" / "GitVisualizer.ico"
 FONT_DIR = ICON.parent / "fonts"
+TRANSLATIONS_DIR = ICON.parent / "translations"
+APP_QM = TRANSLATIONS_DIR / "gitvisualizer_en.qm"
+QT_RU_QM = Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)) / "qtbase_ru.qm"
+for resource in (APP_QM, QT_RU_QM):
+    if not resource.is_file():
+        raise FileNotFoundError(f"Required translation resource: {resource}")
 FONT_NAMES = ("JetBrainsMono-Regular.ttf", "JetBrainsMono-Medium.ttf", "JetBrainsMono-SemiBold.ttf", "OFL.txt")
 with (ROOT / "pyproject.toml").open("rb") as file:
     VERSION = tomllib.load(file)["project"]["version"]
@@ -47,6 +54,9 @@ a = Analysis(
     pathex=[str(SRC)],
     binaries=[],
     datas=[(str(ICON), "git_visualizer/assets"),
+           (str(ROOT / "LICENSE"), "."),
+           (str(APP_QM), "git_visualizer/assets/translations"),
+           (str(QT_RU_QM), "git_visualizer/assets/translations"),
            *((str(FONT_DIR / name), "git_visualizer/assets/fonts") for name in FONT_NAMES)],
     hiddenimports=[],
     hookspath=[],

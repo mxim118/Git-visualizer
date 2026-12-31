@@ -1,4 +1,5 @@
 """Plain text snapshot viewer with virtualized line rows and exact copy."""
+from git_visualizer.localization import tr
 import html
 
 from git_visualizer.presentation.widgets.action_feedback import show_action_feedback
@@ -20,15 +21,15 @@ from git_visualizer.presentation.error_texts import user_message
 
 def _message(error):
     if isinstance(error, GitTimeoutError):
-        return "Превышено время ожидания Git"
+        return tr('Превышено время ожидания Git')
     if isinstance(error, GitLocalReadUnavailable):
-        return "Нельзя гарантировать локальное чтение объектов (partial clone или неизвестное хранилище)."
+        return tr('Нельзя гарантировать локальное чтение объектов (partial clone или неизвестное хранилище).')
     if isinstance(error, GitReadLimitError):
-        unit = {"entries":"элементов", "lines":"строк"}.get(error.unit, "байт")
-        return f"Вывод превышает ограничение {error.limit} {unit}."
+        unit = {"entries":tr('элементов'), "lines":tr('строк')}.get(error.unit, tr('байт'))
+        return tr('Вывод превышает ограничение {0} {1}.', error.limit, unit)
     if (isinstance(error, GitCommandError) and error.returncode == 128
             and "could not get object info" in error.stderr.lower()):
-        return "Объект выбранного снимка больше недоступен."
+        return tr('Объект выбранного снимка больше недоступен.')
     if isinstance(error, ValueError):
         return str(error)
     return user_message(error)
@@ -59,7 +60,7 @@ class SnapshotLineModel(QAbstractTableModel):
 
     def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
         if role == Qt.ItemDataRole.DisplayRole and orientation == Qt.Orientation.Horizontal:
-            columns = ("OID", "Автор", "Дата автора", "№", "Текст") if self.blame else ("№", "Текст")
+            columns = ("OID", tr('Автор'), tr('Дата автора'), "№", tr('Текст')) if self.blame else ("№", tr('Текст'))
             return columns[section] if 0 <= section < len(columns) else None
         return None
 
@@ -71,7 +72,7 @@ class SnapshotLineModel(QAbstractTableModel):
         if role == Qt.ItemDataRole.DisplayRole:
             if self.blame and col < 3:
                 blame = self.blame[row]
-                return (("граница · " if blame.boundary else "") + blame.oid,
+                return ((tr('граница · ') if blame.boundary else "") + blame.oid,
                         blame.author, blame.authored_at.isoformat(sep=" ",timespec="seconds"))[col]
             if col == offset:
                 return row+1
@@ -96,14 +97,14 @@ class SnapshotFileDialog(QDialog):
         self.result = None
         self.loading = self.blame_loading = False
         self._reveal_oid = None
-        self.setWindowTitle("Файл в коммите")
+        self.setWindowTitle(tr('Файл в коммите'))
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         layout = large_dialog_layout(self)
         self.heading = WindowMetadata(f"{target.commit_oid}\n{display_git_name(b'/'.join(target.components))}")
         layout.addWidget(self.heading)
         self.stack = QStackedWidget()
         layout.addWidget(self.stack, 1)
-        self.notice = QLabel("Загрузка…")
+        self.notice = QLabel(tr('Загрузка…'))
         self.notice.setTextFormat(Qt.TextFormat.PlainText)
         self.notice.setWordWrap(True)
         self.notice.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -133,10 +134,10 @@ class SnapshotFileDialog(QDialog):
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
-        self.blame_button = QPushButton("Кто изменил строки")
-        self.reveal_button = QPushButton("Показать на графе")
-        self.copy_button = QPushButton("Копировать текст")
-        self.retry_button = QPushButton("Повторить чтение")
+        self.blame_button = QPushButton(tr('Кто изменил строки'))
+        self.reveal_button = QPushButton(tr('Показать на графе'))
+        self.copy_button = QPushButton(tr('Копировать текст'))
+        self.retry_button = QPushButton(tr('Повторить чтение'))
         self.actions = ResponsiveActions((self.blame_button, self.reveal_button,
                                           self.copy_button, self.retry_button))
         layout.addWidget(self.actions)
@@ -179,13 +180,13 @@ class SnapshotFileDialog(QDialog):
         text = self.result is not None and self.result.kind == "text" and bool(self.result.lines)
         allowed = text and len(self.result.lines) <= MAX_BLAME_LINES
         self.blame_button.setEnabled(bool(allowed))
-        self.blame_button.setText("Вернуть текст" if self.model.blame else (
-            "Отменить Blame" if self.blame_loading else "Кто изменил строки"))
+        self.blame_button.setText(tr('Вернуть текст') if self.model.blame else (
+            tr('Отменить Blame') if self.blame_loading else tr('Кто изменил строки')))
         self.blame_button.setToolTip("" if allowed else (
-            f"Лимит Blame — {MAX_BLAME_LINES} строк." if text else "Требуется непустой текст обычного файла."))
+            tr('Лимит Blame — {0} строк.', MAX_BLAME_LINES) if text else tr('Требуется непустой текст обычного файла.')))
         self.actions.reflow()
         self.reveal_button.setEnabled(self._selected_blame() is not None and self._reveal_oid is None)
-        self.reveal_button.setToolTip("" if self.reveal_button.isEnabled() else "Выберите строку Blame.")
+        self.reveal_button.setToolTip("" if self.reveal_button.isEnabled() else tr('Выберите строку Blame.'))
 
     def _clear(self):
         self._cancel_reveal()
@@ -200,8 +201,8 @@ class SnapshotFileDialog(QDialog):
             return
         self.loading = True
         self._clear()
-        self.notice.setText("Загрузка…")
-        self.status.setText("Загрузка…")
+        self.notice.setText(tr('Загрузка…'))
+        self.status.setText(tr('Загрузка…'))
         self._buttons()
         self.setFocus(Qt.FocusReason.OtherFocusReason)
 
@@ -210,28 +211,28 @@ class SnapshotFileDialog(QDialog):
             return
         self.loading, self.result = False, result
         self._buttons()
-        size = f"Размер: {result.size} байт." if result.size is not None else ""
+        size = tr('Размер: {0} байт.', result.size) if result.size is not None else ""
         if result.kind == "text":
             self.model.set_lines(result.lines)
-            width = max(self.table.fontMetrics().horizontalAdvance("М"), 8)
+            width = max(self.table.fontMetrics().horizontalAdvance(tr('М')), 8)
             self.table.setColumnWidth(1, min(1_000_000, max(700, width*result.max_columns+40)))
             self.stack.setCurrentWidget(self.table)
             self.table.setCurrentIndex(self.model.index(0,1))
             self.table.setFocus()
-            self.status.setText(f"{size} Строк: {len(result.lines)}.")
+            self.status.setText(tr('{0} Строк: {1}.', size, len(result.lines)))
         elif result.kind == "link":
             self.link_text.setPlainText(result.text)
             self.stack.setCurrentWidget(self.link_text)
             self.link_text.setFocus()
-            self.status.setText(f"{size} Символическая ссылка: только текст, без перехода.")
+            self.status.setText(tr('{0} Символическая ссылка: только текст, без перехода.', size))
         else:
             messages = {
-                "empty": "Файл пуст",
-                "bom_only": "Файл содержит только UTF-8 BOM",
-                "non_text": "Нет текстового просмотра",
-                "too_large": f"Превышен лимит {MAX_BLOB_BYTES} байт (2 МиБ)",
-                "too_many_lines": f"Строк: {result.line_count}. Превышен лимит {MAX_SNAPSHOT_LINES} строк",
-                "gitlink": f"Подмодуль: {result.entry.oid}. Просмотр файла недоступен.",
+                "empty": tr('Файл пуст'),
+                "bom_only": tr('Файл содержит только UTF-8 BOM'),
+                "non_text": tr('Нет текстового просмотра'),
+                "too_large": tr('Превышен лимит {0} байт (2 МиБ)', MAX_BLOB_BYTES),
+                "too_many_lines": tr('Строк: {0}. Превышен лимит {1} строк', result.line_count, MAX_SNAPSHOT_LINES),
+                "gitlink": tr('Подмодуль: {0}. Просмотр файла недоступен.', result.entry.oid),
             }
             self.notice.setText(messages[result.kind])
             self.stack.setCurrentWidget(self.notice)
@@ -245,14 +246,14 @@ class SnapshotFileDialog(QDialog):
         self.loading = False
         self._clear()
         self.notice.setText(_message(error))
-        self.status.setText("Не удалось прочитать файл выбранного снимка.")
+        self.status.setText(tr('Не удалось прочитать файл выбранного снимка.'))
         show_action_feedback(self, self.status.text(), self.notice.text())
         self._buttons()
         self.retry_button.setFocus()
 
     def _regular_status(self):
         if self.result is not None:
-            self.status.setText(f"Размер: {self.result.size} байт. Строк: {len(self.result.lines)}.")
+            self.status.setText(tr('Размер: {0} байт. Строк: {1}.', self.result.size, len(self.result.lines)))
 
     def _toggle_blame(self):
         if not self.blame_button.isEnabled():
@@ -270,7 +271,7 @@ class SnapshotFileDialog(QDialog):
     def _show_blame_rows(self, rows):
         row = max(0, self.table.currentIndex().row())
         self.model.set_blame(rows)
-        width = max(self.table.fontMetrics().horizontalAdvance("М"), 8)
+        width = max(self.table.fontMetrics().horizontalAdvance(tr('М')), 8)
         text_width = min(1_000_000, max(700, width*self.result.max_columns+40))
         if rows:
             # Metadata widens the scrollable table, never the outer window.
@@ -291,7 +292,7 @@ class SnapshotFileDialog(QDialog):
     def _blame_loading(self, view):
         if view == self.view and self.result is not None:
             self.blame_loading = True
-            self.status.setText("Загрузка Blame…")
+            self.status.setText(tr('Загрузка Blame…'))
             self._buttons()
 
     def _blame_loaded(self, view, rows):
@@ -299,19 +300,19 @@ class SnapshotFileDialog(QDialog):
             return
         self.blame_loading = False
         self._show_blame_rows(rows)
-        message = f"Blame: {len(rows)} строк."
+        message = tr('Blame: {0} строк.', len(rows))
         if any(line.shallow for line in rows):
-            message += " Shallow-репозиторий: доступна не вся история."
+            message += tr(' Shallow-репозиторий: доступна не вся история.')
         if any(line.boundary for line in rows):
-            message += " «граница» — предел доступной истории, не гарантия первоначального авторства."
+            message += tr(' «граница» — предел доступной истории, не гарантия первоначального авторства.')
         self.status.setText(message)
         self._buttons()
 
     def _blame_failed(self, view, error):
         if view == self.view and self.result is not None:
             self.blame_loading = False
-            self.status.setText("Blame недоступен. " + _message(error))
-            show_action_feedback(self, "Blame недоступен", _message(error))
+            self.status.setText(tr('Blame недоступен. ') + _message(error))
+            show_action_feedback(self, tr('Blame недоступен'), _message(error))
             self._buttons()
 
     def _selected_blame(self):
@@ -322,7 +323,7 @@ class SnapshotFileDialog(QDialog):
         line = self._selected_blame()
         if self._reveal_oid is not None and (line is None or line.oid != self._reveal_oid):
             self._cancel_reveal()
-            self.status.setText("Переход отменён: выбрана другая строка.")
+            self.status.setText(tr('Переход отменён: выбрана другая строка.'))
         self._buttons()
 
     def _cancel_reveal(self):

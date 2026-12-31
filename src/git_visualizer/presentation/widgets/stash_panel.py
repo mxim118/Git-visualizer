@@ -9,6 +9,7 @@ Presentation после фоновых задач Application. Вкладка п
 """
 
 from __future__ import annotations
+from git_visualizer.localization import tr
 
 from git_visualizer.presentation.theme import toned_style
 from git_visualizer.presentation.widgets.shimmer_label import ShimmerLabel
@@ -100,21 +101,21 @@ class StashPanel(QWidget):
 
         self.message_edit = QLineEdit(self)
         self.message_edit.setObjectName("stash_message_edit")
-        self.message_edit.setPlaceholderText("Сообщение Stash (обязательно)")
+        self.message_edit.setPlaceholderText(tr('Сообщение Stash (обязательно)'))
         self.message_edit.setToolTip(
-            "Сообщение обязательно: одна непустая строка без переводов строк."
+            tr('Сообщение обязательно: одна непустая строка без переводов строк.')
         )
         self.message_edit.textChanged.connect(self._update_actions)
 
-        self.create_button = QPushButton("Сохранить в Stash", self)
+        self.create_button = QPushButton(tr('Сохранить в Stash'), self)
         self.create_button.setObjectName("stash_create_button")
         self.create_button.setProperty("primary", True)
-        self.create_button.setToolTip(_CREATE_TOOLTIP)
+        self.create_button.setToolTip(tr(_CREATE_TOOLTIP))
         self.create_button.clicked.connect(self._write_request(self._request_create))
 
-        self.refresh_button = QPushButton("Обновить", self)
+        self.refresh_button = QPushButton(tr('Обновить'), self)
         self.refresh_button.setObjectName("stash_refresh_button")
-        self.refresh_button.setToolTip(_REFRESH_TOOLTIP)
+        self.refresh_button.setToolTip(tr(_REFRESH_TOOLTIP))
         self.refresh_button.clicked.connect(self._request_refresh)
 
         create_row = QHBoxLayout()
@@ -131,7 +132,7 @@ class StashPanel(QWidget):
 
         self.tree = QTreeWidget(self)
         self.tree.setObjectName("stash_tree")
-        self.tree.setHeaderLabels(["Stash", "Сообщение", "Дата", "Hash"])
+        self.tree.setHeaderLabels(["Stash", tr('Сообщение'), tr('Дата'), "Hash"])
         self.tree.setRootIsDecorated(False)
         self.tree.setUniformRowHeights(True)
         self.tree.setAlternatingRowColors(False)
@@ -147,24 +148,24 @@ class StashPanel(QWidget):
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         self.tree.currentItemChanged.connect(self._on_current_item_changed)
 
-        self.show_button = QPushButton("Показать", self)
+        self.show_button = QPushButton(tr('Показать'), self)
         self.show_button.setObjectName("stash_show_button")
-        self.show_button.setToolTip(_SHOW_TOOLTIP)
+        self.show_button.setToolTip(tr(_SHOW_TOOLTIP))
         self.show_button.clicked.connect(self._request_show)
 
         self.apply_button = QPushButton("Apply", self)
         self.apply_button.setObjectName("stash_apply_button")
-        self.apply_button.setToolTip(_APPLY_TOOLTIP)
+        self.apply_button.setToolTip(tr(_APPLY_TOOLTIP))
         self.apply_button.clicked.connect(self._write_request(self._request_apply))
 
         self.pop_button = QPushButton("Pop", self)
         self.pop_button.setObjectName("stash_pop_button")
-        self.pop_button.setToolTip(_POP_TOOLTIP)
+        self.pop_button.setToolTip(tr(_POP_TOOLTIP))
         self.pop_button.clicked.connect(self._write_request(self._request_pop))
 
         self.drop_button = QPushButton("Drop", self)
         self.drop_button.setObjectName("stash_drop_button")
-        self.drop_button.setToolTip(_DROP_TOOLTIP)
+        self.drop_button.setToolTip(tr(_DROP_TOOLTIP))
         self.drop_button.clicked.connect(self._write_request(self._request_drop))
 
         actions = QHBoxLayout()
@@ -243,8 +244,8 @@ class StashPanel(QWidget):
         self._selected = None
         self._loaded = False
         self._loading = True
-        self._replace_tree(text=_LOADING_TEXT)
-        self.status_label.start_loading(_LOADING_TEXT,"Читаем записи Stash","Ждём ответ Git")
+        self._replace_tree(text=tr(_LOADING_TEXT))
+        self.status_label.start_loading(tr(_LOADING_TEXT),tr('Читаем записи Stash'),tr('Ждём ответ Git'))
         self._update_actions()
 
     def set_entries(self, entries: Sequence[StashEntry]) -> None:
@@ -277,7 +278,7 @@ class StashPanel(QWidget):
         self._restore_hash = None
         self._loaded = False
         self._loading = False
-        self._replace_tree(text=_FAILED_TEXT)
+        self._replace_tree(text=tr(_FAILED_TEXT))
         self.status_label.setText(message)
         self._update_actions()
 
@@ -285,8 +286,8 @@ class StashPanel(QWidget):
         """Блокирует действия, пока Application выполняет операцию со Stash."""
         self._busy = busy
         if busy:
-            self.status_label.start_loading(_BUSY_TEXT,"Выполняем операцию Stash","Ждём ответ Git")
-        elif self.status_label.text() == _BUSY_TEXT:
+            self.status_label.start_loading(tr(_BUSY_TEXT),tr('Выполняем операцию Stash'),tr('Ждём ответ Git'))
+        elif self.status_label.text() == tr(_BUSY_TEXT):
             self.status_label.setText("")
         self._update_actions()
 
@@ -323,7 +324,7 @@ class StashPanel(QWidget):
         self.message_edit.clear()
         self.hint_label.setText("")
         self.hint_label.hide()
-        self._replace_tree(text=_NOT_LOADED_TEXT)
+        self._replace_tree(text=tr(_NOT_LOADED_TEXT))
         self.status_label.setText("")
         self._update_actions()
 
@@ -333,12 +334,12 @@ class StashPanel(QWidget):
         self,
         *,
         entries: Sequence[StashEntry] = (),
-        text: str = _EMPTY_TEXT,
+        text: str | None = None,
     ) -> None:
         self.tree.blockSignals(True)
         self.tree.clear()
         if not entries:
-            item = QTreeWidgetItem([text, "", "", ""])
+            item = QTreeWidgetItem([tr(_EMPTY_TEXT) if text is None else text, "", "", ""])
             item.setFlags(Qt.ItemFlag.NoItemFlags)
             self.tree.addTopLevelItem(item)
             item.setFirstColumnSpanned(True)
@@ -382,17 +383,17 @@ class StashPanel(QWidget):
             has_unmerged=self._has_unmerged,
         )
         if self._operation_blocked:
-            create_reason = _OPERATION_BLOCKED_HINT
+            create_reason = tr(_OPERATION_BLOCKED_HINT)
         if not create_reason and not self.message_edit.text().strip():
-            create_reason = "Введите сообщение Stash (одна строка)."
+            create_reason = tr('Введите сообщение Stash (одна строка).')
         self.create_button.setEnabled(blocked or (idle and not create_reason))
-        self.create_button.setToolTip(create_reason or _CREATE_TOOLTIP)
+        self.create_button.setToolTip(create_reason or tr(_CREATE_TOOLTIP))
 
-        show_reason = "" if selected is not None else _SHOW_UNAVAILABLE
+        show_reason = "" if selected is not None else tr(_SHOW_UNAVAILABLE)
         self.show_button.setEnabled(
             not self._busy and not self._loading and selected is not None
         )
-        self.show_button.setToolTip(show_reason or _SHOW_TOOLTIP)
+        self.show_button.setToolTip(show_reason or tr(_SHOW_TOOLTIP))
 
         restore_reason = stash_restore_unavailable_reason(
             has_head=self._has_head,
@@ -401,17 +402,17 @@ class StashPanel(QWidget):
             has_selection=selected is not None,
         )
         if self._operation_blocked:
-            restore_reason = _OPERATION_BLOCKED_HINT
+            restore_reason = tr(_OPERATION_BLOCKED_HINT)
         can_restore = idle and selected is not None and not restore_reason
         self.apply_button.setEnabled(blocked or can_restore)
         self.pop_button.setEnabled(blocked or can_restore)
-        self.apply_button.setToolTip(restore_reason or _APPLY_TOOLTIP)
-        self.pop_button.setToolTip(restore_reason or _POP_TOOLTIP)
+        self.apply_button.setToolTip(restore_reason or tr(_APPLY_TOOLTIP))
+        self.pop_button.setToolTip(restore_reason or tr(_POP_TOOLTIP))
 
         self.drop_button.setEnabled(blocked or (idle and selected is not None))
         self.drop_button.setToolTip(
-            (_OPERATION_BLOCKED_HINT if self._operation_blocked else None)
-            or (_DROP_TOOLTIP if selected is not None else _SHOW_UNAVAILABLE)
+            (tr(_OPERATION_BLOCKED_HINT) if self._operation_blocked else None)
+            or (tr(_DROP_TOOLTIP) if selected is not None else tr(_SHOW_UNAVAILABLE))
         )
         self.refresh_button.setEnabled(not self._busy and not self._loading)
 

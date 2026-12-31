@@ -6,6 +6,7 @@ MainWindow/Application, где проверяются и записываютс�
 """
 
 from __future__ import annotations
+from git_visualizer.localization import tr
 
 from git_visualizer.presentation.theme import toned_style
 
@@ -38,22 +39,20 @@ class RemoteEditDialog(QDialog):
         self._editing = remote is not None
         self.setObjectName("remote_edit_dialog")
         self.setWindowTitle(
-            "Изменить remote" if self._editing else "Добавить remote"
+            tr('Изменить remote') if self._editing else tr('Добавить remote')
         )
         self.setModal(True)
         self.setMinimumWidth(540)
 
         title = QLabel(
-            "Изменить remote" if self._editing else "Новый remote", self
+            tr('Изменить remote') if self._editing else tr('Новый remote'), self
         )
         title.setObjectName("remote_edit_title")
         title.setProperty("typographyRole", "heading")
         title.setStyleSheet("font-size: 16px; font-weight: 600;")
 
         hint = QLabel(
-            "Поддерживаются HTTPS- и SSH-ссылки. Изменения записываются только "
-            "в локальную конфигурацию Git: сеть и файлы репозитория не "
-            "затрагиваются.",
+            tr('Поддерживаются HTTPS- и SSH-ссылки. Изменения записываются только в локальную конфигурацию Git: сеть и файлы репозитория не затрагиваются.'),
             self,
         )
         hint.setObjectName("remote_edit_hint")
@@ -62,16 +61,16 @@ class RemoteEditDialog(QDialog):
 
         self.name_edit = QLineEdit(self)
         self.name_edit.setObjectName("remote_name_edit")
-        self.name_edit.setPlaceholderText("Например, origin")
-        self.name_edit.setAccessibleName("Имя remote")
+        self.name_edit.setPlaceholderText(tr('Например, origin'))
+        self.name_edit.setAccessibleName(tr('Имя remote'))
         self.name_edit.setMaxLength(255)
 
         self.url_edit = QLineEdit(self)
         self.url_edit.setObjectName("remote_url_edit")
         self.url_edit.setPlaceholderText(
-            "https://example.com/user/repo.git или git@example.com:user/repo.git"
+            tr('https://example.com/user/repo.git или git@example.com:user/repo.git')
         )
-        self.url_edit.setAccessibleName("URL репозитория")
+        self.url_edit.setAccessibleName(tr('URL репозитория'))
         self.url_edit.setMaxLength(2048)
 
         if remote is not None:
@@ -81,8 +80,8 @@ class RemoteEditDialog(QDialog):
             )
 
         form = QFormLayout()
-        form.addRow("Имя remote:", self.name_edit)
-        form.addRow("URL репозитория:", self.url_edit)
+        form.addRow(tr('Имя remote:'), self.name_edit)
+        form.addRow(tr('URL репозитория:'), self.url_edit)
 
         self.buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save
@@ -92,9 +91,9 @@ class RemoteEditDialog(QDialog):
         self.save_button = self.buttons.button(
             QDialogButtonBox.StandardButton.Save
         )
-        self.save_button.setText("Сохранить" if self._editing else "Добавить")
+        self.save_button.setText(tr('Сохранить') if self._editing else tr('Добавить'))
         self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(
-            "Отмена"
+            tr('Отмена')
         )
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)

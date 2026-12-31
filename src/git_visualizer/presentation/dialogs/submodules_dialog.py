@@ -1,4 +1,5 @@
 """Bounded modeless module browser, with explicit detail/confirmation."""
+from git_visualizer.localization import tr
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView, QDialog, QHBoxLayout, QHeaderView, QLabel, QMessageBox,
@@ -16,7 +17,7 @@ PAGE = 100
 def _explain(error):
     if isinstance(error, (SubmoduleRefusal, ManualActionCancelled)):
         return str(error)
-    return "Проверка Git не завершилась. Обновите список; автоматического повтора не будет."
+    return tr('Проверка Git не завершилась. Обновите список; автоматического повтора не будет.')
 
 
 class SubmodulesDialog(QDialog):
@@ -27,10 +28,10 @@ class SubmodulesDialog(QDialog):
         self.page = 0
         self._busy = self._writing = self._retired = False
         self.setObjectName("submodules_dialog")
-        self.setWindowTitle("Подмодули")
+        self.setWindowTitle(tr('Подмодули'))
         self.resize(1040, 620)
         layout = large_dialog_layout(self)
-        self.status = QLabel("Загрузка списка…", self)
+        self.status = QLabel(tr('Загрузка списка…'), self)
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
@@ -38,7 +39,7 @@ class SubmodulesDialog(QDialog):
         self.table.verticalHeader().hide()
         self.table.setShowGrid(False)
         self.table.setObjectName("submodule_table")
-        self.table.setHorizontalHeaderLabels(("Путь", "OID в HEAD", "OID индекса", "HEAD подмодуля", "Состояние"))
+        self.table.setHorizontalHeaderLabels((tr('Путь'), tr('OID в HEAD'), tr('OID индекса'), tr('HEAD подмодуля'), tr('Состояние')))
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -49,24 +50,24 @@ class SubmodulesDialog(QDialog):
         self.table.setColumnWidth(4, 195)
         layout.addWidget(self.table, 1)
         navigation = QHBoxLayout()
-        self.prev = QPushButton("Назад", self)
-        self.more = QPushButton("Далее", self)
+        self.prev = QPushButton(tr('Назад'), self)
+        self.more = QPushButton(tr('Далее'), self)
         self.page_label = QLabel(self)
-        self.reload = QPushButton("Обновить список", self)
+        self.reload = QPushButton(tr('Обновить список'), self)
         for widget in (self.prev, self.page_label, self.more):
             navigation.addWidget(widget)
         navigation.addStretch()
         navigation.addWidget(self.reload)
         layout.addLayout(navigation)
-        self.info = QLabel("Выберите строку и проверьте её. Список сам не запускает проверку каждого подмодуля.", self)
+        self.info = QLabel(tr('Выберите строку и проверьте её. Список сам не запускает проверку каждого подмодуля.'), self)
         self.info.setTextFormat(Qt.TextFormat.PlainText)
         self.info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.info.setWordWrap(True)
         layout.addWidget(self.info)
         actions = QHBoxLayout()
-        self.inspect_button = QPushButton("Проверить выбранный", self)
-        self.open_button = QPushButton("Открыть", self)
-        self.checkout_button = QPushButton("Перейти к закреплённому коммиту", self)
+        self.inspect_button = QPushButton(tr('Проверить выбранный'), self)
+        self.open_button = QPushButton(tr('Открыть'), self)
+        self.checkout_button = QPushButton(tr('Перейти к закреплённому коммиту'), self)
         self.inspect_button.setDefault(True)
         for button in (self.prev, self.more, self.reload, self.open_button, self.checkout_button):
             button.setAutoDefault(False)
@@ -111,13 +112,13 @@ class SubmodulesDialog(QDialog):
     def _selection(self):
         if self.detail and self.detail.entry != self._selected():
             self.detail = None
-            self.info.setText("Проверьте выбранный подмодуль.")
+            self.info.setText(tr('Проверьте выбранный подмодуль.'))
         self._controls()
 
     def _row_values(self, entry):
         detail = self.detail if self.detail and self.detail.entry == entry else None
         state = detail.state if detail else SubmoduleState.CONFLICT if entry.unmerged or not entry.index_oid else SubmoduleState.UNKNOWN
-        return entry.path, entry.head_oid, entry.index_oid, detail.oid if detail else None, state.value
+        return entry.path, entry.head_oid, entry.index_oid, detail.oid if detail else None, tr(state.value)
 
     def _render(self, selected=None):
         rows = self.snapshot.entries if self.snapshot else ()
@@ -142,7 +143,7 @@ class SubmodulesDialog(QDialog):
             self.page += delta
             self.detail = None
             self._render()
-            self.info.setText("Проверьте выбранный подмодуль.")
+            self.info.setText(tr('Проверьте выбранный подмодуль.'))
 
     def load(self):
         if not self._active() or self._busy:
@@ -150,23 +151,23 @@ class SubmodulesDialog(QDialog):
         self._busy = True
         self.snapshot = self.detail = None
         self.page = 0
-        self.status.setText("Загрузка списка…")
+        self.status.setText(tr('Загрузка списка…'))
         self._render()
         if not self.controller.load_submodules(self.view, self._loaded):
             self._busy = False
-            self.status.setText("Репозиторий занят. Повторите после завершения операции.")
+            self.status.setText(tr('Репозиторий занят. Повторите после завершения операции.'))
             self._controls()
         elif self.controller.submodule_list_waiting:
-            self.status.setText("Ожидание текущего локального чтения. Список загрузится автоматически…")
+            self.status.setText(tr('Ожидание текущего локального чтения. Список загрузится автоматически…'))
 
     def _loaded(self, snapshot, error):
         if self._retired:
             return
         self._busy = False
         self.snapshot = snapshot
-        self.status.setText(_explain(error) if error else f"Найдено подмодулей: {len(snapshot.entries)}." +
+        self.status.setText(_explain(error) if error else tr('Найдено подмодулей: {0}.', len(snapshot.entries)) +
                             (" " + snapshot.warning if snapshot.warning else ""))
-        self.info.setText("Выберите строку и проверьте её. Сеть и рекурсивное обновление не используются.")
+        self.info.setText(tr('Выберите строку и проверьте её. Сеть и рекурсивное обновление не используются.'))
         self._render()
 
     def inspect(self):
@@ -175,11 +176,11 @@ class SubmodulesDialog(QDialog):
             return
         self._busy = True
         self.detail = None
-        self.info.setText("Проверяется только выбранный подмодуль…")
+        self.info.setText(tr('Проверяется только выбранный подмодуль…'))
         self._controls()
         if not self.controller.inspect_submodule(self.view, self.snapshot, row, self._inspected):
             self._busy = False
-            self.info.setText("Репозиторий занят или список устарел. Обновите и повторите.")
+            self.info.setText(tr('Репозиторий занят или список устарел. Обновите и повторите.'))
             self._controls()
 
     def _inspected(self, detail, error):
@@ -190,8 +191,7 @@ class SubmodulesDialog(QDialog):
         if error or detail is None:
             self.info.setText(_explain(error))
         else:
-            text = (f"{detail.state.value}. HEAD: {detail.oid or '—'}; "
-                    f"ветка: {detail.branch or 'detached / не определена'}.")
+            text = (tr('{0}. HEAD: {1}; ветка: {2}.', tr(detail.state.value), detail.oid or '—', detail.branch or tr('detached / не определена')))
             if detail.reason:
                 text += "\n" + detail.reason
             self.info.setText(text)
@@ -221,21 +221,15 @@ class SubmodulesDialog(QDialog):
         if not self.controller.verify_submodule_open(self.view, self.snapshot, detail, checked):
             self._busy = False
             self.detail = None
-            self.info.setText("Репозиторий занят или проверка устарела. Проверьте снова.")
+            self.info.setText(tr('Репозиторий занят или проверка устарела. Проверьте снова.'))
             self._controls()
 
     def checkout(self):
         if not self.checkout_button.isEnabled() or not self._active():
             return
         plan = self.detail.plan
-        text = (f"Подмодуль: {plan.entry.path}\n"
-                f"Текущий HEAD: {plan.old_oid}\n"
-                f"Текущая ветка: {plan.branch or 'detached'}\n"
-                f"Целевой stage 0: {plan.target_oid}\n\n"
-                "Перейти в detached HEAD только в локальном подмодуле?\n"
-                "Индекс, HEAD и файлы суперрепозитория вне этого подмодуля не меняются. "
-                "Git не скачивает объекты и не обновляет другие подмодули.")
-        if QMessageBox.question(self, "Подтвердите локальный checkout", text,
+        text = (tr('Подмодуль: {0}\nТекущий HEAD: {1}\nТекущая ветка: {2}\nЦелевой stage 0: {3}\n\nПерейти в detached HEAD только в локальном подмодуле?\nИндекс, HEAD и файлы суперрепозитория вне этого подмодуля не меняются. Git не скачивает объекты и не обновляет другие подмодули.', plan.entry.path, plan.old_oid, plan.branch or 'detached', plan.target_oid))
+        if QMessageBox.question(self, tr('Подтвердите локальный checkout'), text,
                                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                 QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             return
@@ -245,12 +239,12 @@ class SubmodulesDialog(QDialog):
             if not self._active() or not self.detail or self.detail.plan is not plan:
                 return False
             self._busy = self._writing = True
-            self.info.setText("Повторная проверка и локальный checkout…")
+            self.info.setText(tr('Повторная проверка и локальный checkout…'))
             self._controls()
             if self.controller.perform_submodule(self.view, plan, self._finished):
                 return True
             self._busy = self._writing = False
-            self.info.setText("Другая операция с родителем или подмодулем уже выполняется. Повторите после проверки.")
+            self.info.setText(tr('Другая операция с родителем или подмодулем уже выполняется. Повторите после проверки.'))
             self._controls()
             return False
         dispatch_dialog_action(self.controller, self, submit, lambda: (self.view, self.snapshot, self.detail))
@@ -262,18 +256,18 @@ class SubmodulesDialog(QDialog):
             host.submodule_checkout_finished(self.pane, child, projected=projected, confirmed=error is None)
         if self._retired or not current:
             if not self.pane._closing:
-                text = _explain(error) if error else "Локальный checkout подмодуля подтверждён."
+                text = _explain(error) if error else tr('Локальный checkout подмодуля подтверждён.')
                 if self.pane._active_tab():
-                    self.pane.action_problem(text, title="Подмодули") if error else self.pane.statusBar().showMessage(text)
+                    self.pane.action_problem(text, title=tr('Подмодули')) if error else self.pane.statusBar().showMessage(text)
                 else:
                     self.pane._defer_tab_message(lambda: self.pane.statusBar().show_important_message(text))
             self.close()
             return
         self.snapshot = snapshot
         self.detail = detail
-        self.status.setText(_explain(error) if error else "Локальный checkout подтверждён. Индекс и HEAD родителя сохранены.")
+        self.status.setText(_explain(error) if error else tr('Локальный checkout подтверждён. Индекс и HEAD родителя сохранены.'))
         if error:
-            self.info.setText("Состояние не подтверждено. Обновите список и проверьте фактический HEAD.")
+            self.info.setText(tr('Состояние не подтверждено. Обновите список и проверьте фактический HEAD.'))
             self.page = 0
             self._render()
         else:
@@ -289,7 +283,7 @@ class SubmodulesDialog(QDialog):
 
     def closeEvent(self, event):
         if self._writing and not self._retired:
-            self.status.setText("Дождитесь завершения операции.")
+            self.status.setText(tr('Дождитесь завершения операции.'))
             event.ignore()
             return
         self._retired = True
@@ -298,7 +292,7 @@ class SubmodulesDialog(QDialog):
 
     def reject(self):
         if self._writing and not self._retired:
-            self.status.setText("Дождитесь завершения операции.")
+            self.status.setText(tr('Дождитесь завершения операции.'))
             return
         self._retired = True
         self.controller.cancel_submodule_view(self.view)

@@ -1,5 +1,6 @@
 """Browser-style repository tabs, using Qt's existing tab selection/scrolling."""
 from __future__ import annotations
+from git_visualizer.localization import tr
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QEvent
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
@@ -16,7 +17,7 @@ class _CloseTabButton(QToolButton):
         self.setObjectName("repository_tab_close")
         self.setFixedSize(24, 24)
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
-        self.setAccessibleName("Закрыть вкладку")
+        self.setAccessibleName(tr('Закрыть вкладку'))
         self.clicked.connect(lambda: bar.close_for_button(self))
 
     def paintEvent(self, event):
@@ -46,7 +47,7 @@ class RepositoryTabBar(QTabBar):
     def __init__(self, parent):
         super().__init__(parent)
         self.setObjectName("repository_tabs")
-        self.setAccessibleName("Вкладки репозиториев")
+        self.setAccessibleName(tr('Вкладки репозиториев'))
         self.setDocumentMode(True)
         self.setDrawBase(False)
         self.setExpanding(False)

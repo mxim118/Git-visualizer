@@ -28,6 +28,7 @@ Ahead/Behind в списке не отображаются: они показы�
 """
 
 from __future__ import annotations
+from git_visualizer.localization import tr
 
 from collections.abc import Iterable, Mapping
 from functools import lru_cache
@@ -200,7 +201,7 @@ class BranchesPanel(QWidget):
         self._tags_group: QTreeWidgetItem | None = None
         self._graph_lane_colors: dict[str, str] = {}
 
-        title = QLabel("Ветки и remote")
+        title = QLabel(tr('Ветки и remote'))
         title.setObjectName("branches_panel_title")
         title.setProperty("typographyRole", "heading")
         title.setStyleSheet("font-weight: 600;")
@@ -221,73 +222,73 @@ class BranchesPanel(QWidget):
         self.tree.customContextMenuRequested.connect(self._show_context_menu)
 
         self.track_branch_action = QAction(
-            "Создать локальную tracking branch…", self
+            tr('Создать локальную tracking branch…'), self
         )
         self.track_branch_action.setObjectName("branches_track_action")
         self.track_branch_action.triggered.connect(self._request_track)
 
         # Действия над ветками живут в контекстном меню: в панели остались
         # только создание ветки и создание тега.
-        self.reveal_branch_action = QAction("Показать на графе", self)
+        self.reveal_branch_action = QAction(tr('Показать на графе'), self)
         self.reveal_branch_action.triggered.connect(self._reveal_selected_branch)
-        self.switch_branch_action = QAction("Переключиться", self)
+        self.switch_branch_action = QAction(tr('Переключиться'), self)
         self.switch_branch_action.setObjectName("branches_switch_action")
         self.switch_branch_action.triggered.connect(self._request_switch)
         self.lease_reason = lambda: ""
-        self.lease_action = QAction("Принудительно отправить с проверкой…", self)
+        self.lease_action = QAction(tr('Принудительно отправить с проверкой…'), self)
         self.lease_action.setObjectName("branches_lease_push_action")
         self.lease_action.triggered.connect(self._request_lease)
         self.rebase_reason = lambda: ""
-        self.rebase_action = QAction("Перебазировать текущую на эту…", self)
+        self.rebase_action = QAction(tr('Перебазировать текущую на эту…'), self)
         self.rebase_action.setObjectName("branches_rebase_action")
         self.rebase_action.triggered.connect(self._request_rebase)
 
-        self.compare_branches_action = QAction("Сравнить ветки…", self)
+        self.compare_branches_action = QAction(tr('Сравнить ветки…'), self)
         self.compare_branches_action.setObjectName("branches_compare_action")
         self.compare_branches_action.triggered.connect(self._request_compare_branches)
 
-        self.merge_branch_action = QAction("Слить в текущую ветку", self)
+        self.merge_branch_action = QAction(tr('Слить в текущую ветку'), self)
         self.merge_branch_action.setObjectName("branches_merge_action")
         self.merge_branch_action.triggered.connect(self._request_merge)
 
-        self.upstream_action = QAction("Настроить upstream", self)
+        self.upstream_action = QAction(tr('Настроить upstream'), self)
         self.upstream_action.setObjectName("branches_upstream_action")
         self.upstream_action.triggered.connect(self._request_upstream)
 
-        self.rename_branch_action = QAction("Переименовать", self)
+        self.rename_branch_action = QAction(tr('Переименовать'), self)
         self.rename_branch_action.setObjectName("branches_rename_action")
         self.rename_branch_action.triggered.connect(self._request_rename)
 
-        self.delete_branch_action = QAction("Удалить", self)
+        self.delete_branch_action = QAction(tr('Удалить'), self)
         self.delete_branch_action.setObjectName("branches_delete_action")
         self.delete_branch_action.triggered.connect(self._request_delete)
 
-        self.create_button = QPushButton("Создать ветку", self)
+        self.create_button = QPushButton(tr('Создать ветку'), self)
         self.create_button.setObjectName("branches_create_button")
         self.create_button.clicked.connect(self._request_create)
 
         # Действия над тегами — в той же панели (решения 58/61), без новой панели.
-        self.show_tag_on_graph_action = QAction("Показать на графе", self)
+        self.show_tag_on_graph_action = QAction(tr('Показать на графе'), self)
         self.show_tag_on_graph_action.setObjectName("tags_show_on_graph_action")
         self.show_tag_on_graph_action.triggered.connect(
             self._request_show_tag_on_graph
         )
 
-        self.delete_tag_action = QAction("Удалить локальный тег…", self)
+        self.delete_tag_action = QAction(tr('Удалить локальный тег…'), self)
         self.delete_tag_action.setObjectName("tags_delete_local_action")
         self.delete_tag_action.triggered.connect(self._request_delete_tag)
 
-        self.push_tag_action = QAction("Push тега…", self)
+        self.push_tag_action = QAction(tr('Push тега…'), self)
         self.push_tag_action.setObjectName("tags_push_action")
         self.push_tag_action.triggered.connect(self._request_push_tag)
 
-        self.delete_remote_tag_action = QAction("Удалить тег на remote…", self)
+        self.delete_remote_tag_action = QAction(tr('Удалить тег на remote…'), self)
         self.delete_remote_tag_action.setObjectName("tags_delete_remote_action")
         self.delete_remote_tag_action.triggered.connect(
             self._request_delete_remote_tag
         )
 
-        self.create_tag_button = QPushButton("Создать тег", self)
+        self.create_tag_button = QPushButton(tr('Создать тег'), self)
         self.create_tag_button.setObjectName("tags_create_button")
         self.create_tag_button.clicked.connect(self._request_create_tag)
 
@@ -303,7 +304,7 @@ class BranchesPanel(QWidget):
         layout.addWidget(title)
         self.filter_edit = QLineEdit(self)
         self.filter_edit.setObjectName("branches_filter")
-        self.filter_edit.setPlaceholderText("Найти ветку или тег…")
+        self.filter_edit.setPlaceholderText(tr('Найти ветку или тег…'))
         self.filter_edit.setClearButtonEnabled(True)
         self.filter_edit.textChanged.connect(self._filter_rows)
         layout.addWidget(self.filter_edit)
@@ -345,7 +346,7 @@ class BranchesPanel(QWidget):
         self._loaded = True
 
         self._add_group(
-            "Локальные ветки",
+            tr('Локальные ветки'),
             (
                 self._branch_item(branch)
                 for branch in branches
@@ -353,7 +354,7 @@ class BranchesPanel(QWidget):
             ),
         )
         self._add_group(
-            "Удалённые ветки",
+            tr('Удалённые ветки'),
             (
                 self._branch_item(branch)
                 for branch in branches
@@ -361,9 +362,9 @@ class BranchesPanel(QWidget):
             ),
         )
         self._tags_group = self._add_group(
-            "Теги",
+            tr('Теги'),
             (self._tag_item(tag) for tag in tags),
-            empty_text=_EMPTY_TAGS_TEXT,
+            empty_text=tr(_EMPTY_TAGS_TEXT),
         )
         self._add_group(
             "Remote",
@@ -379,7 +380,7 @@ class BranchesPanel(QWidget):
             if item is not None:
                 self.tree.setCurrentItem(item)
             elif previous_key is not None:
-                self.tree.setToolTip('Выбранная ссылка недоступна')
+                self.tree.setToolTip(tr('Выбранная ссылка недоступна'))
             else:
                 self.tree.setToolTip('')
         self._update_actions()
@@ -475,7 +476,7 @@ class BranchesPanel(QWidget):
         title: str,
         items: Iterable[QTreeWidgetItem],
         *,
-        empty_text: str = _EMPTY_ITEM_TEXT,
+        empty_text: str | None = None,
     ) -> QTreeWidgetItem:
         group = QTreeWidgetItem([title])
         group.setFont(0, mono_font(group.font(0)))
@@ -487,7 +488,7 @@ class BranchesPanel(QWidget):
         if children:
             group.addChildren(children)
         else:
-            empty = QTreeWidgetItem([empty_text])
+            empty = QTreeWidgetItem([tr(_EMPTY_ITEM_TEXT) if empty_text is None else empty_text])
             empty.setFlags(Qt.ItemFlag.NoItemFlags)
             empty.setForeground(0, self.palette().placeholderText())
             group.addChild(empty)
@@ -497,9 +498,9 @@ class BranchesPanel(QWidget):
     def _branch_item(self, branch: Branch) -> QTreeWidgetItem:
         suffixes: list[str] = []
         if branch.is_current:
-            suffixes.append("(текущая)")
+            suffixes.append(tr('(текущая)'))
         elif branch.commit_hash is None:
-            suffixes.append("(коммитов нет)")
+            suffixes.append(tr('(коммитов нет)'))
         text = branch.name + "".join(f"  {suffix}" for suffix in suffixes)
         item = QTreeWidgetItem([text])
         item.setData(0, Qt.ItemDataRole.UserRole, branch)
@@ -510,9 +511,9 @@ class BranchesPanel(QWidget):
             item.setFont(0, font)
         tooltip = branch.ref_name
         if branch.upstream:
-            tooltip += f"\nОтслеживает: {branch.upstream}"
+            tooltip += tr('\nОтслеживает: {0}', branch.upstream)
         if branch.is_remote:
-            tooltip += f"\n{_REMOTE_TREE_TOOLTIP}"
+            tooltip += f"\n{tr(_REMOTE_TREE_TOOLTIP)}"
         item.setToolTip(0, tooltip)
         self._update_branch_icon(item, branch)
         return item
@@ -521,7 +522,7 @@ class BranchesPanel(QWidget):
         actual = self._graph_lane_colors.get(branch.commit_hash)
         item.setIcon(0, _branch_icon(actual or colors()["muted"], not branch.is_remote))
         item.setData(0, Qt.ItemDataRole.AccessibleDescriptionRole,
-                     "Цвет дорожки на графе" if actual else "Вершина вне загруженного графа")
+                     tr('Цвет дорожки на графе') if actual else tr('Вершина вне загруженного графа'))
 
     def set_graph_lane_colors(self, lane_colors: Mapping[str,str]):
         if self._graph_lane_colors != lane_colors:
@@ -544,13 +545,13 @@ class BranchesPanel(QWidget):
         item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
         lines = [tag.ref_name]
         if tag.target_commit_hash is not None:
-            lines.append(f"Коммит: {tag.target_commit_hash[:12]}")
+            lines.append(tr('Коммит: {0}', tag.target_commit_hash[:12]))
         else:
-            lines.append("Тег не указывает на коммит")
+            lines.append(tr('Тег не указывает на коммит'))
         if tag.subject:
             lines.append(tag.subject)
         lines.append(
-            "Lightweight-тег" if not tag.is_annotated else "Annotated-тег"
+            tr('Lightweight-тег') if not tag.is_annotated else tr('Annotated-тег')
         )
         item.setToolTip(0, "\n".join(lines))
         return item
@@ -607,8 +608,8 @@ class BranchesPanel(QWidget):
         compare_allowed = bool(ready and branch and branch.is_comparable and branch.ref_name in eligible and len(eligible) >= 2)
         self.compare_branches_action.setEnabled(compare_allowed)
         self.compare_branches_action.setToolTip(
-            "Сравнить вершины двух веток без изменения репозитория." if compare_allowed else
-            "Нужны две доступные локальные или remote-tracking ветки с коммитами.")
+            tr('Сравнить вершины двух веток без изменения репозитория.') if compare_allowed else
+            tr('Нужны две доступные локальные или remote-tracking ветки с коммитами.'))
         self.switch_branch_action.setEnabled(can_switch)
         self.merge_branch_action.setEnabled(
             can_switch
@@ -640,7 +641,7 @@ class BranchesPanel(QWidget):
         self.delete_tag_action.setEnabled(can_manage_tag)
         self.delete_tag_action.setToolTip(
             self._tag_action_tooltip(
-                ready, tag, action="Удалить локальный тег", needs_remote=False
+                ready, tag, action=tr('Удалить локальный тег'), needs_remote=False
             )
         )
         can_push_tag = can_manage_tag and bool(self._remotes)
@@ -649,7 +650,7 @@ class BranchesPanel(QWidget):
             self._tag_action_tooltip(
                 ready,
                 tag,
-                action="отправить тег на выбранный remote",
+                action=tr('отправить тег на выбранный remote'),
                 needs_remote=True,
             )
         )
@@ -658,37 +659,35 @@ class BranchesPanel(QWidget):
             self._tag_action_tooltip(
                 ready,
                 tag,
-                action="удалить тег на выбранном remote",
+                action=tr('удалить тег на выбранном remote'),
                 needs_remote=True,
+                confirmation=True,
             )
         )
 
     def _create_tooltip(self, ready: bool) -> str:
         if not self._loaded:
-            return "Репозиторий ещё не загружен."
+            return tr('Репозиторий ещё не загружен.')
         if self._busy:
-            return "Выполняется операция с ветками…"
+            return tr('Выполняется операция с ветками…')
         if self._selected_commit is not None:
             return (
-                "Открыть окно создания ветки от текущего HEAD или от "
-                f"выбранного коммита {self._selected_commit.short_hash}."
+                tr('Открыть окно создания ветки от текущего HEAD или от выбранного коммита {0}.', self._selected_commit.short_hash)
             )
-        return "Открыть окно создания ветки от текущего HEAD."
+        return tr('Открыть окно создания ветки от текущего HEAD.')
 
     @staticmethod
     def _switch_tooltip(branch: Branch | None) -> str:
         if branch is None:
-            return "Выберите локальную ветку в списке."
+            return tr('Выберите локальную ветку в списке.')
         if branch.is_remote:
             return (
-                "Remote-tracking ветку нельзя переключить напрямую: создайте "
-                "локальную tracking branch в контекстном меню."
+                tr('Remote-tracking ветку нельзя переключить напрямую: создайте локальную tracking branch в контекстном меню.')
             )
         if branch.is_current:
-            return "Это текущая ветка."
+            return tr('Это текущая ветка.')
         return (
-            f"Переключиться на «{branch.name}». Незакоммиченные изменения не "
-            "удаляются: Git откажет, если они конфликтуют с переключением."
+            tr('Переключиться на «{0}». Незакоммиченные изменения не удаляются: Git откажет, если они конфликтуют с переключением.', branch.name)
         )
 
     @staticmethod
@@ -702,43 +701,40 @@ class BranchesPanel(QWidget):
 
     def _track_tooltip(self, ready: bool, branch: Branch | None) -> str:
         if not self._loaded:
-            return "Репозиторий ещё не загружен."
+            return tr('Репозиторий ещё не загружен.')
         if self._busy:
-            return "Выполняется операция с ветками…"
+            return tr('Выполняется операция с ветками…')
         if branch is None:
-            return "Выберите remote-tracking ветку в списке."
+            return tr('Выберите remote-tracking ветку в списке.')
         if not branch.is_remote:
-            return "Tracking branch создаётся только из remote-tracking ветки."
+            return tr('Tracking branch создаётся только из remote-tracking ветки.')
         if branch.commit_hash is None:
-            return "У выбранной remote-tracking ветки нет коммитов."
+            return tr('У выбранной remote-tracking ветки нет коммитов.')
         return (
-            f"Создать локальную ветку, отслеживающую «{branch.name}», и "
-            "переключиться на неё. Сеть не используется."
+            tr('Создать локальную ветку, отслеживающую «{0}», и переключиться на неё. Сеть не используется.', branch.name)
         )
 
     @staticmethod
     def _upstream_tooltip(branch: Branch | None) -> str:
         if branch is None:
-            return "Выберите локальную ветку в списке."
+            return tr('Выберите локальную ветку в списке.')
         if branch.is_remote:
-            return "Upstream настраивается только у локальных веток."
+            return tr('Upstream настраивается только у локальных веток.')
         return (
-            f"Настроить upstream для «{branch.name}» или снять текущий. "
-            "Операция не зависит от HEAD, сеть не используется."
+            tr('Настроить upstream для «{0}» или снять текущий. Операция не зависит от HEAD, сеть не используется.', branch.name)
         )
 
     def _rename_tooltip(self, ready: bool, branch: Branch | None) -> str:
         if not self._loaded:
-            return "Репозиторий ещё не загружен."
+            return tr('Репозиторий ещё не загружен.')
         if self._busy:
-            return "Выполняется операция с ветками…"
+            return tr('Выполняется операция с ветками…')
         if branch is None:
-            return "Выберите локальную ветку в списке."
+            return tr('Выберите локальную ветку в списке.')
         if branch.is_remote:
-            return "Переименовываются только локальные ветки."
+            return tr('Переименовываются только локальные ветки.')
         return (
-            f"Переименовать локальную ветку «{branch.name}». Upstream и HEAD "
-            "сохраняются по правилам Git; сеть не используется."
+            tr('Переименовать локальную ветку «{0}». Upstream и HEAD сохраняются по правилам Git; сеть не используется.', branch.name)
         )
 
     def remote_branch_target(self, branch: Branch) -> tuple[str, str] | None:
@@ -769,31 +765,27 @@ class BranchesPanel(QWidget):
 
     def _delete_tooltip(self, ready: bool, branch: Branch | None) -> str:
         if not self._loaded:
-            return "Репозиторий ещё не загружен."
+            return tr('Репозиторий ещё не загружен.')
         if self._busy:
-            return "Выполняется операция с ветками…"
+            return tr('Выполняется операция с ветками…')
         if branch is None:
-            return "Выберите локальную или remote-tracking ветку в списке."
+            return tr('Выберите локальную или remote-tracking ветку в списке.')
         if branch.is_remote:
             target = self.remote_branch_target(branch)
             if target is None:
                 return (
-                    "Remote этой ветки не настроен: удаление на сервере "
-                    "недоступно."
+                    tr('Remote этой ветки не настроен: удаление на сервере недоступно.')
                 )
             remote, short_name = target
             return (
-                f"Удалить ветку «{short_name}» на remote «{remote}». "
-                "Потребуется подтверждение; локальные ветки не удаляются."
+                tr('Удалить ветку «{0}» на remote «{1}». Потребуется подтверждение; локальные ветки не удаляются.', short_name, remote)
             )
         if branch.is_current:
             return (
-                "Текущую ветку удалить нельзя. Переключитесь на другую ветку, "
-                "затем повторите."
+                tr('Текущую ветку удалить нельзя. Переключитесь на другую ветку, затем повторите.')
             )
         return (
-            f"Удалить локальную ветку «{branch.name}». Git удалит её, только "
-            "если она слита; принудительное удаление (-D) недоступно."
+            tr('Удалить локальную ветку «{0}». Git удалит её, только если она слита; принудительное удаление (-D) недоступно.', branch.name)
         )
 
     def _create_branch_dialog(self) -> CreateBranchDialog:
@@ -837,27 +829,24 @@ class BranchesPanel(QWidget):
 
     def _create_tag_tooltip(self, ready: bool) -> str:
         if not self._loaded:
-            return "Репозиторий ещё не загружен."
+            return tr('Репозиторий ещё не загружен.')
         if self._busy:
-            return "Выполняется операция с тегами…"
+            return tr('Выполняется операция с тегами…')
         if self._selected_commit is None:
-            return "Выберите коммит в графе, чтобы создать на нём тег."
+            return tr('Выберите коммит в графе, чтобы создать на нём тег.')
         return (
-            "Создать lightweight или annotated-тег на выбранном коммите "
-            f"{self._selected_commit.short_hash}. Имя проверит Git."
+            tr('Создать lightweight или annotated-тег на выбранном коммите {0}. Имя проверит Git.', self._selected_commit.short_hash)
         )
 
     def _show_tag_tooltip(self, tag: Tag | None) -> str:
         if tag is None:
-            return "Выберите тег в секции «Теги»."
+            return tr('Выберите тег в секции «Теги».')
         if tag.target_commit_hash is None:
             return (
-                f"Тег «{tag.name}» не указывает на коммит: показать его на "
-                "графе нельзя."
+                tr('Тег «{0}» не указывает на коммит: показать его на графе нельзя.', tag.name)
             )
         return (
-            f"Показать коммит тега «{tag.name}» в центре графа и выделить его "
-            "метку. История догружается при необходимости."
+            tr('Показать коммит тега «{0}» в центре графа и выделить его метку. История догружается при необходимости.', tag.name)
         )
 
     def _tag_action_tooltip(
@@ -867,23 +856,24 @@ class BranchesPanel(QWidget):
         *,
         action: str,
         needs_remote: bool,
+        confirmation: bool = False,
     ) -> str:
         if not self._loaded:
-            return "Репозиторий ещё не загружен."
+            return tr('Репозиторий ещё не загружен.')
         if self._busy:
-            return "Выполняется операция с тегами…"
+            return tr('Выполняется операция с тегами…')
         if tag is None:
-            return "Выберите тег в секции «Теги»."
+            return tr('Выберите тег в секции «Теги».')
         if needs_remote and not self._remotes:
-            return "В репозитории не настроен ни один remote."
+            return tr('В репозитории не настроен ни один remote.')
         if needs_remote:
             suffix = (
-                "Remote выбирается в верхней панели. Потребуется подтверждение."
-                if "удалить" in action
-                else "Remote выбирается в верхней панели."
+                tr('Remote выбирается в верхней панели. Потребуется подтверждение.')
+                if confirmation
+                else tr('Remote выбирается в верхней панели.')
             )
         else:
-            suffix = "Сеть не используется."
+            suffix = tr('Сеть не используется.')
         return f"{action.capitalize()} «{tag.name}». {suffix}"
 
     def _filter_rows(self, text):
@@ -940,14 +930,14 @@ class BranchesPanel(QWidget):
             reason = self.rebase_reason()
             allowed = self.merge_branch_action.isEnabled() and not reason
             self.rebase_action.setEnabled(allowed)
-            self.rebase_action.setToolTip("" if allowed else reason or "Нужны две локальные ветки с коммитами.")
+            self.rebase_action.setToolTip("" if allowed else reason or tr('Нужны две локальные ветки с коммитами.'))
             menu.setToolTipsVisible(True)
             menu.attach(self.rebase_action, "rebase", danger=True)
         if branch is not None and branch.is_current and not branch.is_remote:
             reason = self.lease_reason()
             allowed = self._loaded and not self._busy and bool(branch.commit_hash and branch.upstream) and not reason
             self.lease_action.setEnabled(allowed)
-            self.lease_action.setToolTip("" if allowed else reason or "Нужны локальный HEAD и настроенный upstream. Проверьте настройку; при необходимости выполните Fetch вручную.")
+            self.lease_action.setToolTip("" if allowed else reason or tr('Нужны локальный HEAD и настроенный upstream. Проверьте настройку; при необходимости выполните Fetch вручную.'))
             menu.setToolTipsVisible(True)
             menu.attach(self.lease_action, "force", danger=True)
         menu.attach(self.upstream_action, "link")

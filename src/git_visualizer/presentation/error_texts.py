@@ -6,6 +6,7 @@
 """
 
 from __future__ import annotations
+from git_visualizer.localization import tr
 
 from git_visualizer.application.errors import (
     ManualActionCancelled,
@@ -80,7 +81,7 @@ GIT_INSTALL_URL = "https://git-scm.com/downloads"
 
 _GIT_NOT_FOUND_TEXT = (
     "Git не найден. Установите Git и перезапустите приложение: "
-    f"{GIT_INSTALL_URL}. При установке включите добавление Git в PATH."
+    "{0}. При установке включите добавление Git в PATH."
 )
 _GIT_LAUNCH_TEXT = (
     "Не удалось запустить Git. Проверьте, что Git установлен правильно и доступен "
@@ -141,50 +142,49 @@ _TAG_NAME_RULES_TEXT = (
 def clone_user_message(error: BaseException, *, destination: str = "") -> str:
     """Сообщение Clone без произвольного вывода Git и адреса источника."""
     reasons = {
-        "source_empty": "Укажите URL или путь источника.",
-        "source_too_long": "Адрес источника должен содержать не более 2048 символов.",
-        "source_control": "Удалите управляющие символы из адреса источника.",
-        "source_format": "Укажите корректный HTTPS, SSH или локальный путь.",
+        "source_empty": tr('Укажите URL или путь источника.'),
+        "source_too_long": tr('Адрес источника должен содержать не более 2048 символов.'),
+        "source_control": tr('Удалите управляющие символы из адреса источника.'),
+        "source_format": tr('Укажите корректный HTTPS, SSH или локальный путь.'),
         "source_credentials": (
-            "Укажите адрес без пароля и токенов, "
-            "а для HTTPS также без имени пользователя. Используйте Git credential helper или SSH agent."
+            tr('Укажите адрес без пароля и токенов, а для HTTPS также без имени пользователя. Используйте Git credential helper или SSH agent.')
         ),
-        "local_source_invalid": "Укажите путь к существующему локальному Git-репозиторию.",
-        "target_invalid": "Укажите полный путь к новой папке назначения.",
-        "clone_options": "Проверьте параметры веток и глубину (1–10 000).",
-        "clone_branch": "Укажите точное допустимое имя локальной ветки, не тег или выражение.",
-        "clone_parent": "Не удалось подтвердить физическую локальную родительскую папку.",
-        "clone_stale": "Цель или метаданные изменились во время проверки; клонирование остановлено.",
-        "clone_config": "Безопасность конфигурации Git, hooks или шаблонов не подтверждена. Расширенный Clone остановлен.",
-        "clone_filter": "Обнаружен неподтверждённый внешний фильтр Git. Он не запускался.",
-        "clone_attributes": "Атрибуты Git не удалось доказать безопасными для локального checkout.",
-        "clone_branch_missing": "Git не создал запрошенную локальную ветку (например, имя соответствует только тегу).",
-        "clone_refs": "Полученная ветка, upstream или область remote refs не совпадает с запросом.",
-        "clone_depth": "Полученную глубину или полноту истории не удалось подтвердить.",
-        "clone_objects": "Не удалось подтвердить безопасные локальные объекты, пути или метаданные.",
-        "clone_checkout": "Полученный индекс или рабочее дерево не соответствует проверенным Git-данным.",
-        "clone_proof": "Безопасность или итог расширенного клонирования не подтверждены.",
-        "target_exists": "Папка назначения или другой объект с таким именем уже существует.",
-        "target_inside_source": "Папка назначения должна быть за пределами исходного репозитория.",
-        "parent_missing": "Выберите существующую родительскую папку.",
-        "parent_not_writable": "Нет доступа на запись в родительскую папку. Выберите другую папку.",
-        "timeout": "Истекло время ожидания Git.",
-        "network_error": "Git не удалось подключиться к источнику. Проверьте адрес и соединение.",
-        "remote_not_found": "Git не нашёл репозиторий по указанному адресу.",
-        "authentication_failed": "Git не удалось войти. Проверьте Git credential helper или SSH agent.",
-        "permission_denied": "Git не получил доступ к источнику или папке назначения.",
-        "open_failed": "Клонирование закончилось, но открыть репозиторий в указанной папке не удалось.",
-        "git_not_found": _GIT_NOT_FOUND_TEXT,
+        "local_source_invalid": tr('Укажите путь к существующему локальному Git-репозиторию.'),
+        "target_invalid": tr('Укажите полный путь к новой папке назначения.'),
+        "clone_options": tr('Проверьте параметры веток и глубину (1–10 000).'),
+        "clone_branch": tr('Укажите точное допустимое имя локальной ветки, не тег или выражение.'),
+        "clone_parent": tr('Не удалось подтвердить физическую локальную родительскую папку.'),
+        "clone_stale": tr('Цель или метаданные изменились во время проверки; клонирование остановлено.'),
+        "clone_config": tr('Безопасность конфигурации Git, hooks или шаблонов не подтверждена. Расширенный Clone остановлен.'),
+        "clone_filter": tr('Обнаружен неподтверждённый внешний фильтр Git. Он не запускался.'),
+        "clone_attributes": tr('Атрибуты Git не удалось доказать безопасными для локального checkout.'),
+        "clone_branch_missing": tr('Git не создал запрошенную локальную ветку (например, имя соответствует только тегу).'),
+        "clone_refs": tr('Полученная ветка, upstream или область remote refs не совпадает с запросом.'),
+        "clone_depth": tr('Полученную глубину или полноту истории не удалось подтвердить.'),
+        "clone_objects": tr('Не удалось подтвердить безопасные локальные объекты, пути или метаданные.'),
+        "clone_checkout": tr('Полученный индекс или рабочее дерево не соответствует проверенным Git-данным.'),
+        "clone_proof": tr('Безопасность или итог расширенного клонирования не подтверждены.'),
+        "target_exists": tr('Папка назначения или другой объект с таким именем уже существует.'),
+        "target_inside_source": tr('Папка назначения должна быть за пределами исходного репозитория.'),
+        "parent_missing": tr('Выберите существующую родительскую папку.'),
+        "parent_not_writable": tr('Нет доступа на запись в родительскую папку. Выберите другую папку.'),
+        "timeout": tr('Истекло время ожидания Git.'),
+        "network_error": tr('Git не удалось подключиться к источнику. Проверьте адрес и соединение.'),
+        "remote_not_found": tr('Git не нашёл репозиторий по указанному адресу.'),
+        "authentication_failed": tr('Git не удалось войти. Проверьте Git credential helper или SSH agent.'),
+        "permission_denied": tr('Git не получил доступ к источнику или папке назначения.'),
+        "open_failed": tr('Клонирование закончилось, но открыть репозиторий в указанной папке не удалось.'),
+        "git_not_found": tr(_GIT_NOT_FOUND_TEXT, GIT_INSTALL_URL),
     }
     if isinstance(error, (CloneValidationError, RepositoryCloneError)):
-        message = reasons.get(error.reason, "Git не смог клонировать репозиторий.")
+        message = reasons.get(error.reason, tr('Git не смог клонировать репозиторий.'))
         if isinstance(error, RepositoryCloneError):
-            folder_status = "Папка может содержать неполный результат." if error.target_exists else (
-                "После завершения Git папка не обнаружена."
+            folder_status = tr('Папка может содержать неполный результат.') if error.target_exists else (
+                tr('После завершения Git папка не обнаружена.')
             )
-            return f"{message}\n\nПуть назначения: «{error.path}».\n{folder_status} Проверьте путь вручную."
+            return tr('{0}\n\nПуть назначения: «{1}».\n{2} Проверьте путь вручную.', message, error.path, folder_status)
         return message
-    return f"Не удалось клонировать репозиторий. Проверьте путь назначения вручную.\n«{destination}»."
+    return tr('Не удалось клонировать репозиторий. Проверьте путь назначения вручную.\n«{0}».', destination)
 
 
 def user_message(error: BaseException) -> str:
@@ -193,243 +193,209 @@ def user_message(error: BaseException) -> str:
         return str(error)
     if isinstance(error, PathDoesNotExistError):
         return (
-            f"Папка не найдена: «{error.path}». Проверьте путь и выберите "
-            "существующую папку."
+            tr('Папка не найдена: «{0}». Проверьте путь и выберите существующую папку.', error.path)
         )
     if isinstance(error, PathIsNotDirectoryError):
         return (
-            f"Выбранный путь не является папкой: «{error.path}». Выберите папку "
-            "с Git-репозиторием."
+            tr('Выбранный путь не является папкой: «{0}». Выберите папку с Git-репозиторием.', error.path)
         )
     if isinstance(error, NotAGitRepositoryError):
         return (
-            f"В выбранной папке нет Git-репозитория: «{error.path}». Выберите папку "
-            "проекта с уже созданным репозиторием (можно выбрать и вложенную папку)."
+            tr('В выбранной папке нет Git-репозитория: «{0}». Выберите папку проекта с уже созданным репозиторием (можно выбрать и вложенную папку).', error.path)
         )
     if isinstance(error, BareRepositoryNotSupportedError):
         return (
-            f"Bare-репозитории не поддерживаются: «{error.path}». Выберите рабочую "
-            "папку проекта с обычным репозиторием."
+            tr('Bare-репозитории не поддерживаются: «{0}». Выберите рабочую папку проекта с обычным репозиторием.', error.path)
         )
     if isinstance(error, UnsafeRepositoryError):
         return unsafe_repository_message(error)
     if isinstance(error, InitConfirmationRequiredError):
-        return f"Создание репозитория требует подтверждения: «{error.path}»."
+        return tr('Создание репозитория требует подтверждения: «{0}».', error.path)
     if isinstance(error, InitPathInvalidError):
         return (
-            f"Не удалось создать репозиторий: проверьте путь и права доступа. "
-            f"Путь: «{error.path}»."
+            tr('Не удалось создать репозиторий: проверьте путь и права доступа. Путь: «{0}».', error.path)
         )
     if isinstance(error, InitAlreadyRepositoryError):
         return _init_already_repository_message(error)
     if isinstance(error, InitPermissionDeniedError):
         return (
-            f"Не удалось создать репозиторий: нет прав на запись в «{error.path}». "
-            "Проверьте права на папку и её родительский каталог; технические "
-            "подробности доступны в разделе «Подробнее»."
+            tr('Не удалось создать репозиторий: нет прав на запись в «{0}». Проверьте права на папку и её родительский каталог; технические подробности доступны в разделе «Подробнее».', error.path)
         )
     if isinstance(error, InitFailedError):
         if error.partial:
             return (
-                f"Git не смог создать репозиторий в «{error.path}». Git мог успеть "
-                "создать служебную папку «.git»: приложение не удаляет её "
-                "автоматически. Проверьте папку вручную, чтобы не потерять данные; "
-                "технические подробности доступны в разделе «Подробнее»."
+                tr('Git не смог создать репозиторий в «{0}». Git мог успеть создать служебную папку «.git»: приложение не удаляет её автоматически. Проверьте папку вручную, чтобы не потерять данные; технические подробности доступны в разделе «Подробнее».', error.path)
             )
         return (
-            f"Git не смог создать репозиторий в «{error.path}». Проверьте путь и "
-            "права доступа; технические подробности доступны в разделе «Подробнее»."
+            tr('Git не смог создать репозиторий в «{0}». Проверьте путь и права доступа; технические подробности доступны в разделе «Подробнее».', error.path)
         )
     if isinstance(error, RepositoryInitError):
-        return f"Не удалось создать Git-репозиторий: «{error.path}»."
+        return tr('Не удалось создать Git-репозиторий: «{0}».', error.path)
     if isinstance(error, RepositoryLocationChangedError):
-        return "Репозиторий по этому пути изменился или недоступен. Закройте вкладку и откройте нужную рабочую копию заново. Действие не начато."
+        return tr('Репозиторий по этому пути изменился или недоступен. Закройте вкладку и откройте нужную рабочую копию заново. Действие не начато.')
     if isinstance(error, RepositoryOpenError):
-        return f"Не удалось открыть репозиторий: «{error.path}»."
+        return tr('Не удалось открыть репозиторий: «{0}».', error.path)
     if isinstance(error, DiscardStateChangedError):
         return (
-            "Состояние файлов изменилось или список нельзя безопасно подтвердить. "
-            "Операция остановлена. Проверьте обновлённый список и подтвердите заново."
+            tr('Состояние файлов изменилось или список нельзя безопасно подтвердить. Операция остановлена. Проверьте обновлённый список и подтвердите заново.')
         )
     if isinstance(error, UntrackedFileDeleteError):
         return (
-            f"Не удалось удалить неотслеживаемый файл «{error.path}». "
-            "Возможно, он уже удалён, занят другой программой или нет прав на "
-            "запись. Технические подробности доступны в разделе «Подробнее»."
+            tr('Не удалось удалить неотслеживаемый файл «{0}». Возможно, он уже удалён, занят другой программой или нет прав на запись. Технические подробности доступны в разделе «Подробнее».', error.path)
         )
     if isinstance(error, IdentityValueInvalidError):
         if error.field is IdentityField.NAME:
-            subject = "имя не должно быть пустым"
+            subject = tr('имя не должно быть пустым')
         else:
-            subject = "email не должен быть пустым"
+            subject = tr('email не должен быть пустым')
         return (
-            f"Git Identity не сохранён: {subject} или состоять только из "
-            "пробелов, а также содержать переводы строк и управляющие символы. "
-            "Значения не изменены."
+            tr('Git Identity не сохранён: {0} или состоять только из пробелов, а также содержать переводы строк и управляющие символы. Значения не изменены.', subject)
         )
     if isinstance(error, TagAlreadyExistsError):
-        return f"Тег «{error.tag_name}» уже существует: теги не перезаписываются."
+        return tr('Тег «{0}» уже существует: теги не перезаписываются.', error.tag_name)
     if isinstance(error, TagNotFoundError):
         return (
-            f"Тег «{error.tag_name}» не найден. Обновите список тегов и повторите; "
-            "локальные refs не изменялись."
+            tr('Тег «{0}» не найден. Обновите список тегов и повторите; локальные refs не изменялись.', error.tag_name)
         )
     if isinstance(error, InvalidTagMessageError):
         return (
-            f"Annotated-тег «{error.tag_name}» не создан: сообщение обязательно и "
-            "не должно быть пустым или состоять из пробелов."
+            tr('Annotated-тег «{0}» не создан: сообщение обязательно и не должно быть пустым или состоять из пробелов.', error.tag_name)
         )
     if isinstance(error, InvalidTagNameError):
         return (
-            f"Недопустимое имя тега «{error.tag_name}». "
-            f"{_TAG_NAME_RULES_TEXT}"
+            tr('Недопустимое имя тега «{0}». {1}', error.tag_name, tr(_TAG_NAME_RULES_TEXT))
         )
     if isinstance(error, PartialDiffStaleError):
         return stale_diff_text()
     if isinstance(error, PartialStageUnsupportedError):
         return (
-            "Частичная индексация для этого изменения недоступна: "
-            f"{unsupported_reason_text(error.reason)}. Полный Stage/Unstage "
-            "по-прежнему доступен."
+            tr('Частичная индексация для этого изменения недоступна: {0}. Полный Stage/Unstage по-прежнему доступен.', unsupported_reason_text(error.reason))
         )
     if isinstance(error, PartialStageRefreshError):
         return refresh_after_success_error_text()
     if isinstance(error, PartialPatchError):
         return (
-            "Не удалось подготовить частичное изменение: выбранный hunk или "
-            "структура diff некорректны. Обновите diff и повторите выбор."
+            tr('Не удалось подготовить частичное изменение: выбранный hunk или структура diff некорректны. Обновите diff и повторите выбор.')
         )
     if isinstance(error, AmendUnavailableError):
         return {
-            "no_head": "В репозитории ещё нет коммитов.",
-            "head_changed": "Текущий HEAD изменился. Откройте Amend для нового HEAD.",
-            "unmerged_files": "В индексе остались файлы с конфликтами.",
-            "not_writable": _REPOSITORY_NOT_WRITABLE_TEXT,
-            "no_changes": "Измените сообщение или добавьте файлы в индекс.",
+            "no_head": tr('В репозитории ещё нет коммитов.'),
+            "head_changed": tr('Текущий HEAD изменился. Откройте Amend для нового HEAD.'),
+            "unmerged_files": tr('В индексе остались файлы с конфликтами.'),
+            "not_writable": tr(_REPOSITORY_NOT_WRITABLE_TEXT),
+            "no_changes": tr('Измените сообщение или добавьте файлы в индекс.'),
         }[error.reason]
     if isinstance(error, RevertUnavailableError):
         return {
-            "invalid_hash": "Для Revert нужен полный хеш коммита из графа.",
-            "root_commit": "У корневого коммита нет родителя. Revert недоступен.",
-            "merge_commit": "У коммита слияния несколько родителей. Revert недоступен.",
-            "target_changed": "Родитель выбранного коммита изменился. Обновите историю.",
-            "no_head": "Текущая ветка ещё не содержит коммитов.",
-            "detached_head": "Для Revert переключитесь на локальную ветку.",
-            "head_changed": "Текущая ветка или HEAD изменились. Обновите историю.",
-            "dirty_worktree": "Для Revert рабочая директория и индекс должны быть чистыми.",
-            "not_writable": "Нет доступа на запись в репозиторий или рабочую директорию.",
+            "invalid_hash": tr('Для Revert нужен полный хеш коммита из графа.'),
+            "root_commit": tr('У корневого коммита нет родителя. Revert недоступен.'),
+            "merge_commit": tr('У коммита слияния несколько родителей. Revert недоступен.'),
+            "target_changed": tr('Родитель выбранного коммита изменился. Обновите историю.'),
+            "no_head": tr('Текущая ветка ещё не содержит коммитов.'),
+            "detached_head": tr('Для Revert переключитесь на локальную ветку.'),
+            "head_changed": tr('Текущая ветка или HEAD изменились. Обновите историю.'),
+            "dirty_worktree": tr('Для Revert рабочая директория и индекс должны быть чистыми.'),
+            "not_writable": tr('Нет доступа на запись в репозиторий или рабочую директорию.'),
         }[error.reason]
     if isinstance(error, CherryPickUnavailableError):
         return {
-            "invalid_hash": "Для Cherry-pick нужен полный хеш коммита из графа.",
-            "root_commit": "У корневого коммита нет родителя. Cherry-pick недоступен.",
-            "merge_commit": "У коммита слияния несколько родителей. Cherry-pick недоступен.",
-            "target_changed": "Родитель выбранного коммита изменился. Обновите историю.",
-            "no_head": "Текущая ветка ещё не содержит коммитов.",
-            "detached_head": "Для Cherry-pick переключитесь на локальную ветку.",
-            "head_changed": "Текущая ветка или HEAD изменились. Обновите историю.",
-            "dirty_worktree": "Для Cherry-pick рабочая директория и индекс должны быть чистыми.",
-            "not_writable": "Нет доступа на запись в репозиторий или рабочую директорию.",
-            "already_ancestor": "Выбранный коммит уже входит в историю текущей ветки.",
-            "busy": "Дождитесь окончания текущей операции.",
+            "invalid_hash": tr('Для Cherry-pick нужен полный хеш коммита из графа.'),
+            "root_commit": tr('У корневого коммита нет родителя. Cherry-pick недоступен.'),
+            "merge_commit": tr('У коммита слияния несколько родителей. Cherry-pick недоступен.'),
+            "target_changed": tr('Родитель выбранного коммита изменился. Обновите историю.'),
+            "no_head": tr('Текущая ветка ещё не содержит коммитов.'),
+            "detached_head": tr('Для Cherry-pick переключитесь на локальную ветку.'),
+            "head_changed": tr('Текущая ветка или HEAD изменились. Обновите историю.'),
+            "dirty_worktree": tr('Для Cherry-pick рабочая директория и индекс должны быть чистыми.'),
+            "not_writable": tr('Нет доступа на запись в репозиторий или рабочую директорию.'),
+            "already_ancestor": tr('Выбранный коммит уже входит в историю текущей ветки.'),
+            "busy": tr('Дождитесь окончания текущей операции.'),
         }[error.reason]
     if isinstance(error, MergeUnavailableError):
         return {
-            "invalid_source": "Выберите локальную ветку с коммитом.",
-            "self_merge": "Текущую ветку нельзя слить саму в себя.",
-            "no_head": "Текущая ветка ещё не содержит коммитов.",
-            "detached_head": "Для слияния переключитесь на локальную ветку.",
-            "head_changed": "Текущая ветка или HEAD изменились. Обновите историю.",
-            "dirty_worktree": "Для слияния рабочая директория и индекс должны быть чистыми.",
-            "not_writable": "Нет доступа на запись в репозиторий или рабочую директорию.",
-            "busy": "Дождитесь окончания текущей операции.",
+            "invalid_source": tr('Выберите локальную ветку с коммитом.'),
+            "self_merge": tr('Текущую ветку нельзя слить саму в себя.'),
+            "no_head": tr('Текущая ветка ещё не содержит коммитов.'),
+            "detached_head": tr('Для слияния переключитесь на локальную ветку.'),
+            "head_changed": tr('Текущая ветка или HEAD изменились. Обновите историю.'),
+            "dirty_worktree": tr('Для слияния рабочая директория и индекс должны быть чистыми.'),
+            "not_writable": tr('Нет доступа на запись в репозиторий или рабочую директорию.'),
+            "busy": tr('Дождитесь окончания текущей операции.'),
         }[error.reason]
     if isinstance(error, OperationWriteBlockedError):
         return operation_write_blocked_text(error.state)
     if isinstance(error, OperationNotAvailableError):
         return (
-            "Действие с незавершённой Git-операцией сейчас недоступно: "
-            f"{reason_text(error.reason)}"
+            tr('Действие с незавершённой Git-операцией сейчас недоступно: {0}', reason_text(error.reason))
         )
     if isinstance(error, OperationIncompleteError):
         return (
-            f"{operation_kind_text(error.state.kind)} не завершена: Git оставил "
-            "операцию активной. Действия записи остаются заблокированными; "
-            "проверьте состояние и повторите."
+            tr('{0} не завершена: Git оставил операцию активной. Действия записи остаются заблокированными; проверьте состояние и повторите.', operation_kind_text(error.state.kind))
         )
     if isinstance(error, ConflictPathNotUnmergedError):
         return (
-            f"Файл «{error.path}» больше не входит в список конфликтов. "
-            "Обновите статус и выберите актуальный конфликтующий файл."
+            tr('Файл «{0}» больше не входит в список конфликтов. Обновите статус и выберите актуальный конфликтующий файл.', error.path)
         )
 
     if isinstance(error, GitNotFoundError):
-        return _GIT_NOT_FOUND_TEXT
+        return tr(_GIT_NOT_FOUND_TEXT, GIT_INSTALL_URL)
     if isinstance(error, GitTimeoutError):
         return (
-            "Git не ответил за отведённое время. Проверьте, что репозиторий "
-            "доступен, и повторите операцию."
+            tr('Git не ответил за отведённое время. Проверьте, что репозиторий доступен, и повторите операцию.')
         )
     if isinstance(error, GitLaunchError):
-        return _GIT_LAUNCH_TEXT
+        return tr(_GIT_LAUNCH_TEXT)
     if isinstance(error, SearchPcreUnavailable):
-        return "Эта сборка Git не поддерживает PCRE: буквальный поиск Unicode без учёта регистра недоступен. Используйте Git со встроенной поддержкой PCRE."
+        return tr('Эта сборка Git не поддерживает PCRE: буквальный поиск Unicode без учёта регистра недоступен. Используйте Git со встроенной поддержкой PCRE.')
     if isinstance(error, BranchPairUnavailable):
-        return "Одна из выбранных веток исчезла, стала символической ссылкой или её вершина недоступна локально. Обновите список веток и выберите их заново."
+        return tr('Одна из выбранных веток исчезла, стала символической ссылкой или её вершина недоступна локально. Обновите список веток и выберите их заново.')
     if isinstance(error, GitReadLimitError):
         if error.unit == "files":
-            return f"Изменено более {error.limit:,} файлов. Сравнение не показано, чтобы не выдавать неполный результат.".replace(",", " ")
+            return tr('Изменено более {0:,} файлов. Сравнение не показано, чтобы не выдавать неполный результат.', error.limit).replace(",", " ")
         if error.unit == "commits":
-            return f"Git вернул более {error.limit} коммитов для страницы; неполные данные не показаны."
+            return tr('Git вернул более {0} коммитов для страницы; неполные данные не показаны.', error.limit)
         if error.unit == "bytes":
-            return f"Результат Git превышает предел {error.limit:,} байт; неполные данные не показаны.".replace(",", " ")
-        return f"Результат Git превышает предел {error.limit}; неполные данные не показаны."
+            return tr('Результат Git превышает предел {0:,} байт; неполные данные не показаны.', error.limit).replace(",", " ")
+        return tr('Результат Git превышает предел {0}; неполные данные не показаны.', error.limit)
     if isinstance(error, HistoricalParentUnavailable):
-        return "Первый родитель коммита недоступен локально (например, shallow-репозиторий). Diff нельзя заменить сравнением с пустым деревом."
+        return tr('Первый родитель коммита недоступен локально (например, shallow-репозиторий). Diff нельзя заменить сравнением с пустым деревом.')
     if isinstance(error, GitLocalReadUnavailable):
-        return "Нельзя гарантировать чтение только локальных объектов Git без догрузки."
+        return tr('Нельзя гарантировать чтение только локальных объектов Git без догрузки.')
     if isinstance(error, GitOutputParseError):
-        return _GIT_PARSE_TEXT
+        return tr(_GIT_PARSE_TEXT)
     if isinstance(error, GitCommandError):
         if error.kind is GitErrorKind.NOT_A_REPOSITORY:
-            return "Папка больше не является Git-репозиторием."
+            return tr('Папка больше не является Git-репозиторием.')
         if error.kind is GitErrorKind.UNSAFE_REPOSITORY:
             return (
-                "Git отказывается работать с этой папкой из-за владельца. "
-                "Если репозиторий ваш, разрешите его в Git (см. «Подробнее»)."
+                tr('Git отказывается работать с этой папкой из-за владельца. Если репозиторий ваш, разрешите его в Git (см. «Подробнее»).')
             )
         if error.kind is GitErrorKind.MISSING_AUTHOR:
-            return _MISSING_AUTHOR_TEXT
+            return tr(_MISSING_AUTHOR_TEXT)
         if error.kind is GitErrorKind.UNMERGED_FILES:
-            return _UNMERGED_FILES_TEXT
+            return tr(_UNMERGED_FILES_TEXT)
         if error.kind is GitErrorKind.LFS_FILTER_FAILED:
-            return _LFS_FILTER_TEXT
+            return tr(_LFS_FILTER_TEXT)
         if error.kind is GitErrorKind.REPOSITORY_NOT_WRITABLE:
-            return _REPOSITORY_NOT_WRITABLE_TEXT
+            return tr(_REPOSITORY_NOT_WRITABLE_TEXT)
         if error.kind is GitErrorKind.INDEX_LOCKED:
-            return _INDEX_LOCKED_TEXT
+            return tr(_INDEX_LOCKED_TEXT)
         if error.kind is GitErrorKind.CONFIG_WRITE_FAILED:
             return (
-                "Не удалось сохранить настройки Git: конфигурационный файл "
-                "недоступен для записи или заблокирован другим процессом. "
-                "Проверьте права на файл конфигурации; технические подробности "
-                "доступны в разделе «Подробнее»."
+                tr('Не удалось сохранить настройки Git: конфигурационный файл недоступен для записи или заблокирован другим процессом. Проверьте права на файл конфигурации; технические подробности доступны в разделе «Подробнее».')
             )
         if error.kind is GitErrorKind.PATCH_CONTEXT_MISMATCH:
             return stale_diff_text()
         if error.kind is GitErrorKind.PATCH_INVALID:
             return (
-                "Не удалось подготовить частичное изменение: Git не смог "
-                "прочитать сформированный patch. Index не изменён; обновите diff "
-                "и повторите выбор."
+                tr('Не удалось подготовить частичное изменение: Git не смог прочитать сформированный patch. Index не изменён; обновите diff и повторите выбор.')
             )
         return (
-            f"Git завершился с ошибкой (код {error.returncode}). "
-            "Технические подробности доступны в разделе «Подробнее»."
+            tr('Git завершился с ошибкой (код {0}). Технические подробности доступны в разделе «Подробнее».', error.returncode)
         )
     if isinstance(error, GitError):
-        return "Не удалось выполнить операцию Git."
-    return _UNEXPECTED_TEXT
+        return tr('Не удалось выполнить операцию Git.')
+    return tr(_UNEXPECTED_TEXT)
 
 
 def commit_user_message(error: BaseException) -> str:
@@ -443,21 +409,16 @@ def commit_user_message(error: BaseException) -> str:
     if isinstance(error, AmendUnavailableError):
         return user_message(error)
     if isinstance(error, ValueError):
-        return _COMMIT_VALIDATION_TEXT
+        return tr(_COMMIT_VALIDATION_TEXT)
     if isinstance(error, GitCommandError):
         if error.kind is GitErrorKind.UNKNOWN:
             excerpt = _output_excerpt(error)
             if excerpt:
                 return (
-                    f"Git не создал коммит (код {error.returncode}). "
-                    "Сообщение Git:\n\n"
-                    f"{excerpt}\n\n"
-                    "Полная команда и вывод — в разделе «Подробнее»."
+                    tr('Git не создал коммит (код {0}). Сообщение Git:\n\n{1}\n\nПолная команда и вывод — в разделе «Подробнее».', error.returncode, excerpt)
                 )
             return (
-                f"Git не создал коммит (код {error.returncode}). Проверьте настройки "
-                "автора коммита, Git-хуки и состояние индекса. Технические "
-                "подробности доступны в разделе «Подробнее»."
+                tr('Git не создал коммит (код {0}). Проверьте настройки автора коммита, Git-хуки и состояние индекса. Технические подробности доступны в разделе «Подробнее».', error.returncode)
             )
     return user_message(error)
 
@@ -477,82 +438,66 @@ def tag_user_message(
     сообщить собственную причину (недопустимое имя, отсутствие identity теггера).
     Полные stdout/stderr и команда остаются в «Подробнее».
     """
-    quoted = f"«{tag_name}»" if tag_name else "тега"
+    quoted = f"«{tag_name}»" if tag_name else tr('тега')
     is_create = operation in ("create-lightweight", "create-annotated")
 
     if isinstance(error, InvalidTagNameError):
         return (
-            f"Недопустимое имя тега «{error.tag_name}». "
-            f"{_TAG_NAME_RULES_TEXT}"
+            tr('Недопустимое имя тега «{0}». {1}', error.tag_name, tr(_TAG_NAME_RULES_TEXT))
         )
     if isinstance(error, TagAlreadyExistsError):
         return (
-            f"Тег «{error.tag_name}» уже существует. Теги не перезаписываются: "
-            "выберите другое имя или удалите существующий тег."
+            tr('Тег «{0}» уже существует. Теги не перезаписываются: выберите другое имя или удалите существующий тег.', error.tag_name)
         )
     if isinstance(error, TagNotFoundError):
         return (
-            f"Тег «{error.tag_name}» не найден. Возможно, его удалили; обновите "
-            "список тегов и повторите."
+            tr('Тег «{0}» не найден. Возможно, его удалили; обновите список тегов и повторите.', error.tag_name)
         )
     if isinstance(error, InvalidTagMessageError):
         return (
-            f"Annotated-тег «{error.tag_name}» не создан: сообщение обязательно и "
-            "не должно быть пустым или состоять из пробелов. Введите текст "
-            "аннотации и повторите."
+            tr('Annotated-тег «{0}» не создан: сообщение обязательно и не должно быть пустым или состоять из пробелов. Введите текст аннотации и повторите.', error.tag_name)
         )
     if isinstance(error, ValueError):
         if is_create:
             return (
-                "Тег не создан: проверьте имя тега и выбранный коммит. "
-                f"{_TAG_NAME_RULES_TEXT}"
+                tr('Тег не создан: проверьте имя тега и выбранный коммит. {0}', tr(_TAG_NAME_RULES_TEXT))
             )
-        return "Тег не удалён: проверьте имя тега и обновите список тегов."
+        return tr('Тег не удалён: проверьте имя тега и обновите список тегов.')
 
     if isinstance(error, GitCommandError):
         if error.kind is GitErrorKind.TAG_ALREADY_EXISTS:
             return (
-                f"Тег {quoted} уже существует. Теги не перезаписываются: "
-                "выберите другое имя или удалите существующий тег."
+                tr('Тег {0} уже существует. Теги не перезаписываются: выберите другое имя или удалите существующий тег.', quoted)
             )
         if error.kind is GitErrorKind.TAG_NOT_FOUND:
             return (
-                f"Тег {quoted} не найден. Обновите список тегов и повторите; "
-                "локальные refs не изменялись."
+                tr('Тег {0} не найден. Обновите список тегов и повторите; локальные refs не изменялись.', quoted)
             )
         if error.kind is GitErrorKind.REF_NOT_FOUND:
             if is_create and commit_hash:
                 return (
-                    f"Тег не создан: коммит «{commit_hash[:12]}» не найден в "
-                    "репозитории. Обновите историю и выберите коммит заново."
+                    tr('Тег не создан: коммит «{0}» не найден в репозитории. Обновите историю и выберите коммит заново.', commit_hash[:12])
                 )
             return (
-                f"Тег {quoted} не найден. Возможно, его удалили; обновите список "
-                "тегов и повторите."
+                tr('Тег {0} не найден. Возможно, его удалили; обновите список тегов и повторите.', quoted)
             )
         if error.kind is GitErrorKind.MISSING_AUTHOR:
             return (
-                "Annotated-тег не создан: Git не знает, кто теггер. Настройте "
-                "user.name и user.email (кнопка «Git Identity») и повторите."
+                tr('Annotated-тег не создан: Git не знает, кто теггер. Настройте user.name и user.email (кнопка «Git Identity») и повторите.')
             )
         if error.kind is GitErrorKind.INVALID_BRANCH_NAME:
             return (
-                f"Git отклонил имя тега {quoted}. {_TAG_NAME_RULES_TEXT}"
+                tr('Git отклонил имя тега {0}. {1}', quoted, tr(_TAG_NAME_RULES_TEXT))
             )
         if error.kind is GitErrorKind.UNKNOWN:
             excerpt = _output_excerpt(error)
-            action = "создать тег" if is_create else "удалить тег"
+            action = tr('создать тег') if is_create else tr('удалить тег')
             if excerpt:
                 return (
-                    f"Git не смог {action} (код {error.returncode}). "
-                    "Сообщение Git:\n\n"
-                    f"{excerpt}\n\n"
-                    "Полная команда и вывод — в разделе «Подробнее»."
+                    tr('Git не смог {0} (код {1}). Сообщение Git:\n\n{2}\n\nПолная команда и вывод — в разделе «Подробнее».', action, error.returncode, excerpt)
                 )
             return (
-                f"Git не смог {action} (код {error.returncode}). Проверьте список "
-                "тегов и состояние репозитория; технические подробности — в "
-                "разделе «Подробнее»."
+                tr('Git не смог {0} (код {1}). Проверьте список тегов и состояние репозитория; технические подробности — в разделе «Подробнее».', action, error.returncode)
             )
     return user_message(error)
 
@@ -604,82 +549,65 @@ def branch_user_message(
     if operation == "delete":
         return _delete_branch_user_message(error, branch_name=branch_name)
 
-    quoted = f"«{branch_name}»" if branch_name else "ветки"
+    quoted = f"«{branch_name}»" if branch_name else tr('ветки')
     is_create = operation == "create"
-    action = "создать ветку" if is_create else "переключить ветку"
-    failed_title = "Ветка не создана" if is_create else "Переключение отменено"
+    action = tr('создать ветку') if is_create else tr('переключить ветку')
+    failed_title = tr('Ветка не создана') if is_create else tr('Переключение отменено')
 
     if isinstance(error, ValueError):
         if is_create:
             return (
-                "Ветка не создана: имя недопустимо. Оно не должно быть пустым или "
-                "состоять из пробелов, начинаться с «-» или содержать «@{». "
-                f"{_BRANCH_NAME_RULES_TEXT}"
+                tr('Ветка не создана: имя недопустимо. Оно не должно быть пустым или состоять из пробелов, начинаться с «-» или содержать «@{{». {0}', tr(_BRANCH_NAME_RULES_TEXT))
             )
         return (
-            "Переключение отменено: имя ветки не указано или недопустимо. "
-            "Выберите ветку в списке ещё раз."
+            tr('Переключение отменено: имя ветки не указано или недопустимо. Выберите ветку в списке ещё раз.')
         )
 
     if isinstance(error, GitCommandError):
         if error.kind is GitErrorKind.INVALID_BRANCH_NAME:
             return (
-                f"{failed_title}: Git отклонил имя {quoted}. "
-                f"{_BRANCH_NAME_RULES_TEXT}"
+                tr('{0}: Git отклонил имя {1}. {2}', failed_title, quoted, tr(_BRANCH_NAME_RULES_TEXT))
             )
         if error.kind is GitErrorKind.BRANCH_ALREADY_EXISTS:
             return (
-                f"Ветка {quoted} уже существует. Выберите другое имя или "
-                "переключитесь на неё в списке веток."
+                tr('Ветка {0} уже существует. Выберите другое имя или переключитесь на неё в списке веток.', quoted)
             )
         if error.kind is GitErrorKind.REF_NOT_FOUND:
             if is_create and start_point:
                 short = start_point[:12]
                 return (
-                    f"Ветка не создана: коммит «{short}» не найден в репозитории. "
-                    "Обновите историю и выберите коммит заново."
+                    tr('Ветка не создана: коммит «{0}» не найден в репозитории. Обновите историю и выберите коммит заново.', short)
                 )
             return (
-                f"Переключение отменено: ветка {quoted} не найдена. Возможно, её "
-                "удалили; обновите список веток и повторите."
+                tr('Переключение отменено: ветка {0} не найдена. Возможно, её удалили; обновите список веток и повторите.', quoted)
             )
         if error.kind is GitErrorKind.DIRTY_WORKTREE:
             lines = [
-                f"{failed_title}: Git не может {action}, потому что незакоммиченные "
-                "изменения в рабочей директории были бы перезаписаны. Изменения "
-                "не тронуты."
+                tr('{0}: Git не может {1}, потому что незакоммиченные изменения в рабочей директории были бы перезаписаны. Изменения не тронуты.', failed_title, action)
             ]
             excerpt = _output_excerpt(error)
             if excerpt:
-                lines.append(f"Сообщение Git:\n\n{excerpt}")
+                lines.append(tr('Сообщение Git:\n\n{0}', excerpt))
             lines.append(
-                "Закоммитьте изменения или уберите их вручную и повторите операцию."
+                tr('Закоммитьте изменения или уберите их вручную и повторите операцию.')
             )
             return "\n\n".join(lines)
         if error.kind is GitErrorKind.OPERATION_IN_PROGRESS:
             return (
-                f"{failed_title}: в репозитории есть незавершённая операция "
-                "(merge, rebase или cherry-pick). Завершите или прервите её, "
-                "затем повторите."
+                tr('{0}: в репозитории есть незавершённая операция (merge, rebase или cherry-pick). Завершите или прервите её, затем повторите.', failed_title)
             )
         if error.kind is GitErrorKind.UNMERGED_FILES:
             return (
-                f"{failed_title}: в индексе есть неразрешённые конфликты. "
-                "Разрешите их (например, через git add) и повторите операцию."
+                tr('{0}: в индексе есть неразрешённые конфликты. Разрешите их (например, через git add) и повторите операцию.', failed_title)
             )
         if error.kind is GitErrorKind.UNKNOWN:
             excerpt = _output_excerpt(error)
             if excerpt:
                 return (
-                    f"Git не смог {action} (код {error.returncode}). "
-                    "Сообщение Git:\n\n"
-                    f"{excerpt}\n\n"
-                    "Полная команда и вывод — в разделе «Подробнее»."
+                    tr('Git не смог {0} (код {1}). Сообщение Git:\n\n{2}\n\nПолная команда и вывод — в разделе «Подробнее».', action, error.returncode, excerpt)
                 )
             return (
-                f"Git не смог {action} (код {error.returncode}). Проверьте список "
-                "веток и состояние рабочей директории; технические подробности — "
-                "в разделе «Подробнее»."
+                tr('Git не смог {0} (код {1}). Проверьте список веток и состояние рабочей директории; технические подробности — в разделе «Подробнее».', action, error.returncode)
             )
     return user_message(error)
 
@@ -696,84 +624,64 @@ def _tracking_branch_user_message(
     dirty working tree объясняется, что изменения не тронуты и приложение не
     делает stash/reset/discard автоматически.
     """
-    quoted_local = f"«{local_name}»" if local_name else "новой локальной ветки"
+    quoted_local = f"«{local_name}»" if local_name else tr('новой локальной ветки')
     quoted_remote = (
-        f"«{remote_branch}»" if remote_branch else "выбранная удалённая ветка"
+        f"«{remote_branch}»" if remote_branch else tr('выбранная удалённая ветка')
     )
-    failed_title = "Tracking branch не создана"
+    failed_title = tr('Tracking branch не создана')
 
     if isinstance(error, RemoteTrackingBranchNotFoundError):
         return (
-            f"{failed_title}: удалённая ветка «{error.remote_branch}» не найдена "
-            "в локальных remote-tracking refs. Выполните Fetch и повторите."
+            tr('{0}: удалённая ветка «{1}» не найдена в локальных remote-tracking refs. Выполните Fetch и повторите.', failed_title, error.remote_branch)
         )
     if isinstance(error, BranchAlreadyExistsError):
         return (
-            f"{failed_title}: локальная ветка «{error.branch_name}» уже "
-            "существует. Выберите другое имя или переключитесь на неё в списке "
-            "веток."
+            tr('{0}: локальная ветка «{1}» уже существует. Выберите другое имя или переключитесь на неё в списке веток.', failed_title, error.branch_name)
         )
     if isinstance(error, ValueError):
         return (
-            f"{failed_title}: имя {quoted_local} недопустимо. Оно не должно быть "
-            "пустым или состоять из пробелов, начинаться с «-» или содержать "
-            f"«@{{». {_BRANCH_NAME_RULES_TEXT}"
+            tr('{0}: имя {1} недопустимо. Оно не должно быть пустым или состоять из пробелов, начинаться с «-» или содержать «@{{». {2}', failed_title, quoted_local, tr(_BRANCH_NAME_RULES_TEXT))
         )
     if isinstance(error, GitCommandError):
         if error.kind is GitErrorKind.INVALID_BRANCH_NAME:
             return (
-                f"{failed_title}: Git отклонил имя {quoted_local}. "
-                f"{_BRANCH_NAME_RULES_TEXT}"
+                tr('{0}: Git отклонил имя {1}. {2}', failed_title, quoted_local, tr(_BRANCH_NAME_RULES_TEXT))
             )
         if error.kind is GitErrorKind.BRANCH_ALREADY_EXISTS:
             return (
-                f"{failed_title}: локальная ветка {quoted_local} уже существует. "
-                "Выберите другое имя или переключитесь на неё в списке веток."
+                tr('{0}: локальная ветка {1} уже существует. Выберите другое имя или переключитесь на неё в списке веток.', failed_title, quoted_local)
             )
         if error.kind is GitErrorKind.REF_NOT_FOUND:
             return (
-                f"{failed_title}: удалённая ветка {quoted_remote} не найдена. "
-                "Возможно, remote-tracking ref удалён; выполните Fetch и "
-                "повторите."
+                tr('{0}: удалённая ветка {1} не найдена. Возможно, remote-tracking ref удалён; выполните Fetch и повторите.', failed_title, quoted_remote)
             )
         if error.kind is GitErrorKind.DIRTY_WORKTREE:
             lines = [
-                f"{failed_title}: Git не может переключиться на {quoted_local} "
-                f"от {quoted_remote}, потому что незакоммиченные изменения в "
-                "рабочей директории были бы перезаписаны. Изменения не тронуты; "
-                "приложение не делает stash, reset или discard автоматически."
+                tr('{0}: Git не может переключиться на {1} от {2}, потому что незакоммиченные изменения в рабочей директории были бы перезаписаны. Изменения не тронуты; приложение не делает stash, reset или discard автоматически.', failed_title, quoted_local, quoted_remote)
             ]
             excerpt = _output_excerpt(error)
             if excerpt:
-                lines.append(f"Сообщение Git:\n\n{excerpt}")
+                lines.append(tr('Сообщение Git:\n\n{0}', excerpt))
             lines.append(
-                "Закоммитьте изменения или уберите их вручную и повторите операцию."
+                tr('Закоммитьте изменения или уберите их вручную и повторите операцию.')
             )
             return "\n\n".join(lines)
         if error.kind is GitErrorKind.OPERATION_IN_PROGRESS:
             return (
-                f"{failed_title}: в репозитории есть незавершённая операция "
-                "(merge, rebase или cherry-pick). Завершите или прервите её, "
-                "затем повторите."
+                tr('{0}: в репозитории есть незавершённая операция (merge, rebase или cherry-pick). Завершите или прервите её, затем повторите.', failed_title)
             )
         if error.kind is GitErrorKind.UNMERGED_FILES:
             return (
-                f"{failed_title}: в индексе есть неразрешённые конфликты. "
-                "Разрешите их (например, через git add) и повторите операцию."
+                tr('{0}: в индексе есть неразрешённые конфликты. Разрешите их (например, через git add) и повторите операцию.', failed_title)
             )
         if error.kind is GitErrorKind.UNKNOWN:
             excerpt = _output_excerpt(error)
             if excerpt:
                 return (
-                    f"Git не смог создать tracking branch (код "
-                    f"{error.returncode}). Сообщение Git:\n\n"
-                    f"{excerpt}\n\n"
-                    "Полная команда и вывод — в разделе «Подробнее»."
+                    tr('Git не смог создать tracking branch (код {0}). Сообщение Git:\n\n{1}\n\nПолная команда и вывод — в разделе «Подробнее».', error.returncode, excerpt)
                 )
             return (
-                f"Git не смог создать tracking branch (код {error.returncode}). "
-                "Проверьте список веток и состояние рабочей директории; "
-                "технические подробности — в разделе «Подробнее»."
+                tr('Git не смог создать tracking branch (код {0}). Проверьте список веток и состояние рабочей директории; технические подробности — в разделе «Подробнее».', error.returncode)
             )
     return user_message(error)
 
@@ -785,65 +693,51 @@ def _rename_branch_user_message(
     new_name: str | None,
 ) -> str:
     """Русский текст отказа при переименовании локальной ветки (FR-BRANCH-12)."""
-    quoted_old = f"«{old_name}»" if old_name else "выбранная ветка"
-    quoted_new = f"«{new_name}»" if new_name else "новое имя"
-    failed_title = "Ветка не переименована"
+    quoted_old = f"«{old_name}»" if old_name else tr('выбранная ветка')
+    quoted_new = f"«{new_name}»" if new_name else tr('новое имя')
+    failed_title = tr('Ветка не переименована')
 
     if isinstance(error, BranchNotFoundError):
         return (
-            f"{failed_title}: ветка «{error.branch_name}» не найдена. Возможно, "
-            "её удалили; обновите список веток и повторите."
+            tr('{0}: ветка «{1}» не найдена. Возможно, её удалили; обновите список веток и повторите.', failed_title, error.branch_name)
         )
     if isinstance(error, BranchAlreadyExistsError):
         return (
-            f"{failed_title}: ветка «{error.branch_name}» уже существует. "
-            "Выберите другое имя; существующая ветка не перезаписывается."
+            tr('{0}: ветка «{1}» уже существует. Выберите другое имя; существующая ветка не перезаписывается.', failed_title, error.branch_name)
         )
     if isinstance(error, ValueError):
         return (
-            f"{failed_title}: новое имя {quoted_new} недопустимо или совпадает со "
-            f"старым. {_BRANCH_NAME_RULES_TEXT}"
+            tr('{0}: новое имя {1} недопустимо или совпадает со старым. {2}', failed_title, quoted_new, tr(_BRANCH_NAME_RULES_TEXT))
         )
     if isinstance(error, GitCommandError):
         if error.kind is GitErrorKind.INVALID_BRANCH_NAME:
             return (
-                f"{failed_title}: Git отклонил имя {quoted_new}. "
-                f"{_BRANCH_NAME_RULES_TEXT}"
+                tr('{0}: Git отклонил имя {1}. {2}', failed_title, quoted_new, tr(_BRANCH_NAME_RULES_TEXT))
             )
         if error.kind is GitErrorKind.BRANCH_ALREADY_EXISTS:
             return (
-                f"{failed_title}: ветка {quoted_new} уже существует. Выберите "
-                "другое имя; существующая ветка не перезаписывается."
+                tr('{0}: ветка {1} уже существует. Выберите другое имя; существующая ветка не перезаписывается.', failed_title, quoted_new)
             )
         if error.kind is GitErrorKind.REF_NOT_FOUND:
             return (
-                f"{failed_title}: ветка {quoted_old} не найдена. Возможно, её "
-                "удалили; обновите список веток и повторите."
+                tr('{0}: ветка {1} не найдена. Возможно, её удалили; обновите список веток и повторите.', failed_title, quoted_old)
             )
         if error.kind is GitErrorKind.BRANCH_IN_USE:
             return (
-                f"{failed_title}: ветка {quoted_old} используется другим рабочим "
-                "деревом (git worktree). Удалите или переименуйте её из того "
-                "worktree и повторите."
+                tr('{0}: ветка {1} используется другим рабочим деревом (git worktree). Удалите или переименуйте её из того worktree и повторите.', failed_title, quoted_old)
             )
         if error.kind is GitErrorKind.OPERATION_IN_PROGRESS:
             return (
-                f"{failed_title}: в репозитории есть незавершённая операция "
-                "(merge, rebase или cherry-pick). Завершите или прервите её, "
-                "затем повторите."
+                tr('{0}: в репозитории есть незавершённая операция (merge, rebase или cherry-pick). Завершите или прервите её, затем повторите.', failed_title)
             )
         if error.kind is GitErrorKind.UNKNOWN:
             excerpt = _output_excerpt(error)
             if excerpt:
                 return (
-                    f"Git не смог переименовать ветку (код {error.returncode}). "
-                    f"Сообщение Git:\n\n{excerpt}\n\n"
-                    "Полная команда и вывод — в разделе «Подробнее»."
+                    tr('Git не смог переименовать ветку (код {0}). Сообщение Git:\n\n{1}\n\nПолная команда и вывод — в разделе «Подробнее».', error.returncode, excerpt)
                 )
             return (
-                f"Git не смог переименовать ветку (код {error.returncode}). "
-                "Проверьте имена и состояние репозитория; технические подробности "
-                "— в разделе «Подробнее»."
+                tr('Git не смог переименовать ветку (код {0}). Проверьте имена и состояние репозитория; технические подробности — в разделе «Подробнее».', error.returncode)
             )
     return user_message(error)
 
@@ -856,62 +750,46 @@ def _delete_branch_user_message(
     Принудительное удаление не предлагается ни в одном сообщении: ``-D`` не
     входит в релиз.
     """
-    quoted = f"«{branch_name}»" if branch_name else "выбранной ветки"
-    failed_title = "Ветка не удалена"
+    quoted = f"«{branch_name}»" if branch_name else tr('выбранной ветки')
+    failed_title = tr('Ветка не удалена')
 
     if isinstance(error, BranchNotFoundError):
         return (
-            f"{failed_title}: ветка «{error.branch_name}» не найдена. Возможно, "
-            "её уже удалили; обновите список веток."
+            tr('{0}: ветка «{1}» не найдена. Возможно, её уже удалили; обновите список веток.', failed_title, error.branch_name)
         )
     if isinstance(error, BranchInUseError):
         return (
-            f"{failed_title}: {quoted} — текущая ветка. Переключитесь на другую "
-            "ветку и повторите; текущую ветку удалить нельзя."
+            tr('{0}: {1} — текущая ветка. Переключитесь на другую ветку и повторите; текущую ветку удалить нельзя.', failed_title, quoted)
         )
     if isinstance(error, ValueError):
         return (
-            f"{failed_title}: имя {quoted} недопустимо. Обновите список веток и "
-            "выберите ветку заново."
+            tr('{0}: имя {1} недопустимо. Обновите список веток и выберите ветку заново.', failed_title, quoted)
         )
     if isinstance(error, GitCommandError):
         if error.kind is GitErrorKind.BRANCH_NOT_MERGED:
             return (
-                f"{failed_title}: ветка {quoted} содержит коммиты, не вошедшие в "
-                "текущую ветку. Git отклонил безопасное удаление. Принудительное "
-                "удаление (-D) не выполняется: сначала влейте ветку или удалите "
-                "её вручную в Git."
+                tr('{0}: ветка {1} содержит коммиты, не вошедшие в текущую ветку. Git отклонил безопасное удаление. Принудительное удаление (-D) не выполняется: сначала влейте ветку или удалите её вручную в Git.', failed_title, quoted)
             )
         if error.kind is GitErrorKind.BRANCH_IN_USE:
             return (
-                f"{failed_title}: ветка {quoted} используется текущим или другим "
-                "рабочим деревом (git worktree). Нельзя удалить текущую или "
-                "используемую ветку."
+                tr('{0}: ветка {1} используется текущим или другим рабочим деревом (git worktree). Нельзя удалить текущую или используемую ветку.', failed_title, quoted)
             )
         if error.kind is GitErrorKind.REF_NOT_FOUND:
             return (
-                f"{failed_title}: ветка {quoted} не найдена. Обновите список "
-                "веток и повторите."
+                tr('{0}: ветка {1} не найдена. Обновите список веток и повторите.', failed_title, quoted)
             )
         if error.kind is GitErrorKind.OPERATION_IN_PROGRESS:
             return (
-                f"{failed_title}: в репозитории есть незавершённая операция "
-                "(merge, rebase или cherry-pick). Завершите или прервите её, "
-                "затем повторите."
+                tr('{0}: в репозитории есть незавершённая операция (merge, rebase или cherry-pick). Завершите или прервите её, затем повторите.', failed_title)
             )
         if error.kind is GitErrorKind.UNKNOWN:
             excerpt = _output_excerpt(error)
             if excerpt:
                 return (
-                    f"Git не смог удалить ветку (код {error.returncode}). "
-                    f"Сообщение Git:\n\n{excerpt}\n\n"
-                    "Принудительное удаление (-D) не выполняется. Полная команда "
-                    "и вывод — в разделе «Подробнее»."
+                    tr('Git не смог удалить ветку (код {0}). Сообщение Git:\n\n{1}\n\nПринудительное удаление (-D) не выполняется. Полная команда и вывод — в разделе «Подробнее».', error.returncode, excerpt)
                 )
             return (
-                f"Git не смог удалить ветку (код {error.returncode}). Проверьте "
-                "её состояние; принудительное удаление (-D) не выполняется. "
-                "Технические подробности — в разделе «Подробнее»."
+                tr('Git не смог удалить ветку (код {0}). Проверьте её состояние; принудительное удаление (-D) не выполняется. Технические подробности — в разделе «Подробнее».', error.returncode)
             )
     return user_message(error)
 
@@ -929,65 +807,52 @@ def _upstream_user_message(
     эту ветку (а не текущую), потому что HEAD может быть detached.
     """
     is_set = operation == "set-upstream"
-    action = "назначить upstream" if is_set else "снять upstream"
-    failed_title = "Upstream не назначен" if is_set else "Upstream не снят"
-    quoted_branch = f"«{branch_name}»" if branch_name else "выбранной ветки"
+    action = tr('назначить upstream') if is_set else tr('снять upstream')
+    failed_title = tr('Upstream не назначен') if is_set else tr('Upstream не снят')
+    quoted_branch = f"«{branch_name}»" if branch_name else tr('выбранной ветки')
 
     if isinstance(error, UpstreamBranchNotFoundError):
         name = error.upstream
         return (
-            f"{failed_title}: удалённая ветка «{name}» не найдена в локальных "
-            "remote-tracking refs. Выполните Fetch и повторите."
+            tr('{0}: удалённая ветка «{1}» не найдена в локальных remote-tracking refs. Выполните Fetch и повторите.', failed_title, name)
         )
     if isinstance(error, BranchNotFoundError):
         return (
-            f"{failed_title}: ветка «{error.branch_name}» не найдена. Возможно, "
-            "её удалили; обновите список веток и повторите."
+            tr('{0}: ветка «{1}» не найдена. Возможно, её удалили; обновите список веток и повторите.', failed_title, error.branch_name)
         )
     if isinstance(error, UpstreamNotConfiguredError):
         return (
-            f"Upstream не снят: у ветки {quoted_branch} не настроена "
-            "отслеживаемая ветка. Снимать нечего."
+            tr('Upstream не снят: у ветки {0} не настроена отслеживаемая ветка. Снимать нечего.', quoted_branch)
         )
     if isinstance(error, ValueError):
         return (
-            f"{failed_title}: имя ветки или upstream недопустимо. Выберите "
-            "ветку в списке ещё раз."
+            tr('{0}: имя ветки или upstream недопустимо. Выберите ветку в списке ещё раз.', failed_title)
         )
     if isinstance(error, GitCommandError):
         if error.kind is GitErrorKind.INVALID_BRANCH_NAME:
             return (
-                f"{failed_title}: Git отклонил имя. {_BRANCH_NAME_RULES_TEXT}"
+                tr('{0}: Git отклонил имя. {1}', failed_title, tr(_BRANCH_NAME_RULES_TEXT))
             )
         if error.kind is GitErrorKind.REF_NOT_FOUND:
             if is_set and upstream:
                 return (
-                    f"{failed_title}: удалённая ветка «{upstream}» не найдена. "
-                    "Выполните Fetch и повторите."
+                    tr('{0}: удалённая ветка «{1}» не найдена. Выполните Fetch и повторите.', failed_title, upstream)
                 )
             return (
-                f"{failed_title}: локальная ветка {quoted_branch} не найдена. "
-                "Обновите список веток и повторите."
+                tr('{0}: локальная ветка {1} не найдена. Обновите список веток и повторите.', failed_title, quoted_branch)
             )
         if error.kind is GitErrorKind.OPERATION_IN_PROGRESS:
             return (
-                f"{failed_title}: в репозитории есть незавершённая операция "
-                "(merge, rebase или cherry-pick). Завершите или прервите её, "
-                "затем повторите."
+                tr('{0}: в репозитории есть незавершённая операция (merge, rebase или cherry-pick). Завершите или прервите её, затем повторите.', failed_title)
             )
         if error.kind is GitErrorKind.UNKNOWN:
             excerpt = _output_excerpt(error)
             if excerpt:
                 return (
-                    f"Git не смог {action} (код {error.returncode}). "
-                    "Сообщение Git:\n\n"
-                    f"{excerpt}\n\n"
-                    "Полная команда и вывод — в разделе «Подробнее»."
+                    tr('Git не смог {0} (код {1}). Сообщение Git:\n\n{2}\n\nПолная команда и вывод — в разделе «Подробнее».', action, error.returncode, excerpt)
                 )
             return (
-                f"Git не смог {action} (код {error.returncode}). Проверьте "
-                "список веток и состояние репозитория; технические подробности — "
-                "в разделе «Подробнее»."
+                tr('Git не смог {0} (код {1}). Проверьте список веток и состояние репозитория; технические подробности — в разделе «Подробнее».', action, error.returncode)
             )
     return user_message(error)
 
@@ -1013,41 +878,32 @@ def _init_already_repository_message(error: InitAlreadyRepositoryError) -> str:
     repository = error.repository_path
     if error.is_bare:
         return (
-            f"Нельзя создать репозиторий: «{path}» уже является bare-репозиторием. "
-            "Выберите другую папку."
+            tr('Нельзя создать репозиторий: «{0}» уже является bare-репозиторием. Выберите другую папку.', path)
         )
     if repository is None:
         return (
-            f"Нельзя создать репозиторий: «{path}» уже находится в Git-репозитории. "
-            "Выберите папку вне существующего репозитория."
+            tr('Нельзя создать репозиторий: «{0}» уже находится в Git-репозитории. Выберите папку вне существующего репозитория.', path)
         )
     try:
         if repository == path:
             return (
-                f"Нельзя создать репозиторий: «{path}» уже является "
-                "Git-репозиторием. Выберите другую папку."
+                tr('Нельзя создать репозиторий: «{0}» уже является Git-репозиторием. Выберите другую папку.', path)
             )
         if repository.is_relative_to(path):
             return (
-                f"Нельзя создать репозиторий: внутри «{path}» уже есть "
-                f"Git-репозиторий «{repository}». Существующие данные не изменены."
+                tr('Нельзя создать репозиторий: внутри «{0}» уже есть Git-репозиторий «{1}». Существующие данные не изменены.', path, repository)
             )
     except ValueError:  # разные диски: сравнение относительности неприменимо
         pass
     return (
-        f"Нельзя создать репозиторий: «{path}» уже находится внутри "
-        f"Git-репозитория «{repository}». Выберите папку вне существующего "
-        "репозитория."
+        tr('Нельзя создать репозиторий: «{0}» уже находится внутри Git-репозитория «{1}». Выберите папку вне существующего репозитория.', path, repository)
     )
 
 
 def unsafe_repository_message(error: UnsafeRepositoryError) -> str:
     """Сообщение с командой, разрешающей каталог с «чужим» владельцем."""
     return (
-        "Git отказывается работать с этой папкой, потому что её владелец "
-        "не совпадает с текущим пользователем. Если репозиторий ваш, выполните "
-        "команду и попробуйте снова:\n"
-        f'git config --global --add safe.directory "{error.path}"'
+        tr('Git отказывается работать с этой папкой, потому что её владелец не совпадает с текущим пользователем. Если репозиторий ваш, выполните команду и попробуйте снова:\ngit config --global --add safe.directory "{0}"', error.path)
     )
 
 

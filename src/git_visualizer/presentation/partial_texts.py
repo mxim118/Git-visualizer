@@ -6,6 +6,7 @@
 """
 
 from __future__ import annotations
+from git_visualizer.localization import tr, translated_static
 
 from git_visualizer.domain.enums import PatchDirection
 from git_visualizer.domain.models.diff import (
@@ -45,12 +46,12 @@ _REASON_LABELS: dict[str, str] = {
 
 def unsupported_reason_text(reason: str | None) -> str:
     """Понятная причина отключения частичного режима по стабильному коду."""
-    return _REASON_LABELS.get(reason or "", "тип изменения не поддерживается")
+    return translated_static(_REASON_LABELS).get(reason or "", tr('тип изменения не поддерживается'))
 
 
 def partial_unavailable_text(reason: str | None) -> str:
     """Строка состояния панели, когда выбор hunks недоступен."""
-    return f"Частичная индексация недоступна: {unsupported_reason_text(reason)}."
+    return tr('Частичная индексация недоступна: {0}.', unsupported_reason_text(reason))
 
 
 def partial_action_text(direction: PatchDirection) -> str:
@@ -61,27 +62,25 @@ def partial_action_text(direction: PatchDirection) -> str:
 def partial_progress_text(direction: PatchDirection) -> str:
     """Текст состояния во время выполнения операции."""
     if direction is PatchDirection.UNSTAGE:
-        return "Удаление hunk из индекса…"
-    return "Добавление hunk в индекс…"
+        return tr('Удаление hunk из индекса…')
+    return tr('Добавление hunk в индекс…')
 
 
 def partial_success_text(direction: PatchDirection, *, hunk_index: int) -> str:
     """Итог успешной операции после перечитывания status и обоих diff."""
-    action = "убран из индекса" if direction is PatchDirection.UNSTAGE else "добавлен в индекс"
+    action = tr('убран из индекса') if direction is PatchDirection.UNSTAGE else tr('добавлен в индекс')
     return f"Hunk {hunk_index + 1} {action}."
 
 
 def stale_diff_text() -> str:
     """Сообщение об устаревшем снимке: patch не применён."""
     return (
-        "Изменения файла успели измениться. Diff обновлён: выберите hunk "
-        "заново и повторите."
+        tr('Изменения файла успели измениться. Diff обновлён: выберите hunk заново и повторите.')
     )
 
 
 def refresh_after_success_error_text() -> str:
     """Операция выполнена, но интерфейс не удалось обновить."""
     return (
-        "Операция выполнена, но обновить интерфейс не удалось. Повторять "
-        "изменяющую операцию автоматически нельзя — обновите изменения."
+        tr('Операция выполнена, но обновить интерфейс не удалось. Повторять изменяющую операцию автоматически нельзя — обновите изменения.')
     )

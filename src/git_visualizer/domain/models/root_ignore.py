@@ -1,4 +1,5 @@
 """One reviewed root ignore file, never a UI-provided write destination."""
+from git_visualizer.localization import tr
 from dataclasses import dataclass
 
 from .repository_location import RepositoryLocation
@@ -12,10 +13,10 @@ class IgnoreText(WorktreeText):
     @classmethod
     def parse(cls, raw):
         if len(raw) > IGNORE_BYTES:
-            raise ProtectedFileError("Файл больше 256 КиБ.")
+            raise ProtectedFileError(tr('Файл больше 256 КиБ.'))
         item = super().parse(raw)
         if item.text.count("\n") + bool(item.text and not item.text.endswith("\n")) > IGNORE_LINES:
-            raise ProtectedFileError("Файл содержит более 10 000 строк.")
+            raise ProtectedFileError(tr('Файл содержит более 10 000 строк.'))
         return item
 
 

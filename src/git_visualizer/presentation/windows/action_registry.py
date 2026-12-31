@@ -1,4 +1,5 @@
 """One Actions menu and layout-independent, focus-safe dispatch for the shell."""
+from git_visualizer.localization import tr, translated_static
 from PySide6.QtCore import QEvent, QObject, QTimer, Qt
 from PySide6.QtGui import QAction, QKeyEvent, QKeySequence
 from git_visualizer.presentation.widgets.action_menu import ActionMenu
@@ -88,14 +89,14 @@ class ActionRegistry(QObject):
         self.actions = {}
         self._dispatching = False
         self._closed = False
-        self.menu = ActionMenu("Действия",host)
+        self.menu = ActionMenu(tr('Действия'),host)
         host.menuBar().hide()
         self.menu.setObjectName("actions_menu")
         icons = dict(open="open", close="close", next="next", previous="previous",
                      refresh="refresh", search="search", favorite="star", worktrees="worktree",
                      submodules="submodule", git_config="settings", root_ignore="ignore",
                      lfs="lfs", settings="settings", journal="journal")
-        for key, title, shortcut in _ACTIONS:
+        for key, title, shortcut in translated_static(_ACTIONS):
             if key in {"refresh", "worktrees", "settings"}:
                 self.menu.addSeparator()
             action = QAction(title, self.menu)

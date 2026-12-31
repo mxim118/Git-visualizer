@@ -1,4 +1,5 @@
 """Owner/session bound worktree reads and exactly one confirmed shared writer."""
+from git_visualizer.localization import tr
 from functools import partial
 from os.path import normcase
 from threading import Lock
@@ -22,7 +23,7 @@ class _WorktreePermit:
     def claim(self):
         with self._lock:
             if not self._live:
-                raise ManualActionCancelled("Вкладка или подтверждение изменились. Запись не начата.")
+                raise ManualActionCancelled(tr('Вкладка или подтверждение изменились. Запись не начата.'))
             self._live = False
 
 

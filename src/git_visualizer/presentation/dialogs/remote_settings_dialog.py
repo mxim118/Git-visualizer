@@ -9,6 +9,7 @@ remote в локальной конфигурации Git, сервер и фа�
 """
 
 from __future__ import annotations
+from git_visualizer.localization import tr
 
 from git_visualizer.presentation.theme import toned_style
 
@@ -62,7 +63,7 @@ class RemoteSettingsDialog(BusyGuardedDialog):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("remote_settings_dialog")
-        self.setWindowTitle("Настройки remote")
+        self.setWindowTitle(tr('Настройки remote'))
         self.setModal(False)
         self.resize(760, 430)
 
@@ -70,9 +71,7 @@ class RemoteSettingsDialog(BusyGuardedDialog):
         self._busy = False
 
         hint = QLabel(
-            "Remote хранятся в локальной конфигурации Git. Добавлять, изменять "
-            "и удалять их можно для любого Git-сервера: поддерживаются HTTPS- "
-            "и SSH-ссылки. Сами операции выполняет Git CLI.",
+            tr('Remote хранятся в локальной конфигурации Git. Добавлять, изменять и удалять их можно для любого Git-сервера: поддерживаются HTTPS- и SSH-ссылки. Сами операции выполняет Git CLI.'),
             self,
         )
         hint.setObjectName("remote_settings_hint")
@@ -81,7 +80,7 @@ class RemoteSettingsDialog(BusyGuardedDialog):
 
         self.table = QTableWidget(0, 2, self)
         self.table.setObjectName("remote_settings_table")
-        self.table.setHorizontalHeaderLabels(["Имя remote", "URL"])
+        self.table.setHorizontalHeaderLabels([tr('Имя remote'), "URL"])
         self.table.verticalHeader().setVisible(False)
         self.table.setShowGrid(False)
         self.table.setSelectionBehavior(
@@ -109,9 +108,9 @@ class RemoteSettingsDialog(BusyGuardedDialog):
             self._show_context_menu
         )
 
-        self.add_button = self._make_button("Добавить", "remote_add_button")
-        self.edit_button = self._make_button("Изменить", "remote_edit_button")
-        self.remove_button = self._make_button("Удалить", "remote_delete_button")
+        self.add_button = self._make_button(tr('Добавить'), "remote_add_button")
+        self.edit_button = self._make_button(tr('Изменить'), "remote_edit_button")
+        self.remove_button = self._make_button(tr('Удалить'), "remote_delete_button")
         style_dialog_button(self.remove_button, role="danger")
 
         self.add_button.clicked.connect(self._open_add_dialog)
@@ -171,7 +170,7 @@ class RemoteSettingsDialog(BusyGuardedDialog):
         self._busy = busy
         self.table.setEnabled(not busy)
         if busy:
-            self._set_status(message or "Выполняется операция Git…", color=_OPERATION_COLOR)
+            self._set_status(message or tr('Выполняется операция Git…'), color=_OPERATION_COLOR)
         self._update_actions()
 
     def show_status(self, text: str, *, error: bool = False) -> None:
@@ -228,7 +227,7 @@ class RemoteSettingsDialog(BusyGuardedDialog):
             dialog.remote_name == remote.name
             and dialog.remote_url == current_url
         ):
-            self._set_status("Изменений нет.", color=_INFO_COLOR)
+            self._set_status(tr('Изменений нет.'), color=_INFO_COLOR)
             return
         self.edit_requested.emit(
             remote.name, dialog.remote_name, dialog.remote_url
@@ -240,11 +239,10 @@ class RemoteSettingsDialog(BusyGuardedDialog):
             return
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Warning)
-        box.setWindowTitle("Удаление remote")
-        box.setText(f"Удалить remote «{remote.name}»?")
+        box.setWindowTitle(tr('Удаление remote'))
+        box.setText(tr('Удалить remote «{0}»?', remote.name))
         box.setInformativeText(
-            "Будет удалена только запись remote в локальной конфигурации Git.\n\n"
-            "Репозиторий на сервере и файлы рабочей директории не изменятся."
+            tr('Будет удалена только запись remote в локальной конфигурации Git.\n\nРепозиторий на сервере и файлы рабочей директории не изменятся.')
         )
         box.setStandardButtons(
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
@@ -262,17 +260,17 @@ class RemoteSettingsDialog(BusyGuardedDialog):
         item = self.table.itemAt(position)
         menu = ActionMenu(self)
         if item is None:
-            add_action = menu.command("Добавить…", glyph="create")
+            add_action = menu.command(tr('Добавить…'), glyph="create")
             chosen = self._exec_menu(menu, position)
             if chosen is add_action:
                 self._open_add_dialog()
             return
 
         self.table.selectRow(item.row())
-        edit_action = menu.command("Изменить…", glyph="edit")
-        remove_action = menu.command("Удалить…", glyph="trash", danger=True)
+        edit_action = menu.command(tr('Изменить…'), glyph="edit")
+        remove_action = menu.command(tr('Удалить…'), glyph="trash", danger=True)
         menu.addSeparator()
-        close_action = menu.command("Закрыть", glyph="close")
+        close_action = menu.command(tr('Закрыть'), glyph="close")
         chosen = self._exec_menu(menu, position)
         if chosen is edit_action:
             self._open_edit_dialog()

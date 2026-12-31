@@ -1,4 +1,5 @@
 """Edit exact bytes for one confirmed native Squash group."""
+from git_visualizer.localization import tr
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QLabel, QPushButton, QPlainTextEdit
 
@@ -15,7 +16,7 @@ TAIL_WARNING = ("Если после конфликтного объединен
 class GroupMessageDialog(QDialog):
     def __init__(self, group, rows, approved, parent):
         super().__init__(parent)
-        self.setWindowTitle("Сообщение объединённого коммита")
+        self.setWindowTitle(tr('Сообщение объединённого коммита'))
         self.resize(690, 480)
         self.group = group
         self.read_only = not group.has_squash
@@ -25,26 +26,24 @@ class GroupMessageDialog(QDialog):
         source = [rows[step.oid].source_message for step in group.steps
                   if step.action in (ReplayAction.PICK, ReplayAction.SQUASH)]
         self.proposal = "\n\n".join(text for text in source if text is not None)
-        self.use_original = QPushButton("Точный исходный текст первого")
+        self.use_original = QPushButton(tr('Точный исходный текст первого'))
         self.use_original.setEnabled(self.anchor_text is not None)
-        self.use_proposal = QPushButton("Предложенный текст")
-        self.confirm = QPushButton("Подтвердить текст")
-        self.cancel = QPushButton("Отмена")
+        self.use_proposal = QPushButton(tr('Предложенный текст'))
+        self.confirm = QPushButton(tr('Подтвердить текст'))
+        self.cancel = QPushButton(tr('Отмена'))
         footer = ResponsiveActions((self.use_original, self.use_proposal, self.confirm, self.cancel))
         layout = large_dialog_layout(self, scrollable=True, footer=footer)
-        heading = QLabel("Итоговое сообщение группы: " + " → ".join(step.oid[:10] for step in group.steps))
+        heading = QLabel(tr('Итоговое сообщение группы: ') + " → ".join(step.oid[:10] for step in group.steps))
         heading.setProperty("typographyRole", "heading")
         heading.setToolTip("\n".join(step.oid for step in group.steps))
         heading.setTextFormat(Qt.TextFormat.PlainText)
         heading.setWordWrap(True)
         layout.addWidget(heading)
-        note = QLabel("Fixup сохраняет изменения файлов, но не своё сообщение. "
-                      "Подтверждается точный текст UTF-8 (LF, пробелы, #, начальные/конечные строки); максимум 64 КиБ.")
+        note = QLabel(tr('Fixup сохраняет изменения файлов, но не своё сообщение. Подтверждается точный текст UTF-8 (LF, пробелы, #, начальные/конечные строки); максимум 64 КиБ.'))
         if any(text is None for text in source):
-            note.setText(note.text() + " Некоторые исходные сообщения нельзя показать точно; введите итоговый текст самостоятельно.")
+            note.setText(note.text() + tr(' Некоторые исходные сообщения нельзя показать точно; введите итоговый текст самостоятельно.'))
         if self.read_only:
-            note.setText("Fixup сохраняет изменения всех членов и исходное сообщение первого коммита. "
-                         "Текст доступен только для чтения; его изменение требует явного Squash.")
+            note.setText(tr('Fixup сохраняет изменения всех членов и исходное сообщение первого коммита. Текст доступен только для чтения; его изменение требует явного Squash.'))
         note.setWordWrap(True)
         layout.addWidget(note)
         self.editor = QPlainTextEdit()
@@ -60,7 +59,7 @@ class GroupMessageDialog(QDialog):
         if self.read_only:
             for button in (self.use_original, self.use_proposal, self.confirm):
                 button.hide()
-            self.cancel.setText("Назад")
+            self.cancel.setText(tr('Назад'))
         self.cancel.setDefault(True)
         self.use_original.clicked.connect(lambda: self.editor.setPlainText(self.anchor_text or ""))
         self.use_proposal.clicked.connect(lambda: self.editor.setPlainText(self.proposal))
@@ -73,21 +72,21 @@ class GroupMessageDialog(QDialog):
     def validate_text(self):
         if self.read_only:
             self.confirm.setEnabled(False)
-            self.count.setText("Исходный текст сохранится без изменений." if self.fixup_safe else
-                               "Git не гарантирует точность этого текста через native Fixup. Выберите явный Squash и подтвердите точный текст.")
+            self.count.setText(tr('Исходный текст сохранится без изменений.') if self.fixup_safe else
+                               tr('Git не гарантирует точность этого текста через native Fixup. Выберите явный Squash и подтвердите точный текст.'))
             return
         try:
             raw = message_bytes(self.editor.toPlainText())
         except (ValueError, UnicodeError):
             self.confirm.setEnabled(False)
-            self.count.setText("Нужен непустой текст UTF-8, не более 64 КиБ, без NUL/CR.")
+            self.count.setText(tr('Нужен непустой текст UTF-8, не более 64 КиБ, без NUL/CR.'))
             return
         self.confirm.setEnabled(True)
-        ending = "с завершающим LF" if raw.endswith(b"\n") else "без завершающего LF"
+        ending = tr('с завершающим LF') if raw.endswith(b"\n") else tr('без завершающего LF')
         hint = ""
         if self.group.steps[-1].action is ReplayAction.FIXUP and not native_fixup_message_safe(raw):
-            hint = " " + TAIL_WARNING
-        self.count.setText(f"{len(raw)} / 65536 байт · {ending}.{hint}")
+            hint = " " + tr(TAIL_WARNING)
+        self.count.setText(tr('{0} / 65536 байт · {1}.{2}', len(raw), ending, hint))
 
     def approve(self):
         if self.read_only:

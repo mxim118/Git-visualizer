@@ -8,6 +8,7 @@
 """
 
 from __future__ import annotations
+from git_visualizer.localization import tr
 
 from git_visualizer.presentation.theme import toned_style
 
@@ -65,15 +66,15 @@ class DiffOverlay(QWidget):
         toned_style(self, "#diff_overlay { background: palette(base); border: none; }")
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
-        title = self.section_title = QLabel("Diff файла")
+        title = self.section_title = QLabel(tr('Diff файла'))
         title.setObjectName("diff_overlay_title")
         style_title(title)
 
         self.close_button = QPushButton("×", self)
         self.close_button.setObjectName("diff_overlay_close")
         self.close_button.setFixedSize(28, 28)
-        self.close_button.setToolTip("Закрыть diff (Esc)")
-        self.close_button.setAccessibleName("Закрыть diff")
+        self.close_button.setToolTip(tr('Закрыть diff (Esc)'))
+        self.close_button.setAccessibleName(tr('Закрыть diff'))
         self.close_button.clicked.connect(self._close)
 
         header = QHBoxLayout()
@@ -124,7 +125,7 @@ class DiffOverlay(QWidget):
         """Открывает панель и показывает, что diff коммита загружается."""
         self._place(False)
         self._show(
-            "Загрузка diff…", phrases=("Читаем diff","Ждём ответ Git"),
+            tr('Загрузка diff…'), phrases=(tr('Читаем diff'),tr('Ждём ответ Git')),
             title=commit_diff_title(file_change),
             base_text=commit_diff_base_text(commit, None),
         )
@@ -159,7 +160,7 @@ class DiffOverlay(QWidget):
         """Открывает панель и показывает, что diff рабочей директории загружается."""
         self._place(True)
         self._show(
-            "Загрузка diff…", phrases=("Читаем diff","Ждём ответ Git"),
+            tr('Загрузка diff…'), phrases=(tr('Читаем diff'),tr('Ждём ответ Git')),
             title=worktree_diff_title(changed_file, staged),
             base_text=worktree_diff_base_text(changed_file, staged),
         )
@@ -190,7 +191,7 @@ class DiffOverlay(QWidget):
         """Пояснение для неотслеживаемого файла: Git diff по нему не строит."""
         self._place(True)
         self._show(
-            UNTRACKED_NOTICE,
+            tr(UNTRACKED_NOTICE),
             title=worktree_diff_title(changed_file, staged),
             base_text=worktree_diff_base_text(changed_file, staged),
         )
@@ -201,7 +202,7 @@ class DiffOverlay(QWidget):
         """Открывает панель и показывает, что содержимое Stash загружается."""
         self._place(False)
         self._show(
-            "Загрузка содержимого Stash…", phrases=("Читаем Stash","Ждём ответ Git"),
+            tr('Загрузка содержимого Stash…'), phrases=(tr('Читаем Stash'),tr('Ждём ответ Git')),
             title=stash_diff_title(entry),
             base_text=stash_diff_base_text(entry),
         )
@@ -232,7 +233,7 @@ class DiffOverlay(QWidget):
         """Открывает панель для файла сравнения A/B, пока diff загружается."""
         self._place(False)
         self._show(
-            "Загрузка diff…", phrases=("Читаем diff","Ждём ответ Git"),
+            tr('Загрузка diff…'), phrases=(tr('Читаем diff'),tr('Ждём ответ Git')),
             title=comparison_diff_title(base, target, file_change),
             base_text=comparison_diff_base_text(base, target),
         )
@@ -280,7 +281,7 @@ class DiffOverlay(QWidget):
         """Открывает панель для записи истории файла, пока diff загружается."""
         self._place(False)
         self._show(
-            "Загрузка diff…", phrases=("Читаем diff","Ждём ответ Git"),
+            tr('Загрузка diff…'), phrases=(tr('Читаем diff'),tr('Ждём ответ Git')),
             title=file_history_diff_title(commit, file_change),
             base_text=file_history_diff_base_text(commit, None),
         )
@@ -377,53 +378,49 @@ def commit_diff_base_text(commit: Commit, diff: Diff | None) -> str:
     base_hash = diff.base_commit_hash if diff is not None else _first_parent(commit)
     if base_hash is None:
         if diff is None:
-            return "База сравнения уточняется по объекту коммита."
-        return "Сравнение с пустым деревом (root-коммит)."
+            return tr('База сравнения уточняется по объекту коммита.')
+        return tr('Сравнение с пустым деревом (root-коммит).')
     short = base_hash[:7]
     if commit.is_merge:
-        return f"Сравнение с первым родителем {short} (merge-коммит)."
-    return f"Сравнение с родителем {short}."
+        return tr('Сравнение с первым родителем {0} (merge-коммит).', short)
+    return tr('Сравнение с родителем {0}.', short)
 
 
 def file_history_diff_title(commit: Commit, file_change: FileChange) -> str:
     """Заголовок исторического diff: путь, статус и коммит записи истории."""
     return (
-        f"{display_path(file_change)} — {change_label(file_change.change_type)}, "
-        f"коммит {commit.short_hash}"
+        tr('{0} — {1}, коммит {2}', display_path(file_change), change_label(file_change.change_type), commit.short_hash)
     )
 
 
 def file_history_diff_base_text(commit: Commit, diff: Diff | None) -> str:
     """База исторического diff: коммит и родитель (root — пустое дерево)."""
     return (
-        f"Исторический diff коммита {commit.short_hash}. "
-        f"{commit_diff_base_text(commit, diff)}"
+        tr('Исторический diff коммита {0}. {1}', commit.short_hash, commit_diff_base_text(commit, diff))
     )
 
 
 def worktree_diff_title(changed_file: ChangedFile, staged: bool) -> str:
-    section = "в индексе" if staged else "вне индекса"
+    section = tr('в индексе') if staged else tr('вне индекса')
     return f"{display_path(changed_file)} — {section}"
 
 
 def worktree_diff_base_text(changed_file: ChangedFile, staged: bool) -> str:
     if changed_file.is_conflicted:
-        return _CONFLICT_BASE_TEXT
-    return _STAGED_BASE_TEXT if staged else _UNSTAGED_BASE_TEXT
+        return tr(_CONFLICT_BASE_TEXT)
+    return tr(_STAGED_BASE_TEXT) if staged else tr(_UNSTAGED_BASE_TEXT)
 
 
 def stash_diff_title(entry: StashEntry) -> str:
     """Заголовок панели содержимого Stash: selector и сообщение записи."""
-    message = entry.message.strip() or "без сообщения"
+    message = entry.message.strip() or tr('без сообщения')
     return f"Stash {entry.selector}: {message}"
 
 
 def stash_diff_base_text(entry: StashEntry) -> str:
     """База показа Stash: hash, дата и состав tracked/untracked."""
     return (
-        f"Запись {entry.selector} · {entry.short_hash} · "
-        f"{format_stash_date(entry.created_at)}. Показаны отслеживаемые изменения "
-        "и, если они сохранены, untracked-файлы (третий родитель Stash)."
+        tr('Запись {0} · {1} · {2}. Показаны отслеживаемые изменения и, если они сохранены, untracked-файлы (третий родитель Stash).', entry.selector, entry.short_hash, format_stash_date(entry.created_at))
     )
 
 

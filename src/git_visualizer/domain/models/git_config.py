@@ -1,4 +1,5 @@
 """Closed, typed common-local configuration contract (FR-GIT-05)."""
+from git_visualizer.localization import tr
 from dataclasses import dataclass, field
 from enum import Enum
 
@@ -38,7 +39,7 @@ def native_value(key: ConfigKey, value: ConfigValue) -> str:
         return str(value)
     if key is ConfigKey.LOG_DATE and isinstance(value, LogDate):
         return value.value
-    raise ConfigRefusal("Значение вне поддерживаемого набора Git Config.")
+    raise ConfigRefusal(tr('Значение вне поддерживаемого набора Git Config.'))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -70,10 +71,10 @@ class ConfigSnapshot:
 
     def row(self, key: ConfigKey):
         if not isinstance(key, ConfigKey):
-            raise ConfigRefusal("Ключ не входит в поддерживаемый набор Git Config.")
+            raise ConfigRefusal(tr('Ключ не входит в поддерживаемый набор Git Config.'))
         found = [row for row in self.rows if row.key is key]
         if len(found) != 1:
-            raise ConfigRefusal("Снимок Git Config не подтверждён.")
+            raise ConfigRefusal(tr('Снимок Git Config не подтверждён.'))
         return found[0]
 
 
@@ -86,15 +87,15 @@ class ConfigPlan:
 
 def validate_plan(plan: ConfigPlan) -> ConfigRow:
     if not isinstance(plan, ConfigPlan):
-        raise ConfigRefusal("Не подтверждён запрос Git Config.")
+        raise ConfigRefusal(tr('Не подтверждён запрос Git Config.'))
     row = plan.snapshot.row(plan.key)
     if plan.snapshot.locked:
-        raise ConfigRefusal("Общий config.lock уже занят. Обновите список после завершения другой записи.")
+        raise ConfigRefusal(tr('Общий config.lock уже занят. Обновите список после завершения другой записи.'))
     if not row.editable:
-        raise ConfigRefusal("Локальный ключ содержит дубликат, пустое или неподдерживаемое значение. Исправьте его вручную.")
+        raise ConfigRefusal(tr('Локальный ключ содержит дубликат, пустое или неподдерживаемое значение. Исправьте его вручную.'))
     if plan.value is None:
         if row.local.kind is not ConfigKind.VALID:
-            raise ConfigRefusal("Нет собственного локального значения для снятия.")
+            raise ConfigRefusal(tr('Нет собственного локального значения для снятия.'))
     else:
         native_value(plan.key, plan.value)
     return row

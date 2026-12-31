@@ -5,6 +5,7 @@
 """
 
 from __future__ import annotations
+from git_visualizer.localization import tr
 
 from bisect import bisect_left, bisect_right
 import html
@@ -211,8 +212,8 @@ class GraphView(QGraphicsView):
         self._compare_badge = _CompareAnchorBadge(self.viewport())
         self._amend_head: str | None = None
         self._amend_enabled = False
-        self._revert_disabled_reason = "Обновите состояние репозитория."
-        self.reset_block_reason = lambda: "Обновите состояние репозитория."
+        self._revert_disabled_reason = tr('Обновите состояние репозитория.')
+        self.reset_block_reason = lambda: tr('Обновите состояние репозитория.')
         self.interactive_rebase_reason = lambda: self.reset_block_reason()
         self.bisect_reason = lambda: self.reset_block_reason()
         self._panning = False
@@ -291,13 +292,13 @@ class GraphView(QGraphicsView):
         self.viewport().setCursor(QCursor(Qt.CursorShape.OpenHandCursor))
         self._scene.setSceneRect(QRectF(-220.0, -160.0, 440.0, 320.0))
 
-        self.fit_graph_action = QAction("Вписать граф", self)
+        self.fit_graph_action = QAction(tr('Вписать граф'), self)
         self.fit_graph_action.setObjectName("fit_graph_action")
         self.fit_graph_action.setShortcut(QKeySequence("Ctrl+0"))
         self.fit_graph_action.setShortcutContext(
             Qt.ShortcutContext.WidgetWithChildrenShortcut
         )
-        self.fit_graph_action.setStatusTip("Вписать загруженную историю в окно")
+        self.fit_graph_action.setStatusTip(tr('Вписать загруженную историю в окно'))
         self.fit_graph_action.setEnabled(False)
         self.fit_graph_action.triggered.connect(self.fit_graph)
         self.addAction(self.fit_graph_action)
@@ -308,8 +309,8 @@ class GraphView(QGraphicsView):
         row.setContentsMargins(5, 3, 5, 3)
         row.setSpacing(2)
         self.percent = QLabel("100%", self.tools)
-        for label, slot, tip in (("−", self.zoom_out, "Уменьшить"), ("+", self.zoom_in, "Увеличить"),
-                                 ("Вписать граф", self.fit_graph, "Вписать загруженную историю")):
+        for label, slot, tip in (("−", self.zoom_out, tr('Уменьшить')), ("+", self.zoom_in, tr('Увеличить')),
+                                 (tr('Вписать граф'), self.fit_graph, tr('Вписать загруженную историю'))):
             button = QToolButton(self.tools)
             button.setText(label)
             button.setAccessibleName(tip)
@@ -608,7 +609,7 @@ class GraphView(QGraphicsView):
         self._compare_base_hash = None
         self._amend_head = None
         self._amend_enabled = False
-        self._revert_disabled_reason = "Обновите состояние репозитория."
+        self._revert_disabled_reason = tr('Обновите состояние репозитория.')
         self._reset_scene()
         self._show_empty_state()
         self.mini_map.rebuild()
@@ -864,23 +865,23 @@ class GraphView(QGraphicsView):
         """Создаёт контекстные действия для узла коммита."""
         menu = ActionMenu(self)
         menu.setToolTipsVisible(True)
-        choose_action = menu.command("Выбрать как A", glyph="base")
+        choose_action = menu.command(tr('Выбрать как A'), glyph="base")
         choose_action.setObjectName("graph_choose_compare_base")
         choose_action.triggered.connect(
             lambda _checked=False, h=commit_hash: self.compare_base_requested.emit(h)
         )
 
-        compare_action = menu.command("Сравнить с A", glyph="compare")
+        compare_action = menu.command(tr('Сравнить с A'), glyph="compare")
         compare_action.setObjectName("graph_compare_with_base")
         compare_action.setEnabled(
             self._compare_base_hash is not None
             and self._compare_base_hash != commit_hash
         )
         if self._compare_base_hash is None:
-            compare_action.setToolTip("Сначала выберите точку A на другом коммите.")
+            compare_action.setToolTip(tr('Сначала выберите точку A на другом коммите.'))
         elif self._compare_base_hash == commit_hash:
             compare_action.setToolTip(
-                "Это выбранная точка A: сравнение с собой запрещено."
+                tr('Это выбранная точка A: сравнение с собой запрещено.')
             )
         compare_action.triggered.connect(
             lambda _checked=False, h=commit_hash: self.compare_with_base_requested.emit(h)
@@ -890,36 +891,36 @@ class GraphView(QGraphicsView):
         if commit is not None or commit_hash == self._amend_head:
             menu.addSeparator()
         if commit_hash == self._amend_head:
-            amend_action = menu.command("Изменить последний коммит (Amend)", glyph="edit", danger=True)
+            amend_action = menu.command(tr('Изменить последний коммит (Amend)'), glyph="edit", danger=True)
             amend_action.setObjectName("graph_amend_commit")
             amend_action.setEnabled(self._amend_enabled)
             amend_action.triggered.connect(
                 lambda _checked=False, h=commit_hash: self.amend_requested.emit(h)
             )
         if commit is not None:
-            tree = menu.command("Дерево коммита…", glyph="tree")
+            tree = menu.command(tr('Дерево коммита…'), glyph="tree")
             tree.setObjectName("graph_repository_tree")
             tree.triggered.connect(lambda _checked=False, h=commit.hash: self.tree_requested.emit(h))
             menu.addSeparator()
-            reset = menu.command("Сбросить текущую ветку сюда…", glyph="reset", danger=True)
+            reset = menu.command(tr('Сбросить текущую ветку сюда…'), glyph="reset", danger=True)
             reset.setObjectName("graph_reset_commit")
             reason = self.reset_block_reason()
             reset.setEnabled(not reason)
             reset.setToolTip(reason)
             reset.triggered.connect(lambda: self.reset_requested.emit(commit.hash))
-            interactive = menu.command("Интерактивно переписать коммиты после этого…", glyph="rebase", danger=True)
+            interactive = menu.command(tr('Интерактивно переписать коммиты после этого…'), glyph="rebase", danger=True)
             interactive.setObjectName("graph_interactive_rebase")
             interactive_reason = self.interactive_rebase_reason()
             interactive.setEnabled(not interactive_reason)
             interactive.setToolTip(interactive_reason)
             interactive.triggered.connect(lambda: self.interactive_rebase_requested.emit(commit.hash))
-            bisect = menu.command("Поиск проблемного коммита (Bisect)…", glyph="bisect")
+            bisect = menu.command(tr('Поиск проблемного коммита (Bisect)…'), glyph="bisect")
             bisect.setObjectName("graph_bisect")
             bisect_reason = self.bisect_reason()
             bisect.setEnabled(not bisect_reason)
             bisect.setToolTip(bisect_reason)
             bisect.triggered.connect(lambda: self.bisect_requested.emit(commit.hash))
-            action = menu.command("Отменить коммит (Revert)", glyph="apply")
+            action = menu.command(tr('Отменить коммит (Revert)'), glyph="apply")
             action.setObjectName("graph_revert_commit")
             reason = self._revert_disabled_reason
             if commit.is_root:
@@ -937,10 +938,10 @@ class GraphView(QGraphicsView):
         return menu
 
     def _add_cherry_pick_action(self, menu: QMenu, commit: Commit) -> None:
-        action = menu.command("Применить коммит к текущей ветке (Cherry-pick)", glyph="merge")
+        action = menu.command(tr('Применить коммит к текущей ветке (Cherry-pick)'), glyph="merge")
         action.setObjectName("graph_cherry_pick_commit")
         action.setEnabled(False)
-        action.setToolTip("Проверяется доступность Cherry-pick…")
+        action.setToolTip(tr('Проверяется доступность Cherry-pick…'))
         action.triggered.connect(
             lambda _checked=False: self.cherry_pick_requested.emit(commit)
         )
@@ -1121,7 +1122,7 @@ class GraphView(QGraphicsView):
 
     def build_background_menu(self) -> QMenu:
         menu = ActionMenu(self)
-        menu.command("Журнал HEAD", self.reflog_requested.emit, glyph="journal")
+        menu.command(tr('Журнал HEAD'), self.reflog_requested.emit, glyph="journal")
         return menu
 
     def contextMenuEvent(self, event) -> None:  # noqa: N802 (Qt API)
@@ -1186,7 +1187,7 @@ class GraphView(QGraphicsView):
         painter.drawText(
             self.viewport().rect(),
             int(Qt.AlignmentFlag.AlignCenter),
-            "Не удалось загрузить историю. Обновите репозиторий." if self._history_unavailable else EMPTY_STATE_TEXT,
+            tr('Не удалось загрузить историю. Обновите репозиторий.') if self._history_unavailable else tr(EMPTY_STATE_TEXT),
         )
         painter.end()
 
@@ -2025,7 +2026,7 @@ class _CompareAnchorBadge(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setObjectName("compare_anchor_badge")
-        self.setAccessibleName("Точка A сравнения")
+        self.setAccessibleName(tr('Точка A сравнения'))
         self._side,self._offset = "left",COMPARE_BADGE_SIZE//2
         self.hide()
 

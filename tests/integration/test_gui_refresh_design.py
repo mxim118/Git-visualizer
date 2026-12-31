@@ -86,8 +86,8 @@ def test_start_and_existing_dialog_surfaces(qt_app, tmp_path, theme):
         start.close()
 
 
-@pytest.mark.parametrize("theme",["light","dark"])
-def test_real_history_and_worktree_routes(qt_app, app_settings, make_repo, git, tmp_path, monkeypatch, theme):
+@pytest.mark.parametrize(("theme", "language"), [("light", "ru"), ("dark", "ru"), ("dark", "en")])
+def test_real_history_and_worktree_routes(qt_app, app_settings, make_repo, git, tmp_path, monkeypatch, theme, language):
     from PySide6.QtGui import QFont, QFontDatabase
     import os
     font = Path(os.environ.get("WINDIR","C:/Windows")) / "Fonts" / "segoeui.ttf"
@@ -95,25 +95,33 @@ def test_real_history_and_worktree_routes(qt_app, app_settings, make_repo, git, 
         token = QFontDatabase.addApplicationFont(str(font))
         if token >= 0:
             qt_app.setFont(QFont(QFontDatabase.applicationFontFamilies(token)[0],10))
+    from git_visualizer.localization import tr
+    from git_visualizer.presentation.language import install_language
+    previous_language = qt_app.property("gitVisualLanguage") or "ru"
+    author = "Atlas Test Живой-Автор" if language == "en" else "Atlas Test"
+    subject = "Searchable base Содержание-RAW" if language == "en" else "Searchable base"
+    raw_line = "строка-RAW {0}" if language == "en" else "line 0"
+    cache_branch = "feature/cache-ветка" if language == "en" else "feature/cache"
     repo = make_repo("atlas", commits=1)
-    git(repo,"config","user.name","Atlas Test")
+    git(repo,"config","user.name",author)
     git(repo,"config","user.email","atlas@example.invalid")
     git(repo,"config","commit.gpgsign","false")
-    (repo/"lines.txt").write_text("".join(f"line {i}\n" for i in range(45)),encoding="utf-8")
-    git(repo,"add","lines.txt");git(repo,"commit","-qm","Searchable base")
+    (repo/"lines.txt").write_text(raw_line+"\n"+"".join(f"line {i}\n" for i in range(1,45)),encoding="utf-8")
+    git(repo,"add","lines.txt");git(repo,"commit","-qm",subject)
     main = git(repo,"rev-parse","--abbrev-ref","HEAD").strip()
     start = git(repo,"rev-parse","HEAD").strip()
-    for name in ("feature/search","feature/cache","release/next"):
+    for name in ("feature/search",cache_branch,"release/next"):
         git(repo,"checkout","-qb",name,start)
         file=repo/(name.split("/")[-1]+".txt")
         file.write_text(name,encoding="utf-8")
         git(repo,"add","--",file.name);git(repo,"commit","-qm",name)
     git(repo,"checkout","-q",main)
-    git(repo,"merge","--no-ff","feature/search","feature/cache","release/next","-m","Merge three lanes")
+    git(repo,"merge","--no-ff","feature/search",cache_branch,"release/next","-m","Merge three lanes")
     old_head=git(repo,"rev-parse","HEAD").strip()
     app_settings.set_auto_refresh_enabled(False)
     app_settings.set_theme(theme)
     app_settings.set_accent("purple")
+    app_settings.set_language(language)
     win=build_main_window(app_settings)
     win.resize(1160,740)
     win.show()
@@ -127,6 +135,9 @@ def test_real_history_and_worktree_routes(qt_app, app_settings, make_repo, git, 
         assert graph.edge_count==len(page.workspace_data.layout.edges)
         assert len({n.lane for n in page.workspace_data.layout.nodes}) >= 3
         assert graph.mini_map.isVisible()
+        assert page.history_button.text() == tr("История")
+        assert any(commit.subject == subject and commit.author_name == author for commit in page.workspace_data.commits)
+        assert cache_branch in {branch.name for branch in page.workspace_data.branches}
         def shot(name):
             qt_app.processEvents()
             out=tmp_path/f"{theme}-{name}.png"
@@ -143,6 +154,15 @@ def test_real_history_and_worktree_routes(qt_app, app_settings, make_repo, git, 
             page.branches_panel.filter_edit.setText("cache")
             assert any(not item.isHidden() and 'cache' in item.text(0)
                        for item in page.branches_panel._branch_items())
+            if language == "en":
+                import re
+                tree = page.branches_panel.tree
+                labels = [tree.topLevelItem(i).text(0) for i in range(tree.topLevelItemCount())]
+                labels.extend(tree.topLevelItem(i).child(j).text(0)
+                              for i in range(tree.topLevelItemCount())
+                              for j in range(tree.topLevelItem(i).childCount()))
+                assert not [label for label in labels if re.search(r"[А-Яа-яЁё]", label)
+                            and cache_branch not in label]
             page.branches_panel.filter_edit.clear()
             shot("branches-"+str(width))
             page.branch_button.click()
@@ -158,10 +178,14 @@ def test_real_history_and_worktree_routes(qt_app, app_settings, make_repo, git, 
         wait(qt_app,lambda:page.selected_commit_hash==start and page.details_panel.diff_button.isEnabled())
         initial=graph.view_state()
         shot("commit")
+        assert subject in page.details_panel.subject.toolTip()
+        assert author in page.details_panel.summary.text()
+        assert page.details_panel.details_button.text() == tr("Детали коммита")
         page.details_panel.details_button.click()
         assert page.details_panel.files_tree.isVisible()
         page.details_panel.diff_button.click()
         wait(qt_app,lambda:pane.diff_overlay.isVisible() and pane.diff_overlay.diff_view.editor.toPlainText())
+        assert raw_line in pane.diff_overlay.diff_view.editor.toPlainText()
         pane.diff_overlay.close_button.click()
         assert page.selected_commit_hash==start and graph.view_state()==initial
         next_theme="dark" if theme=="light" else "light"
@@ -182,11 +206,12 @@ def test_real_history_and_worktree_routes(qt_app, app_settings, make_repo, git, 
         panel.unstaged_tree.setCurrentItem(panel.unstaged_tree.topLevelItem(0))
         wait(qt_app,lambda:pane.hunk_panel.hunk_count==2 and pane.diff_overlay.isVisible() and pane.diff_overlay.inline_hunks.buttons)
         assert pane.diff_overlay.parentWidget() is panel.preview
-        panel.message_edit.setPlainText("Stage just the first hunk")
+        message = "Stage just the first hunk Сохранить-RAW" if language == "en" else "Stage just the first hunk"
+        panel.message_edit.setPlainText(message)
         page.history_button.click()
         assert graph.view_state()==initial
         page.changes_button.click()
-        assert panel.message_edit.toPlainText()=="Stage just the first hunk" and panel.selected_file.path=="lines.txt"
+        assert panel.message_edit.toPlainText()==message and panel.selected_file.path=="lines.txt"
         shot("changes")
         first=pane.diff_overlay.inline_hunks.buttons[0]
         assert first.isVisible() and first.property("hunkIndex")==0
@@ -197,7 +222,7 @@ def test_real_history_and_worktree_routes(qt_app, app_settings, make_repo, git, 
         assert "changed second" in git(repo,"diff","--","lines.txt")
         panel.commit_button.click()
         wait(qt_app,lambda:not panel.message_edit.toPlainText() and not pane.controller.active_task_names())
-        assert git(repo,"log","-1","--format=%s").strip()=="Stage just the first hunk"
+        assert git(repo,"log","-1","--format=%s").strip()==message
         assert old_head==git(repo,"rev-parse","HEAD^").strip()
         assert git(repo,"diff","--cached").strip()==""
         assert "changed second" in git(repo,"diff","--","lines.txt")
@@ -205,3 +230,4 @@ def test_real_history_and_worktree_routes(qt_app, app_settings, make_repo, git, 
         if win.active_pane:
             win.workspace_page.changes_panel.message_edit.clear()
         win.close()
+        install_language(qt_app, previous_language)

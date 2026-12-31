@@ -1,4 +1,5 @@
 """Owner/session-scoped requests for one root ignore editor."""
+from git_visualizer.localization import tr
 from functools import partial
 from threading import Lock
 
@@ -23,7 +24,7 @@ class IgnorePermit:
     def claim(self):
         with self._lock:
             if not self._live or self._claimed:
-                raise ValueError("Разрешение на запись больше не действует.")
+                raise ValueError(tr('Разрешение на запись больше не действует.'))
             self._claimed = True
 
 
@@ -45,7 +46,7 @@ class IgnoreFlow:
                 return False
             def claim():
                 if not permit.is_set() or self.ignore_session != session:
-                    raise ValueError("Активная вкладка или состояние операции изменились.")
+                    raise ValueError(tr('Активная вкладка или состояние операции изменились.'))
                 permit.claim()
             work = partial(service.save_root_ignore, location, document, text, claim)
         else:
@@ -57,7 +58,7 @@ class IgnoreFlow:
             elif kind == "check":
                 work = partial(service.check_root_ignore, location, text)
             else:
-                raise ValueError("Неизвестная команда редактора.")
+                raise ValueError(tr('Неизвестная команда редактора.'))
         task = self._runner.submit(work, key=key, name=f"ignore-{kind}")
         if task is None:
             return False
@@ -67,7 +68,7 @@ class IgnoreFlow:
             if writing:
                 self._confirmed_write_name = None
             if session != self.ignore_session or not permit.is_set():
-                callback(None, ValueError("Контекст изменился. Проверьте файл перед повторной записью."))
+                callback(None, ValueError(tr('Контекст изменился. Проверьте файл перед повторной записью.')))
                 return
             if writing and error is None:
                 saved, state = value

@@ -78,7 +78,9 @@ def build_repository_controller(*, runner: GitRunner | None = None,
 def build_main_window(settings: AppSettings | None = None) -> TabbedMainWindow:
     """One pool and shared Git process runner for all repository contexts."""
     from git_visualizer.presentation.theme import apply_theme
+    from git_visualizer.presentation.language import install_language
     settings = settings or AppSettings.from_default()
+    install_language(QApplication.instance(), settings.language())
     apply_theme(settings.theme(), settings.accent())
     tasks = TaskRunner()
     git = GitRunner()

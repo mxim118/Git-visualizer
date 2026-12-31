@@ -1,5 +1,6 @@
 """Repository launcher. Path rows display settings data; Git stays in controllers."""
 from __future__ import annotations
+from git_visualizer.localization import tr
 
 from bisect import bisect_right
 from collections.abc import Sequence
@@ -83,7 +84,7 @@ class _RepositoryRow(QStyledItemDelegate):
         _folder(painter,left+10,y,c["accent"] if favorite else c["muted"])
         painter.setPen(QColor(c["warning"] if warning else c["text"]))
         painter.setFont(option.font)
-        label = ("Недоступно · " if warning else "") + _repository_label(path)
+        label = (tr('Недоступно · ') if warning else "") + _repository_label(path)
         painter.drawText(QRectF(name_x,r.top(),max(1,path_x-name_x-10),r.height()),
                          Qt.AlignmentFlag.AlignVCenter,
                          painter.fontMetrics().elidedText(label,Qt.TextElideMode.ElideRight,int(max(1,path_x-name_x-10))))
@@ -117,7 +118,7 @@ class RepositoryList(QListWidget):
         super().__init__(parent)
         self.setItemDelegate(_RepositoryRow(self))
         self._pressed_star = None
-        self.setAccessibleDescription("Пробел добавляет или убирает выбранный репозиторий из избранных. Enter открывает его.")
+        self.setAccessibleDescription(tr('Пробел добавляет или убирает выбранный репозиторий из избранных. Enter открывает его.'))
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setMouseTracking(True)
@@ -153,9 +154,9 @@ class RepositoryList(QListWidget):
             for entry in entries:
                 reason = unavailable.get(entry)
                 if entry.location is None or not entry.openable_path:
-                    reason = reason or "Идентичность не подтверждена."
+                    reason = reason or tr('Идентичность не подтверждена.')
                 path = _display(entry.path)
-                item = QListWidgetItem(("Недоступно — " if reason else "")+_repository_label(path))
+                item = QListWidgetItem((tr('Недоступно — ') if reason else "")+_repository_label(path))
                 item.setData(_ROLE,entry)
                 item.setData(_STAR_ROLE,entry)
                 item.setData(_WARN_ROLE,bool(reason))
@@ -180,13 +181,13 @@ class RepositoryList(QListWidget):
         menu = ActionMenu(self)
         payload = item.data(_ROLE)
         entry = item.data(_STAR_ROLE)
-        open_action = menu.command("Открыть", glyph="open")
-        remove_action = menu.command("Убрать из избранных" if favorites else "Убрать из недавних",
+        open_action = menu.command(tr('Открыть'), glyph="open")
+        remove_action = menu.command(tr('Убрать из избранных') if favorites else tr('Убрать из недавних'),
                                      glyph="star" if favorites else "history")
         toggle_action = None
         if not favorites:
-            toggle_action = menu.command("Убрать из избранных" if isinstance(entry,FavoriteRepository)
-                                         else "Добавить в избранные", glyph="star")
+            toggle_action = menu.command(tr('Убрать из избранных') if isinstance(entry,FavoriteRepository)
+                                         else tr('Добавить в избранные'), glyph="star")
         chosen = menu.exec(self.viewport().mapToGlobal(pos))
         menu.deleteLater()
         # A background identity scan can replace rows during the nested menu
@@ -221,8 +222,8 @@ class RepositoryList(QListWidget):
         if event.type() == QEvent.Type.ToolTip:
             item = self._star_item(event.pos())
             if item is not None:
-                title = "Убрать из избранных" if item.data(_STAR_ROLE) else "Добавить в избранные"
-                QToolTip.showText(event.globalPos(), title+" (Пробел)", self.viewport())
+                title = tr('Убрать из избранных') if item.data(_STAR_ROLE) else tr('Добавить в избранные')
+                QToolTip.showText(event.globalPos(), title+tr(' (Пробел)'), self.viewport())
                 return True
         return super().viewportEvent(event)
 
@@ -568,11 +569,11 @@ class StartScreen(QWidget):
 
         self._content = QWidget()
         self._content.setMaximumWidth(1050)
-        title = QLabel("Репозитории",self._content)
+        title = QLabel(tr('Репозитории'),self._content)
         title.setObjectName("start_screen_title")
         title.setProperty("typographyRole", "heading")
         title.setStyleSheet("font-size: 36px; font-weight: 600;")
-        self.open_button = QPushButton("Открыть папку",self._content)
+        self.open_button = QPushButton(tr('Открыть папку'),self._content)
         self.open_button.setObjectName("open_repository_button")
         self.open_button.setMinimumHeight(40)
         self.open_button.setMinimumWidth(166)
@@ -580,7 +581,7 @@ class StartScreen(QWidget):
         self.more_button = QToolButton(self._content)
         self.more_button.setObjectName("start_more")
         self.more_button.setText("")
-        self.more_button.setAccessibleName("Другие действия")
+        self.more_button.setAccessibleName(tr('Другие действия'))
         self.more_button.setFixedSize(45,40)
         self.more_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.more_menu = ActionMenu(self.more_button)
@@ -595,7 +596,7 @@ class StartScreen(QWidget):
         self._card.setObjectName("start_screen_card")
         self._card.setMinimumHeight(190)
         self._card.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
-        self._last_caption = QLabel("Последний проект",self._card)
+        self._last_caption = QLabel(tr('Последний проект'),self._card)
         toned_style(self._last_caption,"color: #64748b; font-size: 15px;")
         self._last_name = _ElidedLabel(self._card)
         self._last_name.setProperty("typographyRole", "heading")
@@ -603,32 +604,32 @@ class StartScreen(QWidget):
         self._last_location = _ElidedLabel(self._card)
         self._last_location.setObjectName("last_project_path")
         toned_style(self._last_location,"color: #64748b; font-family: Consolas; font-size: 16px;")
-        self.last_project = QPushButton("Продолжить ↗",self._card)
+        self.last_project = QPushButton(tr('Продолжить ↗'),self._card)
         self.last_project.setObjectName("last_project")
         self.last_project.clicked.connect(self._resume_project)
-        self.last_project.setAccessibleName("Продолжить последний проект")
-        self._empty_title = QLabel("Откройте репозиторий", self._card)
+        self.last_project.setAccessibleName(tr('Продолжить последний проект'))
+        self._empty_title = QLabel(tr('Откройте репозиторий'), self._card)
         self._empty_title.setObjectName("start_screen_subtitle")
         self._empty_title.setProperty("typographyRole", "heading")
         self._empty_title.setStyleSheet("font-size: 26px; font-weight: 600;")
         self._empty_title.setWordWrap(True)
-        self.empty_open_button = QPushButton("Выбрать папку…",self._card)
+        self.empty_open_button = QPushButton(tr('Выбрать папку…'),self._card)
         self.empty_open_button.setProperty("primary",True)
         self.empty_open_button.clicked.connect(self.open_repository_requested)
-        self.create_button = QPushButton("Создать…",self._card)
+        self.create_button = QPushButton(tr('Создать…'),self._card)
         self.create_button.setObjectName("create_repository_button")
         self.create_button.clicked.connect(self.create_repository_requested)
-        self.clone_button = QPushButton("Клонировать…",self._card)
+        self.clone_button = QPushButton(tr('Клонировать…'),self._card)
         self.clone_button.setObjectName("clone_repository_button")
         self.clone_button.clicked.connect(self.clone_repository_requested)
-        self.settings_button = QPushButton("Настройки…",self)
+        self.settings_button = QPushButton(tr('Настройки…'),self)
         self.settings_button.setObjectName("settings_button")
         self.settings_button.clicked.connect(self.settings_requested)
         self.settings_button.hide()
         self._more_actions = [
-            (self.more_menu.command("Клонировать репозиторий…",self.clone_button.click,glyph="clone"),self.clone_button),
-            (self.more_menu.command("Создать репозиторий…",self.create_button.click,glyph="create"),self.create_button),
-            (self.more_menu.command("Настройки…",self.settings_button.click,glyph="settings"),self.settings_button),
+            (self.more_menu.command(tr('Клонировать репозиторий…'),self.clone_button.click,glyph="clone"),self.clone_button),
+            (self.more_menu.command(tr('Создать репозиторий…'),self.create_button.click,glyph="create"),self.create_button),
+            (self.more_menu.command(tr('Настройки…'),self.settings_button.click,glyph="settings"),self.settings_button),
         ]
         self.more_menu.aboutToShow.connect(self._sync_menu)
         self._last_box = QWidget(self._card)
@@ -667,16 +668,16 @@ class StartScreen(QWidget):
         self.favorite_section,self.favorite_list = self._make_section(True)
         self.lists = QTabWidget(self._content)
         self.lists.setObjectName("start_history_tabs")
-        self.lists.addTab(self.recent_section,"Недавние")
-        self.lists.addTab(self.favorite_section,"Избранные")
+        self.lists.addTab(self.recent_section,tr('Недавние'))
+        self.lists.addTab(self.favorite_section,tr('Избранные'))
         self.lists.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
         self.lists.currentChanged.connect(lambda _: self._update_list_heights())
-        self.git_status_label = QLabel("Проверка Git…",self._content)
+        self.git_status_label = QLabel(tr('Проверка Git…'),self._content)
         self.git_status_label.setObjectName("git_status_label")
         self.git_status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.git_status_label.setWordWrap(True)
         self.git_status_label.hide()
-        self._busy_label = ShimmerLabel("Проверка репозитория…",self._content)
+        self._busy_label = ShimmerLabel(tr('Проверка репозитория…'),self._content)
         self._busy_label.hide()
         toned_style(self._busy_label,"color: #64748b;")
 
@@ -768,9 +769,9 @@ class StartScreen(QWidget):
     def set_opening(self, opening):
         """Progress belongs only to an actual repository opening, not a row probe."""
         if opening and not self._busy_label.loading:
-            self._busy_label.start_loading("Проверка репозитория…","Проверяем репозиторий","Ждём ответ Git")
+            self._busy_label.start_loading(tr('Проверка репозитория…'),tr('Проверяем репозиторий'),tr('Ждём ответ Git'))
         elif not opening:
-            self._busy_label.setText("Проверка репозитория…")
+            self._busy_label.setText(tr('Проверка репозитория…'))
         self._busy_label.setVisible(opening)
         self._graph.set_loading(opening)
 
@@ -805,7 +806,7 @@ class StartScreen(QWidget):
         section.setObjectName("favorite_section" if favorites else "recent_section")
         listing = RepositoryList(section)
         listing.setObjectName("favorite_repositories_list" if favorites else "recent_repositories_list")
-        listing.setAccessibleName("Избранные репозитории" if favorites else "Недавние репозитории")
+        listing.setAccessibleName(tr('Избранные репозитории') if favorites else tr('Недавние репозитории'))
         activation = self._on_favorite_activated if favorites else self._on_recent_item_activated
         remove = self._remove_favorite if favorites else self._remove_recent
         listing.itemActivated.connect(activation)
@@ -814,13 +815,13 @@ class StartScreen(QWidget):
         listing.favorite_add.connect(self.favorite_add_requested)
         listing.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         listing.customContextMenuRequested.connect(lambda pos: self._row_menu(listing,pos,favorites))
-        delete = QAction("Убрать запись из списка",listing)
+        delete = QAction(tr('Убрать запись из списка'),listing)
         delete.setShortcut(QKeySequence(Qt.Key.Key_Delete))
         delete.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         delete.setAutoRepeat(False)
         delete.triggered.connect(remove)
         listing.addAction(delete)
-        remove_button = QPushButton("Убрать",section)
+        remove_button = QPushButton(tr('Убрать'),section)
         remove_button.setObjectName("favorite_remove_button" if favorites else "recent_remove_button")
         remove_button.clicked.connect(remove)
         remove_button.hide()  # In the row context menu, not a second toolbar.
@@ -829,12 +830,12 @@ class StartScreen(QWidget):
         layout.setContentsMargins(0,0,0,0)
         layout.setSpacing(0)
         if favorites:
-            self.favorite_empty = QLabel("Нажмите звезду рядом с репозиторием в недавних.",section)
+            self.favorite_empty = QLabel(tr('Нажмите звезду рядом с репозиторием в недавних.'),section)
             self.favorite_empty.setWordWrap(True)
             toned_style(self.favorite_empty,"color:#64748b;")
             layout.addWidget(self.favorite_empty)
             self.favorite_remove_button,self.favorite_remove_action = remove_button,delete
-            self.favorite_open_button = QPushButton("Открыть",section)
+            self.favorite_open_button = QPushButton(tr('Открыть'),section)
             self.favorite_open_button.clicked.connect(lambda: activation(listing.currentItem()))
             self.favorite_open_button.hide()
         else:
@@ -914,14 +915,14 @@ class StartScreen(QWidget):
             self.favorite_remove_requested.emit(item.data(_ROLE))
 
     def show_git_checking(self):
-        self._set_git_status("Проверка Git…","#64748b",False)
+        self._set_git_status(tr('Проверка Git…'),"#64748b",False)
 
     def show_git_environment(self, environment: GitEnvironment):
         if environment.is_supported:
-            self._set_git_status(f"Git {environment.version_text} — версия поддерживается.","#15803d",False)
+            self._set_git_status(tr('Git {0} — версия поддерживается.', environment.version_text),"#15803d",False)
         else:
             self._set_git_status(
-                f"Обнаружена версия Git {environment.version_text}. Для работы требуется Git {environment.minimum_text} или новее. Обновите Git: {GIT_INSTALL_URL}",
+                tr('Обнаружена версия Git {0}. Для работы требуется Git {1} или новее. Обновите Git: {2}', environment.version_text, environment.minimum_text, GIT_INSTALL_URL),
                 "#b45309",True)
 
     def show_git_error(self,message):

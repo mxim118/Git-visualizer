@@ -2,7 +2,7 @@
 
 > Russian version: [USER_GUIDE.md](USER_GUIDE.md)
 
-This guide describes the current 1.1.0 source interface and workflows. For published installers and source setup, see [README](README.en.md#installation).
+This guide describes the current 1.1.1 source interface and workflows. For published installers and source setup, see [README](README.en.md#installation).
 
 ## 1. Before you start
 
@@ -10,13 +10,17 @@ Windows 10/11 x64 with separately installed [Git 2.23+](https://git-scm.com/down
 
 If a suitable Git cannot be found, the application shows installation instructions. The application does not store passwords or tokens; manually initiated network operations use Git authentication (SSH, Git Credential Manager, credential helpers). Automatic Fetch is off by default and requires separate consent.
 
+### Interface language
+
+The default is Russian. In the top-left ellipsis menu, open «Настройки…» (Settings) → «Внешний вид» (Appearance) → «Язык интерфейса» (Interface language), select English and click «Сохранить» (Save). Settings stays open and the selected language takes effect on the next normal launch. Nothing is restarted automatically, no open tab or Git operation is interrupted. System-owned Windows dialogs may retain the OS language; Git output, refs, paths, authors, SHAs, commit messages and file contents are not translated.
+
 ### Trust boundaries
 
 Only open and clone trusted repositories. Explicit ordinary opening, the existing explicit manual refresh, ordinary Clone and explicitly selected network transport use the Git CLI and its configuration: configured hooks, filters, fsmonitor, SSH and credential helpers may run. The application is not a universal sandbox.
 
 Automatic local refresh, protected historical reads, restricted Worktrees/Submodules/Config/.gitignore/LFS operations, owned Interactive Rebase/Bisect and their guarded post-write reconciliation do not fall back to ordinary Git when safety cannot be established. Automatic Fetch is restricted to separately authorized, non-interactive transport; advanced Clone is restricted to the selected source and protected local checkout. Neither is permission for hidden object/LFS downloads or unknown hooks/filters. Inspect the reason for refusal instead of bypassing a guard. See [errors and recovery](#16-errors-and-technical-details).
 
-Git 2.23.0 is the minimum supported version; a separate Git LFS client is required only for restoring a payload from the local cache. Overview and other workflows do not require LFS; LFS 3.8.1 was tested. The final functional suite on Git 2.56.1 and applicable checks on Git 2.23.0 passed.
+Git 2.23.0 is the minimum supported version; a separate Git LFS client is required only for restoring a payload from the local cache. Overview and other workflows do not require LFS; LFS 3.8.1 was tested. The v1.1.0 functional suite on Git 2.56.1 and applicable checks on Git 2.23.0 passed; v1.1.1 language changes received targeted checks, not a new full regression.
 
 ### Uninstalling the application
 
@@ -45,7 +49,7 @@ as described in the [README](README.en.md), section "Installation", then run
 
 ### Advanced Clone
 
-Open **Клонировать репозиторий → Параметры** (Clone repository → Options). An empty branch uses the source HEAD; depth 0 is full history. Enter an exact branch name, not a tag/revision expression, and optionally depth 1–10,000. Branch scope: Git default (one branch at a specified depth), single branch, or all branches. Values survive collapsing the group; clear the branch/depth and choose Git default to return to the ordinary Clone.
+Open **Clone repository → Options**. An empty branch uses the source HEAD; depth 0 is full history. Enter an exact branch name, not a tag/revision expression, and optionally depth 1–10,000. Branch scope: Git default (one branch at a specified depth), single branch, or all branches. Values survive collapsing the group; clear the branch/depth and choose Git default to return to the ordinary Clone.
 
 The advanced workflow obtains Git data only from the explicitly chosen source, verifies branch/upstream/refspec/shallow state, and then completes a guarded local checkout in the new folder. It does not download LFS payloads, import templates or run unverified hooks/filters, and never initializes submodules. Local sources use an independent file transport. Actual depth is checked against the graph; a short history may be complete. Both phases and proof share the 10-minute deadline. An unproven checkout leaves the partial folder for inspection, without opening it or adding it to Recents. Retry manually with a new absent destination after resolving the cause. Success reports actual shallow/full history, branch scope and no LFS download; the initial automatic status is guarded or visibly unavailable if filters/attributes cannot be proven safe.
 
@@ -74,27 +78,27 @@ If an action cannot proceed (for example, all 12 slots are used, or a write is s
 
 When opening the window or refreshing the list, an existing safe local read may delay loading for up to 12 seconds. Wait for the fresh list; no second click is needed. Closing the window or switching tabs cancels the wait; an actual conflicting write/network operation or timeout requires an explicit new read.
 
-In an open repository choose **… → Рабочие деревья** (leftmost ellipsis → Working trees). The table shows current, main and linked trees, path, branch/OID and state. Open selects the exact working copy (or its existing tab); refresh reloads the registry. To add a tree, select a free existing local branch or detached with a full local commit OID, enter an absolute absent destination outside working trees and Git metadata, click **Добавить рабочее дерево** and confirm. No branch is created from the folder name.
+In an open repository choose **… → Worktrees** (leftmost ellipsis). The table shows current, main and linked trees, path, branch/OID and state. Open selects the exact working copy (or its existing tab); refresh reloads the registry. To add a tree, select a free existing local branch or detached with a full local commit OID, enter an absolute absent destination outside working trees and Git metadata, click **Add worktree** and confirm. No branch is created from the folder name.
 
-To remove a linked tree, close its tab, select its row and click **Удалить выбранное дерево**. Confirmation warns that the directory is deleted, but the branch and commits are retained. Only a proven clean, accessible, unlocked linked tree without untracked/ignored data, nested repositories or submodules may be removed; a detached OID needs a stable named ref. The main tree and locked/prunable/unavailable or uncertain trees cannot be removed. No force/prune/move/repair or cleanup of someone else's files.
+To remove a linked tree, close its tab, select its row and click **Remove selected worktree**. Confirmation warns that the directory is deleted, but the branch and commits are retained. Only a proven clean, accessible, unlocked linked tree without untracked/ignored data, nested repositories or submodules may be removed; a detached OID needs a stable named ref. The main tree and locked/prunable/unavailable or uncertain trees cannot be removed. No force/prune/move/repair or cleanup of someone else's files.
 
 ### Submodules
 
 After any already-running safe local read, the list loads automatically (up to 12 seconds of waiting), including on a freshly opened tab. Inspecting the selected module and confirming checkout remain separate actions; conflicting writes and network operations are not queued.
 
-**… → Подмодули** (leftmost ellipsis → Submodules) lists direct gitlinks from HEAD and the index, including mismatches and conflict stages. Select a row and click **Проверить выбранный** (Inspect selected); only the selected module is checked, showing its own HEAD and the pinned stage-0 OID. **Открыть** opens the exact already initialized module in a separate tab. **Перейти к закреплённому коммиту** (Check out pinned commit) explicitly checks out a clean module to the exact local commit from the superproject's index, provided the object exists and the previous detached commit is retained by a named ref. The superproject index/HEAD and neighboring modules are preserved. No initialization, fetching, recursion or staging of the parent gitlink. Uninitialized, dirty, nested, conflicted or uncertain modules require inspection.
+**… → Submodules** (leftmost ellipsis) lists direct gitlinks from HEAD and the index, including mismatches and conflict stages. Select a row and click **Inspect selected**; only the selected module is checked, showing its own HEAD and the pinned stage-0 OID. **Open** opens the exact already initialized module in a separate tab. **Check out pinned commit** explicitly checks out a clean module to the exact local commit from the superproject's index, provided the object exists and the previous detached commit is retained by a named ref. The superproject index/HEAD and neighboring modules are preserved. No initialization, fetching, recursion or staging of the parent gitlink. Uninitialized, dirty, nested, conflicted or uncertain modules require inspection.
 
 ### Git Config
 
-**… → Git Config** shows common-local configuration and actual effective values separately, including inheritance/overrides in linked trees. Only diff.context (0–99) and log.date (short, iso, iso-strict, relative) are editable. Select the key and value, choose Add/Change or **Снять локальное значение** (Unset local value), and confirm the common scope. Unsetting returns to inheritance; another effective override can remain. Duplicate, empty or unsupported local values, a stale snapshot or config.lock block writes. Other keys, refs, index and working files are preserved. Affected common-directory views reread their state. The **Имя и email (Git Identity)…** button opens the existing Identity dialog.
+**… → Git Config** shows common-local configuration and actual effective values separately, including inheritance/overrides in linked trees. Only diff.context (0–99) and log.date (short, iso, iso-strict, relative) are editable. Select the key and value, choose Add/Change or **Unset local value**, and confirm the common scope. Unsetting returns to inheritance; another effective override can remain. Duplicate, empty or unsupported local values, a stale snapshot or config.lock block writes. Other keys, refs, index and working files are preserved. Affected common-directory views reread their state. The **Name and email (Git Identity)…** button opens the existing Identity dialog.
 
 ### Root .gitignore editor
 
-**… → Редактор .gitignore** edits only the active tree's root file. If absent, enter the rules and explicitly click **Создать .gitignore** (Create .gitignore); otherwise click Save. Ordinary UTF-8 and UTF-8 BOM, original line endings and trailing newline are preserved; up to 256 KiB and 10,000 lines. Saving never stages the file. Enter a relative path and click **Проверить путь** (Check path): the result uses saved rules, showing tracked paths, negative-rule inclusion or no matching rule separately. If another process changed/created the file, the write is refused and your draft remains; reread explicitly. Nested ignore files, links and arbitrary files are not edited.
+**… → .gitignore editor** edits only the active tree's root file. If absent, enter the rules and explicitly click **Create .gitignore**; otherwise click Save. Ordinary UTF-8 and UTF-8 BOM, original line endings and trailing newline are preserved; up to 256 KiB and 10,000 lines. Saving never stages the file. Enter a relative path and click **Check path**: the result uses saved rules, showing tracked paths, negative-rule inclusion or no matching rule separately. If another process changed/created the file, the write is refused and your draft remains; reread explicitly. Nested ignore files, links and arbitrary files are not edited.
 
 ### Git LFS
 
-**… → Git LFS** shows locally indexed paths with the filter=lfs attribute, payload SHA-256, size, state and the separate client's version. Browsing does not require the LFS client; the writer was verified with LFS 3.8.1. Select a file and click **Проверить выбранный файл** (Inspect selected file): the pointer, cache and current context are checked without downloading. If the canonical unchanged pointer and standard local cache are proven, **Восстановить из локального LFS** (Restore from local LFS) confirms and verifies payload SHA-256 and size up to 256 MiB before replacing only that file. Index, HEAD, neighbors and cache stay unchanged. A corrupt hash, unsupported pointer, missing client/cache, custom/linked checkout or changed context allows overview only. The app does not install LFS, stage, fetch/push/track or invoke native LFS checkout. Inspect changes manually before later Git operations; the external filter is not invoked by automatic local refresh.
+**… → Git LFS** shows locally indexed paths with the filter=lfs attribute, payload SHA-256, size, state and the separate client's version. Browsing does not require the LFS client; the writer was verified with LFS 3.8.1. Select a file and click **Inspect selected file**: the pointer, cache and current context are checked without downloading. If the canonical unchanged pointer and standard local cache are proven, **Restore from local LFS** confirms and verifies payload SHA-256 and size up to 256 MiB before replacing only that file. Index, HEAD, neighbors and cache stay unchanged. A corrupt hash, unsupported pointer, missing client/cache, custom/linked checkout or changed context allows overview only. The app does not install LFS, stage, fetch/push/track or invoke native LFS checkout. Inspect changes manually before later Git operations; the external filter is not invoked by automatic local refresh.
 
 ### Favorite repositories
 
@@ -162,33 +166,33 @@ Search, comparison and file history use overlay cards; full-size Diff closes wit
 
 If moving a branch makes a commit disappear from the graph, you can look it up among the previous positions of HEAD.
 
-1. Right-click a **blank area of the graph** and choose **Журнал HEAD** (HEAD reflog). Entries appear newest first. Choose **Ещё 100** for older entries. Each timestamp records the movement of HEAD, not when the commit was created.
-2. Select an entry. **Копировать полный OID** copies the full commit ID. To keep a reference to the commit, choose **Восстановить в новой ветке…** (recover in a new branch) and enter an unused name.
+1. Right-click a **blank area of the graph** and choose **HEAD reflog**. Entries appear newest first. Choose **100 more** for older entries. Each timestamp records the movement of HEAD, not when the commit was created.
+2. Select an entry. **Copy full OID** copies the full commit ID. To keep a reference to the commit, choose **Recover in a new branch…** and enter an unused name.
 3. Check the branch name and full commit ID before confirming. The new branch appears in the branches panel. HEAD, the index and your working files stay unchanged; detached HEAD stays detached.
 
-Reflog entries can expire. If Git reports **Коммит больше недоступен** (commit no longer available), that entry cannot be used to recover the commit. The reflog does not restore uncommitted changes.
+Reflog entries can expire. If Git reports **Commit no longer available**, that entry cannot be used to recover the commit. The reflog does not restore uncommitted changes.
 
 ### Reset the current branch
 
-Right-click the **target commit** and choose **Сбросить текущую ветку сюда…**. Check the branch, both full OIDs and separate staged, unstaged and untracked lists. Choose a mode explicitly:
+Right-click the **target commit** and choose **Reset current branch here…**. Check the branch, both full OIDs and separate staged, unstaged and untracked lists. Choose a mode explicitly:
 
 - **Soft:** move the branch only; index and working files stay unchanged. Disabled when the target is already HEAD.
 - **Mixed:** move the branch and replace the index with the target tree; keep working files.
-- **Hard:** replace working files as well. Obstructing untracked **and ignored** files can be lost. Type exactly `HARD`, click **Подтвердить…** and confirm the target. Submodule worktrees are not reset; an ambiguous scope is refused before writing.
+- **Hard:** replace working files as well. Obstructing untracked **and ignored** files can be lost. Type exactly `HARD`, click **Confirm…** and confirm the target. Submodule worktrees are not reset; an ambiguous scope is refused before writing.
 
 Mixed and Hard can discard changes even at the current HEAD. Reflog can recover commit references, **not** uncommitted changes. A change to confirmed data requires a new preview and confirmation, including typing HARD again. Refresh the repository after a failed state reload before retrying.
 
 ### Rebase the current branch
 
-Right-click a **different local branch** in the branches panel and select **Перебазировать текущую на эту…**. The **current** branch is replayed; the selected branch is the base and is not moved. Save changes and remove untracked files from the worktree first. No automatic stash is used.
+Right-click a **different local branch** in the branches panel and select **Rebase current onto this…**. The **current** branch is replayed; the selected branch is the base and is not moved. Save changes and remove untracked files from the worktree first. No automatic stash is used.
 
-Review the direction and both full OIDs, then select **Перебазировать**. A fast-forward moves only the current branch; otherwise commits get new IDs, equivalent changes may be skipped and merges may be linearized. **Перенос не требуется** means the base is already contained in the current history. Changed tips require fresh confirmation. On a conflict, use the Git operation window to resolve and Continue, deliberately Skip, or Abort. Do not start the rebase again. Nothing is pushed.
+Review the direction and both full OIDs, then select **Rebase**. A fast-forward moves only the current branch; otherwise commits get new IDs, equivalent changes may be skipped and merges may be linearized. **No rebase needed** means the base is already contained in the current history. Changed tips require fresh confirmation. On a conflict, use the Git operation window to resolve and Continue, deliberately Skip, or Abort. Do not start the rebase again. Nothing is pushed.
 
 ### Push with an explicit lease
 
-Right-click the **current local branch** and choose **Принудительно отправить с проверкой…**. This is separate from ordinary Push. It needs one unambiguous upstream, an existing tracking ref and a single push destination. For a fresh view, manually Fetch, review history, then open a **new preview**. This action never fetches for you. If the separate automatic Fetch is enabled, a changed tracking ref invalidates an old lease confirmation; the expected OID is never silently updated.
+Right-click the **current local branch** and choose **Force push with lease…**. This is separate from ordinary Push. It needs one unambiguous upstream, an existing tracking ref and a single push destination. For a fresh view, manually Fetch, review history, then open a **new preview**. This action never fetches for you. If the separate automatic Fetch is enabled, a changed tracking ref invalidates an old lease confirmation; the expected OID is never silently updated.
 
-Check the remote, destination branch, full source OID and expected remote OID (from the local tracking ref, not a live server query). Rewriting the branch can remove other people's commits from its history. Type the **exact destination branch name**, including case and slashes, then choose **Отправить с проверкой**. Changed HEAD, tracking ref or configuration invalidates the confirmation. On rejection review history; after a disconnect the outcome is unknown, so check the remote before considering a retry.
+Check the remote, destination branch, full source OID and expected remote OID (from the local tracking ref, not a live server query). Rewriting the branch can remove other people's commits from its history. Type the **exact destination branch name**, including case and slashes, then choose **Push with lease**. Changed HEAD, tracking ref or configuration invalidates the confirmation. On rejection review history; after a disconnect the outcome is unknown, so check the remote before considering a retry.
 
 “Remote branch already at this commit; nothing sent” **does not prove** the old expectation was correct: someone else may have pushed the same OID. Other refs and local tags are not sent.
 
@@ -200,12 +204,12 @@ Root commits compare against an empty tree, merges against their first parent, a
 
 ### Side-by-side historical diff
 
-In a historical diff, click **"Side by side" (Рядом)**. The left side is the
+In a historical diff, click **Side by side**. The left side is the
 base (first parent, empty tree for a real root, or comparison point A); the right
 side is the selected result or B. Headers state paths and OIDs. Line numbers are
 independent, additions and deletions aligned in blocks, with signs and colors.
 Vertical scrolling is synchronized; horizontal scrolling is independent.
-**"Unified" (Единый)** returns to the original text. Switching does not run Git
+**Unified** returns to the original text. Switching does not run Git
 again. Working-tree diff and Partial Stage retain unified mode. Binary, pure
 rename/copy without text hunks, ambiguous or truncated diffs and over 20,000
 row pairs disable side-by-side with an explanation. A missing physical first
@@ -213,13 +217,12 @@ parent in a shallow repository is not treated as a root.
 
 ### Commit tree, file and Blame
 
-1. Right-click a graph commit → **"Commit tree…" (Дерево коммита…)**. The window
+1. Right-click a graph commit → **Commit tree…**. The window
    is pinned to its OID; changing graph selection does not change the snapshot.
    Expand a folder to load its immediate children. Re-expanding uses saved data;
    lists are displayed in batches of 200, with at most 10,000 children per level.
 2. Select a regular file and click **"Open"** (or Enter). Unchanged files are
-   present too. From a changed-file context menu choose **"Open file in commit"
-   (Открыть файл в коммите)**; renames/copies use the new path, and a deleted
+   present too. From a changed-file context menu choose **"Open file in commit"**; renames/copies use the new path, and a deleted
    path is unavailable in this snapshot.
 3. The file window shows OID, path, line numbers and UTF-8 content. **"Copy text"**
    copies all available text; you can also select rows and press Ctrl+C. Content cannot be
@@ -227,8 +230,7 @@ parent in a shallow repository is not treated as a root.
    larger, binary, invalid encoding or unavailable objects show a reason.
    Symlinks show link-object text only; gitlinks show the submodule OID, without
    following paths on disk or opening the submodule.
-4. For nonempty regular text up to 10,000 lines, click **"Who changed the lines"
-   (Кто изменил строки)**. Each row shows attributed commit OID, author and
+4. For nonempty regular text up to 10,000 lines, click **"Who changed the lines"**. Each row shows attributed commit OID, author and
    author date. The window stays the same size and position; scroll the table
    horizontally to see columns that do not fit. Select a row → **"Show on graph"**. The app loads more local
    history as needed and selects the commit; if unavailable, the viewer remains
@@ -249,7 +251,7 @@ The magnifying-glass **Search commits** control is on the right of the History/C
 It opens a non-modal search window over the workspace; `Esc` closes it.
 
 - For a basic search enter a literal substring of the full message (subject/body)
-  and click **"Find" (Найти)** or press Enter. Click **"Filters" (Фильтры)** to add
+  and click **Find** or press Enter. Click **Filters** to add
   author name/email, **"From" / "To"** dates (committer time, computer's local
   timezone, inclusive days) and one local or remote-tracking branch. Any nonempty
   combination is allowed; conditions are ANDed. Author and committer dates may
@@ -267,7 +269,7 @@ It opens a non-modal search window over the workspace; `Esc` closes it.
 - Results are paginated by 100. **"Load more"** adds the next page. **"Show on graph"**
   (or Enter on a result) loads more history and selects the commit. A new search,
   reset, Refresh or repository change cancels pending navigation.
-- **"Reset" (Сбросить)** clears filters, results and the pending query. Main-window
+- **Reset** clears filters, results and the pending query. Main-window
   **"Refresh"** clears results; run a new search against the updated refs. Fields
   are preserved when closing and reopening the overlay within the session.
 
@@ -292,7 +294,7 @@ repository is closed or changed.
 ### Comparing branch tips
 
 1. Right-click a local or remote-tracking branch in the left panel → **"Compare
-   branches…" (Сравнить ветки…)**. This branch is A; choose B by its full
+   branches…"**. This branch is A; choose B by its full
    `refs/heads/…` or `refs/remotes/…` name. Symbolic aliases such as `origin/HEAD`
    are excluded. Click **"Swap A and B"** if needed.
 2. Click **"Compare"**. The overlay displays both names and fixed OIDs, summary
@@ -302,8 +304,8 @@ repository is closed or changed.
    If a branch moves while the comparison is open, its file diffs continue
    using the fixed OIDs. **"Repeat comparison"** resolves both tips again.
    If a ref has disappeared, refresh the branch list and choose a current ref.
-   **"Close comparison" (Закрыть сравнение)** returns to the branches panel. To return
-   to the start screen, click **"Close" (Закрыть)** in the repository toolbar.
+   **Close comparison** returns to the branches panel. To return
+   to the start screen, click **Close** in the repository toolbar.
 4. At most 10,000 files, no partial result; binary counts are dashes. The operation
    does not checkout, fetch, merge or write to the repository.
 
@@ -328,9 +330,9 @@ followed (`--follow`); copies (`C`) do not continue the chain.
 
 The panel shows two lists:
 
-- **Unstaged (Вне индекса)** — working directory changes not yet added to the index (including untracked
+- **Unstaged** — working directory changes not yet added to the index (including untracked
   files and conflicting files marked "conflict");
-- **Staged (В индексе)** — changes already added to the index.
+- **Staged** — changes already added to the index.
 
 A single file can be in both lists: for example, the file was added to the index and then
 modified again.
@@ -442,24 +444,22 @@ in Git and refresh Changes when finished.
 
 ### Built-in conflict editor
 
-In the Git operation window select an unmerged path and click **"Edit conflict…"**
-(«Редактировать конфликт…»). On the left inspect the three read-only index stages
+In the Git operation window select an unmerged path and click **"Edit conflict…"**. On the left inspect the three read-only index stages
 (Base, stage 2, stage 3); on the right, the actual working file, including your
 existing edits. For Merge, stage 2 is the current branch and stage 3 is the incoming
 branch. During Rebase, stage 2 is the already reconstructed new base and stage 3 is
 the commit being replayed.
 
-1. Edit the result on the right or use **Insert current stage** («Вставить открытую стадию»);
+1. Edit the result on the right or use **Insert displayed stage**;
    undo is available. The working file's format is retained (UTF-8, BOM, LF/CRLF,
    terminal newline), not the copied stage's format.
-2. **Save file** («Сохранить файл») writes only the working file, not the index or HEAD.
+2. **Save file** writes only the working file, not the index or HEAD.
    If conflict marker lines remain, confirmation is required.
 3. Close the editor, check the result, then separately click **Mark as resolved**.
    Only this action removes the unmerged index stages. Choose Continue or Abort
    after the applicable checks.
 4. If an external process changes the file, index, physical path, permissions or
-   operation, Save is refused. Your draft remains; copy it if needed. **Reload**
-   («Перечитать») replaces a draft only after confirmation and successful re-read.
+   operation, Save is refused. Your draft remains; copy it if needed. **Reload** replaces a draft only after confirmation and successful re-read.
    When a Windows replacement outcome is uncertain, do not repeat it or delete
    the named backup; compare the source and .bak/.tmp manually.
 
@@ -473,23 +473,22 @@ file viewers, Blame and Diff remain read-only.
 
 Use a checked-out local branch with a clean index and working tree. Right-click
 an older base commit in the graph: the base itself is not rewritten. Select
-**"Interactively rewrite commits after this…"** (Russian UI: «Интерактивно переписать
-коммиты после этого…»). The preview shows 1–100 subsequent linear commits from
+**Interactively rewrite commits after this…**. The preview shows 1–100 subsequent linear commits from
 oldest to newest, their original order and full OIDs.
 
-1. Select a row; use **Up / Down** («Выше» / «Ниже») to change the order and
-   **Keep / Drop** («Оставить / исключить») for Pick/Drop. The first kept commit
+1. Select a row; use **Move up / Move down** to change the order and
+   **Pick / Drop** to retain or exclude a commit. The first kept commit
    must be Pick.
 2. **Squash** combines a row's changes into the previous retained group and
    requires approval of the resulting message. **Fixup** combines changes without
    adding that row's message. A Pick/Fixup-only group keeps the first commit's
    original message when native Git can guarantee its exactness; a Drop is not
    part of a group.
-3. Open **Group message…** («Сообщение группы…»), inspect the members and message.
+3. Open **Group message…**, inspect the members and message.
    For Squash, you can use the proposed text or the anchor's exact original text.
    Confirm each Squash group's message (UTF-8/LF, up to 64 KiB; whitespace, blank
    lines and literal `#` are preserved). Changing members or their order invalidates
-   the approval. **Rewrite** («Переписать») is disabled until all required messages
+   the approval. **Rewrite** is disabled until all required messages
    are confirmed.
 4. Review the final order, click **Rewrite** and confirm the new OIDs. A separate
    warning is shown when source commits are reachable from remote-tracking refs.
@@ -509,14 +508,13 @@ editing service markers. Edit/reword/exec, merge topology and `--onto` are out o
 
 ### Manual Git Bisect
 
-1. Right-click the proposed bad commit in the graph and choose **"Find problematic
-   commit (Bisect)…"** («Поиск проблемного коммита (Bisect)…»). Separately select full
+1. Right-click the proposed bad commit in the graph and choose **Find bad commit (Bisect)…**. Separately select full
    known-good and known-bad OIDs from the loaded graph; good must be a common
    ancestor of affected candidates. Point A is unchanged. Check the range.
 2. Review the saved local branch and original full OID, clean index and working
-   tree. Click **Start Bisect** («Начать Bisect») and confirm. Git may actually
+   tree. Click **Start Bisect** and confirm. Git may actually
    check out commits in detached HEAD. The app does not run programs or tests.
-3. In Changes open **"Bisect…"** («Поиск (Bisect)…»). Evaluate the displayed checkout
+3. In Changes open **Bisect…**. Evaluate the displayed checkout
    yourself; choose **Works (good)**, **Does not work (bad)** or **Cannot test
    (skip)** and confirm that exact OID. Git may switch to the next candidate.
    Save any manual evaluation edits yourself, restore a clean tree and refresh.
@@ -527,7 +525,7 @@ editing service markers. Edit/reword/exec, merge topology and `--onto` are out o
    first-bad OIDs are shown (up to 100 on screen; beyond 1000 the proof limit is
    reported rather than silently truncating a result). A large initial range is
    not an ambiguous result by itself.
-5. Click **Finish Bisect** («Завершить Bisect») and confirm the return, including
+5. Click **Finish Bisect** and confirm the return, including
    when abandoning a search before finding the result. Git returns to the saved
    branch only if the original ref and OID are unchanged and the tree and checkout
    are safe. Git 2.23 can natively finish an immediately unique search; the result
@@ -673,7 +671,7 @@ there is no automatic rollback.
 ### Automatic Fetch
 
 This is off by default. In the active tab open **"…" → "Settings…" → General**. Enable
-**"Automatically retrieve updates (Fetch)"** (Автоматически получать обновления (Fetch)), choose a
+**Automatically fetch updates**, choose a
 configured remote and an interval of **5, 15, 30 or 60 minutes** (15 by default).
 Click **"Save"**, wait for the local destination check, and separately confirm the
 possible network access and tracking-ref changes. The switch is unavailable without a configured remote. Turning it off hides the Remote and interval fields, keeping their draft values.
@@ -699,7 +697,7 @@ directory, remote, URL or significant config requires new consent.
 
 A network error, authentication requirement or timeout pauses automatic Fetch
 without retrying or opening login windows. Inspect the result, use manual Fetch
-if necessary, then choose **"Resume" → "Save"** (Возобновить → Сохранить) in that
+if necessary, then choose **Resume → Save** in that
 tab's settings. A changed destination requires separate new confirmation. Turn the switch off and save to turn it off. After an ambiguous error, tracking refs are
 re-read; an atomic rollback is not promised.
 

@@ -1,4 +1,5 @@
 """Header-aligned actions for the *current* validated partial-diff snapshot."""
+from git_visualizer.localization import tr
 from bisect import bisect_left, bisect_right
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QTimer
@@ -76,8 +77,8 @@ class InlineHunks(QObject):
                 self.buttons.append(button)
             button = self.buttons[i]
             button.setProperty("hunkIndex",index)
-            button.setAccessibleName(f"{self.panel.action_text}: фрагмент {index+1}")
-            button.setText("Убрать фрагмент" if self.panel.staged else "Добавить фрагмент")
+            button.setAccessibleName(tr('{0}: фрагмент {1}', self.panel.action_text, index + 1))
+            button.setText(tr('Убрать фрагмент') if self.panel.staged else tr('Добавить фрагмент'))
             button.setToolTip(self.panel.action_text)
             button.setEnabled(self.panel.combo.isEnabled() and not self.panel.is_running)
             button.adjustSize()

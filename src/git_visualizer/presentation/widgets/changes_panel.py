@@ -31,6 +31,7 @@ Stash — вкладка внутри этой же панели (решение
 """
 
 from __future__ import annotations
+from git_visualizer.localization import tr, translated_static
 
 from git_visualizer.presentation.theme import colors, toned_style
 from git_visualizer.presentation.widgets.shimmer_label import ShimmerLabel
@@ -123,7 +124,7 @@ class _FileSection(QWidget):
         self.setAccessibleName(title)
 
     def set_conflicts(self, count):
-        self.conflicts_label.setText(f"Конфликты: {count}" if count else "")
+        self.conflicts_label.setText(tr('Конфликты: {0}', count) if count else "")
         self.conflicts_label.setVisible(bool(count))
 
 
@@ -183,40 +184,39 @@ class ChangesPanel(QWidget):
         self._operation_state: GitOperationState | None = None
         self._conflicted_files: tuple[ChangedFile, ...] = ()
 
-        self.status_label = ShimmerLabel(_NOT_LOADED_TEXT)
+        self.status_label = ShimmerLabel(tr(_NOT_LOADED_TEXT))
         self.status_label.setObjectName("changes_status")
         toned_style(self.status_label, "color: #64748b;")
         self.status_label.setWordWrap(True)
 
-        self.refresh_button = QPushButton("Обновить", self)
+        self.refresh_button = QPushButton(tr('Обновить'), self)
         self.refresh_button.setObjectName("changes_refresh_button")
-        self.refresh_button.setToolTip("Запросить состояние рабочей директории заново")
+        self.refresh_button.setToolTip(tr('Запросить состояние рабочей директории заново'))
         self.refresh_button.clicked.connect(self.refresh_requested)
 
         self.diff_button = QPushButton("Diff", self)
         self.diff_button.setObjectName("changes_diff_button")
         self.diff_button.setToolTip(
-            "Открыть diff выбранного файла (клик по файлу только выбирает его; "
-            "при выделении нескольких файлов Diff недоступен)"
+            tr('Открыть diff выбранного файла (клик по файлу только выбирает его; при выделении нескольких файлов Diff недоступен)')
         )
         self.diff_button.clicked.connect(self._request_diff_selected)
 
         self.discard_button = QPushButton(_DISCARD_TEXT, self)
         self.discard_button.setObjectName("changes_discard_button")
-        self.discard_button.setToolTip(_DISCARD_TOOLTIP)
+        self.discard_button.setToolTip(tr(_DISCARD_TOOLTIP))
         self.discard_button.clicked.connect(self._write_request(self._request_discard_selected))
 
         self.message_edit = QPlainTextEdit(self)
         self.message_edit.setObjectName("changes_commit_message")
-        self.message_edit.setPlaceholderText("Сообщение коммита")
-        self.message_edit.setAccessibleName("Сообщение коммита")
+        self.message_edit.setPlaceholderText(tr('Сообщение коммита'))
+        self.message_edit.setAccessibleName(tr('Сообщение коммита'))
         self.message_edit.setMaximumHeight(78)
-        self.commit_button = QPushButton("Создать коммит", self)
+        self.commit_button = QPushButton(tr('Создать коммит'), self)
         self.commit_button.setProperty("primary", True)
         self.commit_button.setObjectName("changes_commit_button")
         self.commit_button.clicked.connect(self._write_request(self._request_commit))
 
-        self.operation_button = QPushButton("Операция Git…", self)
+        self.operation_button = QPushButton(tr('Операция Git…'), self)
         self.operation_button.setObjectName("changes_operation_button")
         self.operation_button.clicked.connect(self.operation_dialog_requested)
         self.operation_button.hide()
@@ -227,13 +227,13 @@ class ChangesPanel(QWidget):
         overflow.setIconSize(QSize(19, 19))
         overflow.setFixedSize(34, 30)
         overflow.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        overflow.setToolTip("Другие действия с изменениями")
-        overflow.setAccessibleName("Другие действия с изменениями")
+        overflow.setToolTip(tr('Другие действия с изменениями'))
+        overflow.setAccessibleName(tr('Другие действия с изменениями'))
         overflow.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         menu = ActionMenu(overflow)
         listed = (self.diff_button, self.discard_button, self.refresh_button)
         items = [menu.command(label, button.click, glyph=glyph, danger=(button is self.discard_button))
-                 for button, label, glyph in zip(listed, ("Открыть diff", "Отменить изменения…", "Обновить список"),
+                 for button, label, glyph in zip(listed, (tr('Открыть diff'), tr('Отменить изменения…'), tr('Обновить список')),
                                                 ("diff", "trash", "refresh"))]
         def sync_menu():
             for button, action in zip(listed, items):
@@ -251,16 +251,16 @@ class ChangesPanel(QWidget):
         ) = self._make_section(
             "Unstaged",
             "unstaged_changes_group",
-            _UNSTAGED_HINT,
+            tr(_UNSTAGED_HINT),
             primary_text="Stage",
             primary_object_name="changes_stage_button",
             primary_tooltip=(
-                "Добавить выделенные файлы в индекс (конфликты пропускаются)"
+                tr('Добавить выделенные файлы в индекс (конфликты пропускаются)')
             ),
             primary_slot=self._request_stage_selected,
             bulk_text="Stage All",
             bulk_object_name="changes_stage_all_button",
-            bulk_tooltip="Добавить в индекс все изменения (конфликты пропускаются)",
+            bulk_tooltip=tr('Добавить в индекс все изменения (конфликты пропускаются)'),
             bulk_slot=self._request_stage_all,
         )
         (
@@ -271,19 +271,17 @@ class ChangesPanel(QWidget):
         ) = self._make_section(
             "Staged",
             "staged_changes_group",
-            _STAGED_HINT,
+            tr(_STAGED_HINT),
             primary_text="Unstage",
             primary_object_name="changes_unstage_button",
             primary_tooltip=(
-                "Убрать выделенные файлы из индекса, сохранив изменения "
-                "рабочей директории"
+                tr('Убрать выделенные файлы из индекса, сохранив изменения рабочей директории')
             ),
             primary_slot=self._request_unstage_selected,
             bulk_text="Unstage All",
             bulk_object_name="changes_unstage_all_button",
             bulk_tooltip=(
-                "Убрать из индекса все файлы, сохранив изменения "
-                "рабочей директории"
+                tr('Убрать из индекса все файлы, сохранив изменения рабочей директории')
             ),
             bulk_slot=self._request_unstage_all,
         )
@@ -318,7 +316,7 @@ class ChangesPanel(QWidget):
         left_layout.addWidget(self.status_label)
         left_layout.addWidget(self.splitter,1)
         left_layout.addStretch(0)
-        label = QLabel("Сообщение коммита", left)
+        label = QLabel(tr('Сообщение коммита'), left)
         label.setBuddy(self.message_edit)
         left_layout.addWidget(label)
         left_layout.addWidget(self.message_edit)
@@ -328,7 +326,7 @@ class ChangesPanel(QWidget):
         self.preview.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         right_layout = QVBoxLayout(self.preview)
         right_layout.setContentsMargins(0,0,0,0)
-        self.preview_hint = QLabel("Выберите файл, чтобы увидеть изменения.", self.preview)
+        self.preview_hint = QLabel(tr('Выберите файл, чтобы увидеть изменения.'), self.preview)
         self.preview_hint.setWordWrap(True)
         toned_style(self.preview_hint, "color: #64748b;")
         self.preview_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -355,7 +353,7 @@ class ChangesPanel(QWidget):
         corner_layout.addWidget(self.more_actions)
         self.tabs.setCornerWidget(corner, Qt.Corner.TopRightCorner)
         self.operation_button.hide()
-        self.tabs.addTab(self.changes_page, "Файлы")
+        self.tabs.addTab(self.changes_page, tr('Файлы'))
         self._stash_tab_index = self.tabs.addTab(self.stash_panel, "Stash")
         self.tabs.currentChanged.connect(self._on_tab_changed)
 
@@ -402,13 +400,13 @@ class ChangesPanel(QWidget):
         self._reset_files()
         self._loaded = False
         self._busy = False
-        self._replace_tree(self.unstaged_tree, (), staged=False, text=_LOADING_TEXT)
-        self._replace_tree(self.staged_tree, (), staged=True, text=_LOADING_TEXT)
+        self._replace_tree(self.unstaged_tree, (), staged=False, text=tr(_LOADING_TEXT))
+        self._replace_tree(self.staged_tree, (), staged=True, text=tr(_LOADING_TEXT))
         self._update_group_titles(loaded=False)
         self._update_action_buttons()
         self._status_important = True
         toned_style(self.status_label, "color: #64748b;")
-        self.status_label.start_loading(_LOADING_TEXT,"Читаем изменения","Ждём ответ Git")
+        self.status_label.start_loading(tr(_LOADING_TEXT),tr('Читаем изменения'),tr('Ждём ответ Git'))
         self._sync_status_visibility()
         self.refresh_button.setEnabled(False)
 
@@ -435,13 +433,13 @@ class ChangesPanel(QWidget):
             self.unstaged_tree,
             self._unstaged_files,
             staged=False,
-            text="Нет незакоммиченных изменений",
+            text=tr('Нет незакоммиченных изменений'),
         )
         self._replace_tree(
             self.staged_tree,
             self._staged_files,
             staged=True,
-            text="Нет файлов в индексе",
+            text=tr('Нет файлов в индексе'),
         )
         if preserve_selection and prior[0] is not None:
             current, files, staged = prior
@@ -473,10 +471,10 @@ class ChangesPanel(QWidget):
         self._loaded = False
         self._busy = False
         self._replace_tree(
-            self.unstaged_tree, (), staged=False, text="Не удалось загрузить"
+            self.unstaged_tree, (), staged=False, text=tr('Не удалось загрузить')
         )
         self._replace_tree(
-            self.staged_tree, (), staged=True, text="Не удалось загрузить"
+            self.staged_tree, (), staged=True, text=tr('Не удалось загрузить')
         )
         self._update_group_titles(loaded=False)
         self._update_action_buttons()
@@ -491,7 +489,7 @@ class ChangesPanel(QWidget):
         self._busy = busy
         if busy and self._loaded and self._operation_state is None and (
                 self.status_label.text()==_summary_text(self._unstaged_files,self._staged_files)):
-            self.status_label.start_loading(self.status_label.text(),"Выполняем операцию","Ожидаем завершения")
+            self.status_label.start_loading(self.status_label.text(),tr('Выполняем операцию'),tr('Ожидаем завершения'))
         elif not busy and self._loaded:
             self.status_label.stop_loading()
         self._sync_status_visibility()
@@ -504,7 +502,7 @@ class ChangesPanel(QWidget):
             self.status_label.stop_loading()
             count = len(state.conflicted_paths)
             self.operation_button.setText(
-                "Поиск (Bisect)…" if state.bisect else f"Конфликты ({count})…" if count else "Операция Git…"
+                tr('Поиск (Bisect)…') if state.bisect else tr('Конфликты ({0})…', count) if count else tr('Операция Git…')
             )
         self.operation_button.setVisible(state is not None)
         self.stash_panel.set_operation_blocked(state is not None)
@@ -558,14 +556,14 @@ class ChangesPanel(QWidget):
         self._busy = False
         self.set_operation_state(None)
         self._replace_tree(
-            self.unstaged_tree, (), staged=False, text=_NOT_LOADED_TEXT
+            self.unstaged_tree, (), staged=False, text=tr(_NOT_LOADED_TEXT)
         )
-        self._replace_tree(self.staged_tree, (), staged=True, text=_NOT_LOADED_TEXT)
+        self._replace_tree(self.staged_tree, (), staged=True, text=tr(_NOT_LOADED_TEXT))
         self._update_group_titles(loaded=False)
         self._update_action_buttons()
         self._status_important = False
         toned_style(self.status_label, "color: #64748b;")
-        self.status_label.setText(_NOT_LOADED_TEXT)
+        self.status_label.setText(tr(_NOT_LOADED_TEXT))
         self._sync_status_visibility()
         self.refresh_button.setEnabled(True)
         self.stash_panel.clear()
@@ -678,7 +676,7 @@ class ChangesPanel(QWidget):
         """Изменения загружены, и их нет."""
         return (
             not self._changes
-            and self.status_label.text() == _CLEAN_TEXT
+            and self.status_label.text() == tr(_CLEAN_TEXT)
         )
 
     # --- внутренняя реализация ---
@@ -716,7 +714,7 @@ class ChangesPanel(QWidget):
 
         tree = QTreeWidget()
         tree.setObjectName(f"{object_name}_tree")
-        tree.setHeaderLabels(["Файл", "Статус"])
+        tree.setHeaderLabels([tr('Файл'), tr('Статус')])
         tree.setRootIsDecorated(False)
         tree.setUniformRowHeights(True)
         tree.setMinimumHeight(28)
@@ -827,12 +825,12 @@ class ChangesPanel(QWidget):
 
     def _update_group_titles(self, *, loaded: bool) -> None:
         if loaded:
-            self.unstaged_group.setTitle(f"Вне индекса ({len(self._unstaged_files)})")
-            self.staged_group.setTitle(f"В индексе ({len(self._staged_files)})")
+            self.unstaged_group.setTitle(tr('Вне индекса ({0})', len(self._unstaged_files)))
+            self.staged_group.setTitle(tr('В индексе ({0})', len(self._staged_files)))
             self.unstaged_group.set_conflicts(len(self._conflicted_files))
         else:
-            self.unstaged_group.setTitle("Вне индекса")
-            self.staged_group.setTitle("В индексе")
+            self.unstaged_group.setTitle(tr('Вне индекса'))
+            self.staged_group.setTitle(tr('В индексе'))
             self.unstaged_group.set_conflicts(0)
         self._fit_file_sections()
 
@@ -884,14 +882,14 @@ class ChangesPanel(QWidget):
     def _commit_tooltip(self) -> str:
         """Понятная причина, почему кнопка Commit недоступна."""
         if not self._loaded:
-            return "Коммит недоступен: изменения не загружены."
+            return tr('Коммит недоступен: изменения не загружены.')
         if self._busy:
-            return "Выполняется операция с индексом…"
+            return tr('Выполняется операция с индексом…')
         if operation_blocks_writes(self._operation_state):
-            return _OPERATION_BLOCKED_HINT
+            return tr(_OPERATION_BLOCKED_HINT)
         if not any(change.is_staged for change in self._changes):
-            return "Нет staged-изменений: добавьте файлы в индекс."
-        return "Создать коммит только из изменений в индексе."
+            return tr('Нет staged-изменений: добавьте файлы в индекс.')
+        return tr('Создать коммит только из изменений в индексе.')
 
     def _request_commit(self) -> None:
         if not self.commit_button.isEnabled():
@@ -1028,8 +1026,8 @@ def _summary_text(
     unstaged: Sequence[ChangedFile], staged: Sequence[ChangedFile]
 ) -> str:
     if not unstaged and not staged:
-        return _CLEAN_TEXT
-    return f"Вне индекса: {len(unstaged)} · В индексе: {len(staged)}"
+        return tr(_CLEAN_TEXT)
+    return tr('Вне индекса: {0} · В индексе: {1}', len(unstaged), len(staged))
 
 
 def _display_path(change: ChangedFile) -> str:
@@ -1040,23 +1038,23 @@ def _display_path(change: ChangedFile) -> str:
 
 def _change_label(change: ChangedFile, *, staged: bool) -> str:
     if change.is_conflicted:
-        return "конфликт"
+        return tr('конфликт')
     if change.is_untracked:
-        return "не отслеживается (папка)" if change.path.endswith("/") else "не отслеживается"
+        return tr('не отслеживается (папка)') if change.path.endswith("/") else tr('не отслеживается')
     change_type = change.staged_change if staged else change.unstaged_change
     if change_type is None:
         return ""
-    return _CHANGE_LABELS.get(change_type, change_type.value)
+    return tr(_CHANGE_LABELS.get(change_type, change_type.value))
 
 
 def _status_hint(change: ChangedFile, *, staged: bool) -> str:
     if change.is_conflicted:
-        return "Файл не согласован (unmerged): разрешите конфликт в Git"
+        return tr('Файл не согласован (unmerged): разрешите конфликт в Git')
     if change.is_untracked:
-        return "Git не отслеживает этот файл"
+        return tr('Git не отслеживает этот файл')
     if staged:
-        return "Изменение добавлено в индекс"
-    return "Изменение ещё не добавлено в индекс"
+        return tr('Изменение добавлено в индекс')
+    return tr('Изменение ещё не добавлено в индекс')
 
 
 def _status_color(change: ChangedFile, *, staged: bool) -> str:
@@ -1084,12 +1082,12 @@ def scope_summary(files: Sequence[ChangedFile], *, staged: bool) -> str:
         if category is not None:
             counts[category] = counts.get(category, 0) + 1
 
-    lines = [f"Всего файлов: {len(files)}"]
-    for _change_type, label in _SCOPE_CATEGORY_ORDER:
+    lines = [tr('Всего файлов: {0}', len(files))]
+    for _change_type, label in translated_static(_SCOPE_CATEGORY_ORDER):
         if counts.get(label):
             lines.append(f"• {label}: {counts[label]}")
-    if counts.get(_UNTRACKED_CATEGORY):
-        lines.append(f"• {_UNTRACKED_CATEGORY}: {counts[_UNTRACKED_CATEGORY]}")
+    if counts.get(tr(_UNTRACKED_CATEGORY)):
+        lines.append(f"• {tr(_UNTRACKED_CATEGORY)}: {counts[tr(_UNTRACKED_CATEGORY)]}")
     return "\n".join(lines)
 
 
@@ -1103,11 +1101,11 @@ def scope_details(files: Sequence[ChangedFile], *, staged: bool) -> str:
 
 def _scope_category(change: ChangedFile, *, staged: bool) -> str | None:
     if not staged and change.is_untracked:
-        return _UNTRACKED_CATEGORY
+        return tr(_UNTRACKED_CATEGORY)
     change_type = change.staged_change if staged else change.unstaged_change
     if change_type is None:
         return None
-    return dict(_SCOPE_CATEGORY_ORDER).get(change_type, change_type.value)
+    return dict(translated_static(_SCOPE_CATEGORY_ORDER)).get(change_type, change_type.value)
 
 
 # --- подтверждение необратимой отмены изменений ---
@@ -1147,52 +1145,46 @@ def discard_confirmation(
     if change.is_untracked:
         is_directory = change.path.endswith("/")
         display_path = change.path.removesuffix("/")
-        what = "каталог" if is_directory else "файл"
+        what = tr('каталог') if is_directory else tr('файл')
         removed = (
-            "Каталог и всё его содержимое будут удалены с диска безвозвратно."
+            tr('Каталог и всё его содержимое будут удалены с диска безвозвратно.')
             if is_directory
-            else "Файл будет удалён с диска безвозвратно."
+            else tr('Файл будет удалён с диска безвозвратно.')
         )
         return DiscardConfirmation(
-            title="Discard Changes — удаление",
-            question=f"Удалить неотслеживаемый {what} «{display_path}»?",
+            title=tr('Discard Changes — удаление'),
+            question=tr('Удалить неотслеживаемый {0} «{1}»?', what, display_path),
             warning=(
-                f"Операция необратима: Git не отслеживает этот {what}, поэтому "
-                "восстановить его из коммита невозможно. "
-                f"{removed} Убедитесь, что данные больше не нужны."
+                tr('Операция необратима: Git не отслеживает этот {0}, поэтому восстановить его из коммита невозможно. {1} Убедитесь, что данные больше не нужны.', what, removed)
             ),
-            details=f"Путь: {change.path}",
+            details=tr('Путь: {0}', change.path),
         )
 
     warning_lines = [
-        "Операция необратима: приложение не сможет восстановить отменённые "
-        "изменения."
+        tr('Операция необратима: приложение не сможет восстановить отменённые изменения.')
     ]
     if not has_head:
         warning_lines.append(
-            "В репозитории ещё нет коммитов: файл будет убран из индекса и "
-            "останется в рабочей директории как неотслеживаемый."
+            tr('В репозитории ещё нет коммитов: файл будет убран из индекса и останется в рабочей директории как неотслеживаемый.')
         )
     elif change.staged_change is FileChangeType.ADDED:
         warning_lines.append(
-            "Файла нет в последнем коммите: он будет удалён из индекса и рабочей "
-            "директории."
+            tr('Файла нет в последнем коммите: он будет удалён из индекса и рабочей директории.')
         )
     else:
         warning_lines.append(
-            "Все незакоммиченные изменения (в индексе и рабочей директории) будут "
-            "отменены: файл вернётся к состоянию последнего коммита (HEAD)."
+            tr('Все незакоммиченные изменения (в индексе и рабочей директории) будут отменены: файл вернётся к состоянию последнего коммита (HEAD).')
         )
-    details_lines = [f"Текущий путь: {change.path}"]
+    details_lines = [tr('Текущий путь: {0}', change.path)]
     if change.old_path:
-        details_lines.append(f"Прежний путь: {change.old_path}")
+        details_lines.append(tr('Прежний путь: {0}', change.old_path))
     details_lines.append(
-        "Git: git restore --source=HEAD --staged --worktree -- <путь>" if has_head
-        else "Git: git rm --cached --force -q -- <путь> (файл остаётся на диске)"
+        tr('Git: git restore --source=HEAD --staged --worktree -- <путь>') if has_head
+        else tr('Git: git rm --cached --force -q -- <путь> (файл остаётся на диске)')
     )
     return DiscardConfirmation(
         title="Discard Changes",
-        question=f"Отменить все незакоммиченные изменения файла «{_display_path(change)}»?",
+        question=tr('Отменить все незакоммиченные изменения файла «{0}»?', _display_path(change)),
         warning="\n\n".join(warning_lines),
         details="\n".join(details_lines),
     )
@@ -1210,36 +1202,29 @@ def _many_discard_confirmation(
     tracked = tuple(change for change in changes if not change.is_untracked)
     untracked = tuple(change for change in changes if change.is_untracked)
     warning_lines = [
-        "Операция необратима: приложение не сможет восстановить отменённые "
-        "изменения."
+        tr('Операция необратима: приложение не сможет восстановить отменённые изменения.')
     ]
     if tracked and not has_head:
         warning_lines.append(
-            "В репозитории ещё нет коммитов: отслеживаемые файлы будут убраны из "
-            "индекса и останутся в рабочей директории как неотслеживаемые."
+            tr('В репозитории ещё нет коммитов: отслеживаемые файлы будут убраны из индекса и останутся в рабочей директории как неотслеживаемые.')
         )
     if tracked and has_head:
         warning_lines.append(
-            f"Отслеживаемые файлы ({len(tracked)}): все незакоммиченные изменения "
-            "(в индексе и рабочей директории) будут отменены, файлы вернутся к "
-            "состоянию последнего коммита (HEAD). Файлов, которых нет в HEAD, "
-            "это тоже касается: они будут удалены."
+            tr('Отслеживаемые файлы ({0}): все незакоммиченные изменения (в индексе и рабочей директории) будут отменены, файлы вернутся к состоянию последнего коммита (HEAD). Файлов, которых нет в HEAD, это тоже касается: они будут удалены.', len(tracked))
         )
     if untracked:
         warning_lines.append(
-            f"Неотслеживаемые файлы и каталоги ({len(untracked)}): будут удалены "
-            "с диска безвозвратно — восстановить их из коммита невозможно."
+            tr('Неотслеживаемые файлы и каталоги ({0}): будут удалены с диска безвозвратно — восстановить их из коммита невозможно.', len(untracked))
         )
 
-    details_lines = [f"Всего файлов: {len(changes)}"]
+    details_lines = [tr('Всего файлов: {0}', len(changes))]
     for change in changes:
         if change.is_untracked:
-            action = "неотслеживаемый: файл будет удалён с диска"
+            action = tr('неотслеживаемый: файл будет удалён с диска')
         else:
             action = (
-                "изменения будут отменены (git restore --source=HEAD --staged --worktree -- путь)"
-                if has_head else "будет убран только из индекса; файл останется на диске "
-                "(git rm --cached --force -q -- путь)"
+                tr('изменения будут отменены (git restore --source=HEAD --staged --worktree -- путь)')
+                if has_head else tr('будет убран только из индекса; файл останется на диске (git rm --cached --force -q -- путь)')
             )
         details_lines.append(f"• {_display_path(change)} — {action}")
 
@@ -1249,8 +1234,7 @@ def _many_discard_confirmation(
             f"{_files_word(len(changes))}"
         ),
         question=(
-            f"Отменить все незакоммиченные изменения выбранных файлов "
-            f"({len(changes)})?"
+            tr('Отменить все незакоммиченные изменения выбранных файлов ({0})?', len(changes))
         ),
         warning="\n\n".join(warning_lines),
         details="\n".join(details_lines),
@@ -1260,7 +1244,7 @@ def _many_discard_confirmation(
 def _files_word(count: int) -> str:
     """Русская форма слова «файл» для заголовка подтверждения."""
     if count % 10 == 1 and count % 100 != 11:
-        return "файл"
+        return tr('файл')
     if count % 10 in (2, 3, 4) and count % 100 not in (12, 13, 14):
-        return "файла"
-    return "файлов"
+        return tr('файла')
+    return tr('файлов')

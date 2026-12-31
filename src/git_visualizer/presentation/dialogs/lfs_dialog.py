@@ -1,4 +1,5 @@
 """Bounded local LFS list and explicit per-file verification/restore."""
+from git_visualizer.localization import tr
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QAbstractItemView, QDialog, QHeaderView, QLabel, QMessageBox,
                               QPushButton,QTableWidget,QTableWidgetItem)
@@ -13,10 +14,10 @@ PAGE=100
 
 def explain_lfs_error(error):
     if isinstance(error, GitEnvironmentUnverified):
-        return "Среда запуска содержит неподтверждённые параметры Git. Для локальной проверки откройте приложение из обычного терминала; защита не отключается."
+        return tr('Среда запуска содержит неподтверждённые параметры Git. Для локальной проверки откройте приложение из обычного терминала; защита не отключается.')
     if isinstance(error, (ProtectedFileError, ValueError)):
         return str(error)
-    return "Безопасная локальная проверка не подтверждена."
+    return tr('Безопасная локальная проверка не подтверждена.')
 
 
 class LFSDialog(QDialog):
@@ -35,7 +36,7 @@ class LFSDialog(QDialog):
         self.setObjectName("lfs_dialog")
         self.resize(880,490)
         layout=large_dialog_layout(self)
-        self.client=QLabel("Проверка отдельного клиента…", self)
+        self.client=QLabel(tr('Проверка отдельного клиента…'), self)
         self.client.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.client)
         self.message=QLabel(self)
@@ -45,7 +46,7 @@ class LFSDialog(QDialog):
         self.table=QTableWidget(0,4,self)
         self.table.verticalHeader().hide()
         self.table.setShowGrid(False)
-        self.table.setHorizontalHeaderLabels(["Путь","SHA-256","Байты","Состояние"])
+        self.table.setHorizontalHeaderLabels([tr('Путь'),"SHA-256",tr('Байты'),tr('Состояние')])
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -55,13 +56,13 @@ class LFSDialog(QDialog):
         header.resizeSection(1,180)
         layout.addWidget(self.table,1)
         row=action_row()
-        self.refresh_button=QPushButton("Обновить список",self)
-        self.previous=QPushButton("Назад",self)
-        self.next=QPushButton("Ещё",self)
+        self.refresh_button=QPushButton(tr('Обновить список'),self)
+        self.previous=QPushButton(tr('Назад'),self)
+        self.next=QPushButton(tr('Ещё'),self)
         self.counter=QLabel(self)
-        self.inspect_button=QPushButton("Проверить выбранный файл",self)
-        self.restore_button=QPushButton("Восстановить из локального LFS",self)
-        self.cancel_button=QPushButton("Отменить запрос",self)
+        self.inspect_button=QPushButton(tr('Проверить выбранный файл'),self)
+        self.restore_button=QPushButton(tr('Восстановить из локального LFS'),self)
+        self.cancel_button=QPushButton(tr('Отменить запрос'),self)
         for w in (self.refresh_button,self.previous,self.next,self.counter,self.inspect_button,self.restore_button,self.cancel_button):
             row.addWidget(w)
         layout.addLayout(row)
@@ -108,7 +109,7 @@ class LFSDialog(QDialog):
         self.table.setRowCount(len(shown))
         for index,entry in enumerate(shown):
             detail=self.details.get(entry)
-            state=detail.state if detail else ("Не проверено" if not entry.issue else entry.issue)
+            state=detail.state if detail else (tr('Не проверено') if not entry.issue else entry.issue)
             values=(entry.path,entry.pointer.oid if entry.pointer else "",str(entry.pointer.size) if entry.pointer else "",state)
             for column,text in enumerate(values):
                 item=QTableWidgetItem(text)
@@ -127,14 +128,14 @@ class LFSDialog(QDialog):
     def deactivate(self):
         self.permit.clear()
         if self.busy:
-            self.message.setText("Запрос отменён до публикации; ожидание результата.")
+            self.message.setText(tr('Запрос отменён до публикации; ожидание результата.'))
         self._actions()
 
     def invalidate(self):
         self.deactivate()
         self.details.clear()
         self.detail=None
-        self.message.setText("Настройки изменились. Обновите список и повторите проверку файла.")
+        self.message.setText(tr('Настройки изменились. Обновите список и повторите проверку файла.'))
         self._render()
 
     def _request(self,kind,entry=None,detail=None):
@@ -142,7 +143,7 @@ class LFSDialog(QDialog):
             return
         self.permit=IgnorePermit()
         self.busy=True
-        self.message.setText("Локальная проверка…")
+        self.message.setText(tr('Локальная проверка…'))
         self._actions()
         def done(value,error):
             if self.retired:
@@ -159,19 +160,19 @@ class LFSDialog(QDialog):
                 self.detail=None
                 self.page=0
                 client=value.client
-                self.client.setText(("Git LFS "+client.version if client.version else "Git LFS не найден")+
-                                    (" · совместим" if client.compatible else " · только обзор. "+client.reason))
-                self.message.setText("Данные из индекса. Для файла выполните отдельную проверку." if value.entries
-                                     else "В индексе нет файлов с filter=lfs.")
+                self.client.setText(("Git LFS "+client.version if client.version else tr('Git LFS не найден'))+
+                                    (tr(' · совместим') if client.compatible else tr(' · только обзор. ')+client.reason))
+                self.message.setText(tr('Данные из индекса. Для файла выполните отдельную проверку.') if value.entries
+                                     else tr('В индексе нет файлов с filter=lfs.'))
             else:
                 self.detail=value
                 self.details[entry]=value
                 self.message.setText(f"{value.state}. {value.reason}"+
-                    (" Изменения Git проверьте вручную; внешний filter автоматически не запускается."
+                    (tr(' Изменения Git проверьте вручную; внешний filter автоматически не запускается.')
                      if kind=="restore" else ""))
             self._render()
         if not self.controller.request_lfs(kind,self.session,self.permit,done,entry=entry,detail=detail):
-            done(None,ValueError("Другая операция выполняется или просмотр устарел."))
+            done(None,ValueError(tr('Другая операция выполняется или просмотр устарел.')))
 
     def refresh(self):
         self._request("list")
@@ -186,10 +187,8 @@ class LFSDialog(QDialog):
             return
         def confirm():
             pointer=detail.entry.pointer
-            if QMessageBox.question(self,"Восстановить только локальный файл?",
-                    f"{detail.entry.path}\nSHA-256: {pointer.oid}\nРазмер: {pointer.size} байт\n\n"
-                    "Будет заменён только исходный pointer проверенным локальным payload. "
-                    "Загрузки из сети и Stage не будет.") != QMessageBox.StandardButton.Yes:
+            if QMessageBox.question(self,tr('Восстановить только локальный файл?'),
+                    tr('{0}\nSHA-256: {1}\nРазмер: {2} байт\n\nБудет заменён только исходный pointer проверенным локальным payload. Загрузки из сети и Stage не будет.', detail.entry.path, pointer.oid, pointer.size)) != QMessageBox.StandardButton.Yes:
                 return
             if self.detail is detail and self._selected()==detail.entry:
                 self._request("restore",detail.entry,detail)

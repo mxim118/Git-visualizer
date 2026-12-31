@@ -1,4 +1,5 @@
 """Modeless Reset workflow. Controller owns session, generation and write lock."""
+from git_visualizer.localization import tr
 
 from functools import partial
 
@@ -12,11 +13,11 @@ class ResetFlow:
     def reset_block_reason(self):
         if (self.is_loading or self.confirmed_write_busy or self.recovery_busy or self._rebase_busy
                 or self.recovery_read_failed or self._rebase_read_failed or not self.displayed_operation):
-            return "Дождитесь загрузки или обновите состояние репозитория."
+            return tr('Дождитесь загрузки или обновите состояние репозитория.')
         if not self.repository or not self.repository.current_branch or not self.repository.head_commit:
-            return "Нужна локальная ветка с коммитом."
+            return tr('Нужна локальная ветка с коммитом.')
         if self.operation_state or any(c.is_conflicted for c in self.displayed_operation.changes):
-            return "Сначала завершите Git-операцию и разрешите конфликты."
+            return tr('Сначала завершите Git-операцию и разрешите конфликты.')
         return ""
 
     def open_reset(self, oid):

@@ -1,4 +1,5 @@
 """Virtualized paired rows; Presentation renders the worker result only."""
+from git_visualizer.localization import tr
 
 from git_visualizer.presentation.theme import toned_style
 import html
@@ -27,7 +28,7 @@ REASONS = {
 def _display(cell):
     sign = {DiffLineType.CONTEXT: " ", DiffLineType.ADDITION: "+", DiffLineType.DELETION: "-"}[cell.kind]
     content = cell.text.expandtabs(4).replace("\r", "␍").replace("\u2028", "␤").replace("\u2029", "␤")
-    return sign + content + ("  ⟨нет LF⟩" if cell.no_final_lf else "")
+    return sign + content + (tr('  ⟨нет LF⟩') if cell.no_final_lf else "")
 
 
 class _SideModel(QAbstractTableModel):
@@ -132,9 +133,9 @@ class SideBySideView(QWidget):
             is_left = i == 0
             name = pair.old_path if is_left else pair.new_path
             oid = pair.base_oid if is_left else pair.target_oid
-            heading = ("База" if is_left else "Результат") + ": " + (name or "(пусто)")
+            heading = (tr('База') if is_left else tr('Результат')) + ": " + (name or tr('(пусто)'))
             heading = heading.replace("\r", r"\r").replace("\n", r"\n").replace("\t", r"\t")
-            heading += "\n" + (oid or "(пустое дерево)")
+            heading += "\n" + (oid or tr('(пустое дерево)'))
             label.setText(heading)
             label.setToolTip('<pre>' + html.escape(heading) + '</pre>')
             model.set_rows(pair.rows)

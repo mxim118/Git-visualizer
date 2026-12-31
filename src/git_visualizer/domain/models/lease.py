@@ -1,4 +1,5 @@
 """Explicit immutable source and expectation; no selector can replace either OID."""
+from git_visualizer.localization import tr
 
 from dataclasses import dataclass
 from enum import Enum
@@ -21,7 +22,7 @@ def valid_ref_part(name):
 def validate_lease(remote, branch, source_oid, expected_oid):
     if (not valid_ref_part(remote) or not valid_ref_part(branch)
             or not all(isinstance(s,str) and is_full_commit_hash(s) for s in (source_oid,expected_oid))):
-        raise ValueError("Недопустимый remote, имя ветки или полный OID.")
+        raise ValueError(tr('Недопустимый remote, имя ветки или полный OID.'))
 
 
 @dataclass(frozen=True, kw_only=True)

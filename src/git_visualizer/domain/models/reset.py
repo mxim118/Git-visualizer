@@ -1,4 +1,5 @@
 """Frozen confirmation token for a whole-branch Reset (FR-COMMIT-10)."""
+from git_visualizer.localization import tr
 
 from dataclasses import dataclass
 from enum import Enum
@@ -15,7 +16,7 @@ class ResetMode(Enum):
 
 def validate_reset(oid: str, mode: ResetMode) -> None:
     if not isinstance(mode, ResetMode) or not isinstance(oid, str) or not is_full_commit_hash(oid):
-        raise ValueError("Некорректный режим или неполный идентификатор коммита.")
+        raise ValueError(tr('Некорректный режим или неполный идентификатор коммита.'))
 
 
 @dataclass(frozen=True, kw_only=True)

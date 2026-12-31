@@ -4,6 +4,7 @@ Native porcelain is not evidence that a legacy worktree is unlocked. Every
 accessible row is independently tied to the real common-dir and admin files.
 Only a proven target is opened or removed; the application owns tab admission.
 """
+from git_visualizer.localization import tr
 from dataclasses import dataclass
 import hashlib
 import os
@@ -187,7 +188,7 @@ class WorktreeStorage:
     def remaining(deadline):
         seconds = deadline - monotonic()
         if seconds <= 0:
-            refuse("Истёк предел времени проверки рабочих деревьев.")
+            refuse(tr('Истёк предел времени проверки рабочих деревьев.'))
         return seconds
 
     def _raw(self, args, deadline, *, limit=MAX_BYTES, check=True, read_only=True, cwd=None,
@@ -200,15 +201,15 @@ class WorktreeStorage:
         raw = self._raw(["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)"],
                         deadline).stdout
         if raw and not raw.endswith(b"\n"):
-            refuse(_INCOMPLETE)
+            refuse(tr(_INCOMPLETE))
         refs = {}
         for row in raw.split(b"\n")[:-1]:
             fields = row.split(b"\0")
             if len(fields) != 3:
-                refuse(_INCOMPLETE)
+                refuse(tr(_INCOMPLETE))
             name, oid, sym = (field.decode("utf-8", "strict") for field in fields)
             if not name.startswith("refs/") or not OID.fullmatch(oid) or name in refs:
-                refuse(_INCOMPLETE)
+                refuse(tr(_INCOMPLETE))
             refs[name] = (oid, sym)
         return refs, hashlib.sha256(raw).hexdigest()
 
@@ -248,14 +249,14 @@ class WorktreeStorage:
         entry = dict(path=item.path, branch=item.branch, oid=item.oid, main=item.main,
                      detached=item.detached, locked=None, prunable=item.prunable, location=None)
         if item.bare:
-            return WorktreeEntry(**entry, reason="Основной bare-репозиторий не открывается."), True
+            return WorktreeEntry(**entry, reason=tr('Основной bare-репозиторий не открывается.')), True
         record = registry.get(_path_key(item.path)) if not item.main else None
         if not item.main and record is None:
-            return WorktreeEntry(**entry, reason=_UNVERIFIED), False
+            return WorktreeEntry(**entry, reason=tr(_UNVERIFIED)), False
         admin, locked, head = record if record else (common, False, None)
         entry["locked"] = locked
         if modern and not item.main and item.locked != locked:
-            return WorktreeEntry(**entry, reason=_UNVERIFIED), False
+            return WorktreeEntry(**entry, reason=tr(_UNVERIFIED)), False
         try:
             # Even unavailable linked trees must have stable admin HEAD evidence.
             if head is None:
@@ -280,13 +281,13 @@ class WorktreeStorage:
             if record and _path_key(_link_path(admin.path, _scalar(admin.path / "gitdir"))) != _path_key(gitfile):
                 raise ValueError("Administrative backlink changed")
             if item.prunable:
-                return WorktreeEntry(**entry, reason="Git отметил дерево как недоступное для безопасной записи."), True
+                return WorktreeEntry(**entry, reason=tr('Git отметил дерево как недоступное для безопасной записи.')), True
             entry["location"] = RepositoryLocation(worktree=work, git_dir=admin, common_dir=common)
             return WorktreeEntry(**entry), True
         except FileNotFoundError:
-            return WorktreeEntry(**entry, reason="Недоступно: папка или Git-метаданные отсутствуют."), bool(record)
+            return WorktreeEntry(**entry, reason=tr('Недоступно: папка или Git-метаданные отсутствуют.')), bool(record)
         except (OSError, ValueError, UnicodeError, GitError):
-            return WorktreeEntry(**entry, reason=_UNVERIFIED), False
+            return WorktreeEntry(**entry, reason=tr(_UNVERIFIED)), False
 
     def list(self, *, timeout=30):
         deadline = monotonic() + min(timeout, 30)
@@ -298,7 +299,7 @@ class WorktreeStorage:
         modern = result.returncode == 0
         if not modern:
             if result.returncode != 129 or "unknown switch" not in result.stderr.lower():
-                refuse("Git не вернул проверяемый список рабочих деревьев.")
+                refuse(tr('Git не вернул проверяемый список рабочих деревьев.'))
             result = self._raw(["worktree", "list", "--porcelain"], deadline)
         items, complete = parse_worktree_porcelain(result.stdout, modern=modern)
         registry, registry_ok = self._registry(location.common_dir, deadline)
@@ -342,15 +343,15 @@ class WorktreeStorage:
         return WorktreeSnapshot(source=location, entries=tuple(all_rows), branches=tuple(branches),
                                 refs_digest=digest, complete=bool(complete),
                                 warning=None if complete else (
-                                    "Достигнут предел 1 000 записей. Список неполный, запись недоступна."
-                                    if len(items) >= MAX_ROWS or len(branches) >= MAX_ROWS else _INCOMPLETE))
+                                    tr('Достигнут предел 1 000 записей. Список неполный, запись недоступна.')
+                                    if len(items) >= MAX_ROWS or len(branches) >= MAX_ROWS else tr(_INCOMPLETE)))
 
     def _fresh(self, expected, deadline):
         if not expected.complete:
-            refuse(_INCOMPLETE)
+            refuse(tr(_INCOMPLETE))
         live = self.list(timeout=self.remaining(deadline))
         if live != expected:
-            refuse(_STALE)
+            refuse(tr(_STALE))
         return live
 
     def _safe_parent(self, target, snapshot):
@@ -361,13 +362,13 @@ class WorktreeStorage:
         except FileNotFoundError:
             pass
         else:
-            refuse("Целевой каталог уже существует, даже если он пуст.")
+            refuse(tr('Целевой каталог уже существует, даже если он пуст.'))
         roots = [snapshot.source.common_dir.path, snapshot.source.git_dir.path]
         roots += [row.path for row in snapshot.entries]
         roots += [row.location.git_dir.path for row in snapshot.entries if row.location]
         for root in roots:
             if target == root or target.is_relative_to(root) or root.is_relative_to(target):
-                refuse("Цель находится внутри существующего рабочего дерева или Git-метаданных.")
+                refuse(tr('Цель находится внутри существующего рабочего дерева или Git-метаданных.'))
         def exists(path):
             try:
                 path.lstat()
@@ -377,11 +378,11 @@ class WorktreeStorage:
 
         for ancestor in (target.parent, *target.parent.parents):
             if exists(ancestor / ".git") or ancestor.name.casefold() == ".git":
-                refuse("Цель находится внутри существующего репозитория.")
+                refuse(tr('Цель находится внутри существующего репозитория.'))
             # A bare object store has no .git child. An access error never
             # counts as evidence of absence.
             if all(exists(ancestor / name) for name in ("HEAD", "objects", "refs")):
-                refuse("Цель находится внутри Git-метаданных.")
+                refuse(tr('Цель находится внутри Git-метаданных.'))
         return parent
 
     def _external_attributes(self, proof):
@@ -400,23 +401,23 @@ class WorktreeStorage:
             if result.returncode == 0:
                 raw = result.stdout
                 if not raw.endswith(b"\n") or b"\n" in raw[:-1]:
-                    refuse("Не удалось проверить стандартные Git-атрибуты.")
+                    refuse(tr('Не удалось проверить стандартные Git-атрибуты.'))
                 paths.append(_path(raw[:-1].decode("utf-8", "strict")))
             elif result.returncode == 129:
                 fallback.add(name)
             else:
-                refuse("Не удалось проверить стандартные Git-атрибуты.")
+                refuse(tr('Не удалось проверить стандартные Git-атрибуты.'))
         if "GIT_ATTR_SYSTEM" in fallback:
             raw = proof.raw(["--exec-path"], limit=65536).stdout
             if not raw.endswith(b"\n") or b"\n" in raw[:-1]:
-                refuse("Не удалось проверить путь установленного Git.")
+                refuse(tr('Не удалось проверить путь установленного Git.'))
             exec_path = _path(raw[:-1].decode("utf-8", "strict"))
             if os.name == "nt":
                 if exec_path.name != "git-core" or exec_path.parent.name != "libexec":
-                    refuse("Неизвестный путь системных Git-атрибутов.")
+                    refuse(tr('Неизвестный путь системных Git-атрибутов.'))
                 prefix = exec_path.parents[1]
                 if prefix.name not in ("mingw64", "mingw32", "ucrt64"):
-                    refuse("Неизвестный layout системных Git-атрибутов.")
+                    refuse(tr('Неизвестный layout системных Git-атрибутов.'))
                 paths += [prefix / "etc/gitattributes", prefix.parent / "etc/gitattributes"]
             else:
                 paths += [Path("/etc/gitattributes"), exec_path.parent.parent / "etc/gitattributes"]
@@ -440,7 +441,7 @@ class WorktreeStorage:
                 fields = line.split()
                 if (len(fields) < 2 or fields[0].startswith((b'"', b"[attr]")) or
                         not all(safe.fullmatch(field) for field in fields[1:])):
-                    refuse("Не удалось доказать безопасность стандартных Git-атрибутов для checkout.")
+                    refuse(tr('Не удалось доказать безопасность стандартных Git-атрибутов для checkout.'))
             evidence.append((_path_key(path), stamp, hashlib.sha256(data).hexdigest()))
         return hashlib.sha256(repr(evidence).encode("utf-8")).hexdigest()
 
@@ -448,20 +449,20 @@ class WorktreeStorage:
         try:
             proof = ReplaySafety(self.runner, path, timeout=self.remaining(deadline))
             if proof.markers():
-                refuse("В рабочем дереве выполняется незавершённая Git-операция.")
+                refuse(tr('В рабочем дереве выполняется незавершённая Git-операция.'))
             # Also check the exact actual objects location used by the Git child.
             actual = proof.raw(["rev-parse", "--git-path", "objects"], limit=65536).stdout
             if not actual.endswith(b"\n") or b"\n" in actual[:-1] or b"\0" in actual:
-                refuse("Не удалось проверить локальное хранилище объектов.")
+                refuse(tr('Не удалось проверить локальное хранилище объектов.'))
             obj = _link_path(path, actual[:-1].decode("utf-8", "strict"))
             if _chain(obj) != _chain(proof.location.common_dir.path / "objects"):
-                refuse("Используется неподтверждённое хранилище объектов.")
+                refuse(tr('Используется неподтверждённое хранилище объектов.'))
             proof.worktree_attributes = self._external_attributes(proof)
             return proof
         except (OSError, ValueError, GitError) as error:
             if isinstance(error, WorktreeRefusal):
                 raise
-            raise WorktreeRefusal("Не удалось доказать безопасные hooks, фильтры, объекты или пути Git.") from error
+            raise WorktreeRefusal(tr('Не удалось доказать безопасные hooks, фильтры, объекты или пути Git.')) from error
 
     def prepare_add(self, expected, *, target, branch=None, oid=None, timeout=30):
         deadline = monotonic() + timeout
@@ -472,38 +473,38 @@ class WorktreeStorage:
         except (ValueError, OSError, UnicodeError, GitError) as error:
             if isinstance(error, WorktreeRefusal):
                 raise
-            raise WorktreeRefusal("Укажите новый абсолютный путь под проверенным существующим каталогом.") from error
+            raise WorktreeRefusal(tr('Укажите новый абсолютный путь под проверенным существующим каталогом.')) from error
         proof = self._safety(self.path, deadline)
         if proof.location != live.source:
-            refuse(_STALE)
+            refuse(tr(_STALE))
         if branch is not None:
             candidate = next((b for b in live.branches if b.name == branch), None)
             if candidate is None or oid not in (None, candidate.oid):
-                refuse("Ветка занята, изменилась или её имя неоднозначно.")
+                refuse(tr('Ветка занята, изменилась или её имя неоднозначно.'))
             oid = candidate.oid
             full = "refs/heads/" + branch
             proof.verify_branch_storage(full)
             result = proof.raw(["check-ref-format", full], check=False, limit=1024)
             if result.returncode != 0:
-                refuse("Недопустимое имя локальной ветки.")
+                refuse(tr('Недопустимое имя локальной ветки.'))
             if proof.raw(["rev-parse", "--verify", branch + "^{commit}"], limit=128).stdout.strip() != oid.encode():
-                refuse("Не удалось подтвердить точную локальную ветку.")
+                refuse(tr('Не удалось подтвердить точную локальную ветку.'))
         if not isinstance(oid, str) or not OID.fullmatch(oid) or len(oid) != 40:
-            refuse("Укажите полный SHA-1 имеющегося локального коммита.")
+            refuse(tr('Укажите полный SHA-1 имеющегося локального коммита.'))
         if proof.raw(["cat-file", "-t", oid], check=False, limit=128).stdout != b"commit\n":
-            refuse("Выбранный объект отсутствует или не является коммитом.")
+            refuse(tr('Выбранный объект отсутствует или не является коммитом.'))
         # Verify the exact tree contents and all local objects BEFORE checkout.
         try:
             proof.checkout_paths((oid,), verify_blobs=True)
             proof.verify_again()
         except (OSError, ValueError, GitError) as error:
-            raise WorktreeRefusal("Не доказана безопасность checkout: пути, подмодули, ссылки, фильтры или объекты.") from error
+            raise WorktreeRefusal(tr('Не доказана безопасность checkout: пути, подмодули, ссылки, фильтры или объекты.')) from error
         if (self._safe_parent(target, live) != parent or
                 self._external_attributes(proof) != proof.worktree_attributes):
-            refuse(_STALE)
+            refuse(tr(_STALE))
         self._fresh(live, deadline)
         if self._safe_parent(target, live) != parent:
-            refuse(_STALE)
+            refuse(tr(_STALE))
         return WorktreeAddPlan(snapshot=live, target=target, parent=parent, branch=branch,
                                oid=oid, config_digest=proof.config + proof.worktree_attributes)
 
@@ -533,22 +534,22 @@ class WorktreeStorage:
                 for child in children:
                     self.remaining(deadline)
                     if len(stamps) >= 64:
-                        refuse("Не удалось полностью подтвердить административные данные дерева.")
+                        refuse(tr('Не удалось полностью подтвердить административные данные дерева.'))
                     file = Path(child.path)
                     relative = file.relative_to(path).as_posix()
                     info = file.lstat()
                     if stat.S_ISDIR(info.st_mode):
                         if relative not in permitted_dirs:
-                            refuse("В Git-метаданных рабочего дерева есть посторонние папки или ссылки.")
+                            refuse(tr('В Git-метаданных рабочего дерева есть посторонние папки или ссылки.'))
                         info = _check_path(file, directory=True)
                         stack.append(file)
                     else:
                         if relative not in permitted_files:
-                            refuse("В Git-метаданных рабочего дерева есть дополнительные данные или ссылки.")
+                            refuse(tr('В Git-метаданных рабочего дерева есть дополнительные данные или ссылки.'))
                         info = _check_path(file)
                     stamps.append((relative, _stamp(info)))
         if _chain(path) != initial:
-            refuse(_STALE)
+            refuse(tr(_STALE))
         return hashlib.sha256(repr(sorted(stamps)).encode("utf-8")).hexdigest()
 
     def _clean_proof(self, proof, oid, deadline, *, next_oid=None,
@@ -568,24 +569,24 @@ class WorktreeStorage:
             tracked = {}
             index_rows = proof.raw(["ls-files", "-v", "--stage", "-z"]).stdout
             if index_rows and not index_rows.endswith(b"\0"):
-                refuse("Индекс получен не полностью.")
+                refuse(tr('Индекс получен не полностью.'))
             for row in index_rows.split(b"\0")[:-1]:
                 metadata, sep, path = row.partition(b"\t")
                 fields = metadata.split()
                 if not sep or len(fields) != 4 or fields[0] != b"H" or fields[3] != b"0":
-                    refuse("Индекс скрывает изменения или содержит конфликт/неподдерживаемые записи.")
+                    refuse(tr('Индекс скрывает изменения или содержит конфликт/неподдерживаемые записи.'))
                 mode, obj = fields[1:3]
                 name = validate_path(path)
                 if name in tracked or mode not in (b"100644", b"100755") or not OID.fullmatch(obj.decode("ascii")):
-                    refuse("Не удалось подтвердить обычные отслеживаемые файлы.")
+                    refuse(tr('Не удалось подтвердить обычные отслеживаемые файлы.'))
                 tracked[name] = (mode, obj)
             if tracked != head or set(tracked) != paths:
-                refuse(dirty_reason or "Индекс отличается от HEAD.")
+                refuse(dirty_reason or tr('Индекс отличается от HEAD.'))
             proof.protect_paths(checkout_paths, tracked=set(tracked))
             status = proof.raw(["status", "--porcelain=v1", "-z", "--untracked-files=all",
                                 "--ignored", "--ignore-submodules=none"]).stdout
             if status:
-                refuse(dirty_reason or "Рабочее дерево содержит изменения, неотслеживаемые или игнорируемые файлы.")
+                refuse(dirty_reason or tr('Рабочее дерево содержит изменения, неотслеживаемые или игнорируемые файлы.'))
             root = proof.location.worktree.path
             allowed_dirs = {str(Path(name).parent.as_posix()) for name in paths}
             for folder in tuple(allowed_dirs):
@@ -602,7 +603,7 @@ class WorktreeStorage:
                         self.remaining(deadline)
                         count += 1
                         if count > MAX_FILES * 2:
-                            refuse("Превышен предел проверки содержимого рабочего дерева.")
+                            refuse(tr('Превышен предел проверки содержимого рабочего дерева.'))
                         if folder == root and child.name == ".git":
                             continue  # independently verified administrative link
                         relative = child.relative_to(root).as_posix()
@@ -611,14 +612,14 @@ class WorktreeStorage:
                         if stat.S_ISDIR(info.st_mode):
                             _check_path(child, directory=True)
                             if relative not in allowed_dirs:
-                                refuse("В рабочем дереве есть посторонняя или пустая папка.")
+                                refuse(tr('В рабочем дереве есть посторонняя или пустая папка.'))
                             stack.append(child)
                             continue
                         if relative not in tracked or self._sensitive(Path(relative)):
-                            refuse("В рабочем дереве есть посторонний или недоступный для безопасной проверки файл.")
+                            refuse(tr('В рабочем дереве есть посторонний или недоступный для безопасной проверки файл.'))
                         total += info.st_size
                         if total > MAX_FILE_BYTES or len(found) >= MAX_FILES:
-                            refuse("Превышен предел точной проверки файлов (64 МиБ / 10 000).")
+                            refuse(tr('Превышен предел точной проверки файлов (64 МиБ / 10 000).'))
                         data, stamp = _read_file(child, MAX_FILE_BYTES)
                         obj = tracked[relative][1]
                         digest = hashlib.sha1(f"blob {len(data)}\0".encode() + data, usedforsecurity=False).hexdigest().encode()
@@ -628,14 +629,14 @@ class WorktreeStorage:
                             expected = proof.raw(["cat-file", "--filters", "--path=" + relative,
                                                   obj.decode("ascii")], limit=len(data) + 1).stdout
                             if data != expected:
-                                refuse("Байты отслеживаемого файла отличаются от ожидаемого checkout.")
+                                refuse(tr('Байты отслеживаемого файла отличаются от ожидаемого checkout.'))
                         found.add(relative)
                         stamps.append((relative, stamp, hashlib.sha256(data).hexdigest()))
             if found != set(tracked):
-                refuse("Найдены отсутствующие отслеживаемые файлы.")
+                refuse(tr('Найдены отсутствующие отслеживаемые файлы.'))
             proof.verify_again()
             if proof.markers():
-                refuse("В рабочем дереве появилась Git-операция.")
+                refuse(tr('В рабочем дереве появилась Git-операция.'))
             if verified_tracked is not None:
                 verified_tracked.update(tracked)
             return hashlib.sha256(repr(sorted(stamps)).encode("utf-8")).hexdigest()
@@ -646,47 +647,47 @@ class WorktreeStorage:
                 # The combined Submodule proof retains its specific safe
                 # refusal classification (nested gitlink, filter, etc.).
                 raise
-            raise WorktreeRefusal("Не удалось полностью доказать чистоту и безопасность файлов рабочего дерева.") from error
+            raise WorktreeRefusal(tr('Не удалось полностью доказать чистоту и безопасность файлов рабочего дерева.')) from error
 
     def prepare_remove(self, expected, *, entry, timeout=30):
         deadline = monotonic() + timeout
         live = self._fresh(expected, deadline)
         if entry not in live.entries or not entry.removable or entry.location == live.source:
-            refuse("Удалить можно только доступное, закрытое, чистое и незаблокированное связанное дерево.")
+            refuse(tr('Удалить можно только доступное, закрытое, чистое и незаблокированное связанное дерево.'))
         source = self._safety(self.path, deadline)
         child = self._safety(entry.path, deadline)
         if source.location != live.source or child.location != entry.location or child.head() != entry.oid:
-            refuse(_STALE)
+            refuse(tr(_STALE))
         refs, digest = self._refs(deadline)
         if digest != live.refs_digest:
-            refuse(_STALE)
+            refuse(tr(_STALE))
         if entry.detached:
             contained = child.raw(["for-each-ref", "--contains", entry.oid, "--format=%(refname)",
                                    "refs/heads", "refs/tags"], limit=MAX_BYTES).stdout
             if contained and not contained.endswith(b"\n"):
-                refuse("Не удалось доказать сохранность detached-коммита.")
+                refuse(tr('Не удалось доказать сохранность detached-коммита.'))
             names = tuple(row.decode("utf-8", "strict") for row in contained.splitlines())
             if not any(name.startswith(("refs/heads/", "refs/tags/")) and
                        name in refs and not refs[name][1] for name in names):
-                refuse("Detached-коммит не сохранён в локальной ветке или теге. Удаление недоступно.")
+                refuse(tr('Detached-коммит не сохранён в локальной ветке или теге. Удаление недоступно.'))
         elif entry.branch not in refs or refs[entry.branch] != (entry.oid, ""):
-            refuse(_STALE)
+            refuse(tr(_STALE))
         raw_digest = self._clean_proof(child, entry.oid, deadline)
         try:
             admin_digest = self._admin_proof(entry.location.git_dir.path, deadline)
         except (OSError, ValueError) as error:
             if isinstance(error, WorktreeRefusal):
                 raise
-            raise WorktreeRefusal("Не удалось подтвердить административные данные дерева.") from error
+            raise WorktreeRefusal(tr('Не удалось подтвердить административные данные дерева.')) from error
         if _locked(entry.location.git_dir.path):
-            refuse("Рабочее дерево заблокировано.")
+            refuse(tr('Рабочее дерево заблокировано.'))
         source.verify_again()
         if (self._external_attributes(source) != source.worktree_attributes or
                 self._external_attributes(child) != child.worktree_attributes):
-            refuse(_STALE)
+            refuse(tr(_STALE))
         self._fresh(live, deadline)
         if self._admin_proof(entry.location.git_dir.path, deadline) != admin_digest:
-            refuse(_STALE)
+            refuse(tr(_STALE))
         return WorktreeRemovePlan(snapshot=live, entry=entry, proof=hashlib.sha256(
             (source.config + child.config + source.worktree_attributes + child.worktree_attributes
              + raw_digest + admin_digest).encode("ascii")).hexdigest())
@@ -697,7 +698,7 @@ class WorktreeStorage:
             fresh = self.prepare_add(plan.snapshot, target=plan.target, branch=plan.branch,
                                      oid=plan.oid, timeout=min(30, self.remaining(deadline)))
             if fresh != plan:
-                refuse(_STALE)
+                refuse(tr(_STALE))
             target = plan.target
             args = ["worktree", "add"]
             if plan.branch is None:
@@ -707,11 +708,11 @@ class WorktreeStorage:
             fresh = self.prepare_remove(plan.snapshot, entry=plan.entry,
                                         timeout=min(30, self.remaining(deadline)))
             if fresh != plan:
-                refuse(_STALE)
+                refuse(tr(_STALE))
             target = plan.entry.path
             args = ["worktree", "remove", "--", str(target)]
         else:
-            refuse("Не подтверждён запрос на изменение рабочих деревьев.")
+            refuse(tr('Не подтверждён запрос на изменение рабочих деревьев.'))
         # The last admission belongs to the originating UI intent. No retry.
         if pre_write_check is not None:
             pre_write_check()
@@ -722,17 +723,17 @@ class WorktreeStorage:
         after_others = tuple(row for row in after.entries if row.path != target)
         if (not after.complete or after.source != old.source or after.refs_digest != old.refs_digest
                 or before_others != after_others):
-            refuse("Git завершил команду, но не удалось подтвердить неизменность остальных деревьев и ссылок.")
+            refuse(tr('Git завершил команду, но не удалось подтвердить неизменность остальных деревьев и ссылок.'))
         result = next((row for row in after.entries if row.path == target), None)
         if isinstance(plan, WorktreeAddPlan):
             if (result is None or result.location is None or result.location.common_dir != old.source.common_dir
                     or result.oid != plan.oid or result.branch != ("refs/heads/" + plan.branch if plan.branch else None)):
-                refuse("Git завершил добавление, но точная привязка новой рабочей копии не подтверждена.")
+                refuse(tr('Git завершил добавление, но точная привязка новой рабочей копии не подтверждена.'))
         else:
             try:
                 target.lstat()
             except FileNotFoundError:
                 if result is None:
                     return after
-            refuse("Git завершил удаление, но обнаружены остатки. Автоматического удаления не будет.")
+            refuse(tr('Git завершил удаление, но обнаружены остатки. Автоматического удаления не будет.'))
         return after

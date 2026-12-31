@@ -1,4 +1,5 @@
 """Native external directory MIME handling, independent of Git opening."""
+from git_visualizer.localization import tr
 from collections import Counter
 from dataclasses import dataclass, field
 
@@ -30,17 +31,17 @@ class DropBatch:
 
 def read_drop_batch(mime) -> DropBatch:
     if not mime.hasFormat("text/uri-list") or not mime.hasUrls():
-        return DropBatch(skipped=(NOT_URI_LIST,))
+        return DropBatch(skipped=(tr(NOT_URI_LIST),))
     urls = mime.urls()
     if len(urls) > MAX_DROP_ITEMS:
-        return DropBatch(skipped=(LIMIT,) * len(urls))
+        return DropBatch(skipped=(tr(LIMIT),) * len(urls))
     paths, skipped = [], []
     for url in urls:
         if not url.isValid() or not url.isLocalFile() or url.hasQuery() or url.hasFragment():
-            skipped.append(NOT_FILE_URL)
+            skipped.append(tr(NOT_FILE_URL))
             continue
         if url.authority():
-            skipped.append(NETWORK)
+            skipped.append(tr(NETWORK))
             continue
         raw = url.toLocalFile()
         try:
@@ -75,10 +76,10 @@ class DropProgress:
         return path
 
     def summary(self):
-        result = f"Открыто новых: {self.opened}; уже открыто: {self.existing}"
+        result = tr('Открыто новых: {0}; уже открыто: {1}', self.opened, self.existing)
         if self.failures:
             reasons = "; ".join(f"{reason} — {amount}" for reason, amount in self.failures.items())
-            result += f"; пропущено: {sum(self.failures.values())} ({reasons})"
+            result += tr('; пропущено: {0} ({1})', sum(self.failures.values()), reasons)
         return result + "."
 
 
@@ -132,7 +133,7 @@ class RepositoryDropFilter(QObject):
         if not self.host.can_drop_repositories():
             self._release_hover()
             if not self.host.drop_in_progress:
-                self.host.show_drop_feedback(BUSY + ".", persistent=True, problem=True)
+                self.host.show_drop_feedback(tr(BUSY) + ".", persistent=True, problem=True)
             event.ignore()
             return True
         if kind == QEvent.Type.DragMove and self._hover is watched:
@@ -152,7 +153,7 @@ class RepositoryDropFilter(QObject):
                 return True
         else:
             self._hover = watched
-            self.host.show_drop_feedback("Открыть репозиторий")
+            self.host.show_drop_feedback(tr('Открыть репозиторий'))
         event.setDropAction(Qt.DropAction.CopyAction)
         event.accept()
         return True
