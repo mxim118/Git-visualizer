@@ -231,6 +231,14 @@ def apply_theme(name, accent=None):
         #top_bar QPushButton:enabled:pressed, #top_bar QToolButton:enabled:pressed,
         #workspace_navigation QPushButton:enabled:pressed { background: %(selected)s; }
         #top_bar QComboBox:focus { background: %(hover)s; color: %(accent)s; border: none; }
+        QFrame#compare_base_indicator { background: %(selected)s; border: none; border-radius: 5px; }
+        QLabel#compare_base_label { background: transparent; color: %(text)s;
+            font-size: 12px; padding: 0; }
+        #top_bar QToolButton#compare_base_reset_button { background: transparent;
+            border: none; border-radius: 4px; padding: 0; }
+        #top_bar QToolButton#compare_base_reset_button:enabled:hover,
+        #top_bar QToolButton#compare_base_reset_button:enabled:focus { background: %(selected_focus)s; }
+        #top_bar QToolButton#compare_base_reset_button:enabled:pressed { background: %(hover)s; }
         QPushButton#add_repository_tab:disabled, QToolButton#global_actions_button:disabled,
         #top_bar QPushButton:disabled, #top_bar QToolButton:disabled, #top_bar QComboBox:disabled,
         #workspace_navigation QPushButton:disabled { color: %(disabled)s; }

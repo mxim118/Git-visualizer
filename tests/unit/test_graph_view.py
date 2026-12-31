@@ -18,7 +18,7 @@ from git_visualizer.domain.models import (
     RefLabel,
 )
 from git_visualizer.presentation.widgets.graph_view import (
-    COMPARE_BASE_COLOR,
+    COMPARE_BADGE_SIZE,
     EMPTY_STATE_TEXT,
     LABEL_MIN_ZOOM,
     MAX_ZOOM,
@@ -1377,7 +1377,7 @@ def test_clear_drops_compare_point(qt_app) -> None:
 
 
 def test_compare_base_has_separate_persistent_highlight(qt_app) -> None:
-    """Метка A — отдельное кольцо: не заменяет выбор и переживает перестройку."""
+    """Метка A — отдельный экранный значок, не заменяющий выбор."""
     view = GraphView()
     view.set_graph(make_layout())
     try:
@@ -1390,12 +1390,12 @@ def test_compare_base_has_separate_persistent_highlight(qt_app) -> None:
         assert not merge_item.isSelected(), "метка A не заменяет обычный выбор"
         assert feature_item.isSelected()
         assert not feature_item.is_compare_base
-        # Цвет метки A отличается от цвета обычного выделения.
-        assert merge_item._compare_base_pen.color().name() == COMPARE_BASE_COLOR
-        assert (
-            merge_item._compare_base_pen.color()
-            != merge_item._selection_pen.color()
-        )
+        view.center_on_commit(MERGE)
+        placement = view._compare_badge_geometry()
+        assert placement is not None
+        rect,side,_ = placement
+        assert min(rect.width(),rect.height()) == COMPARE_BADGE_SIZE
+        assert not rect.contains(view.mapFromScene(merge_item.scenePos()))
 
         # Один узел может быть выделен обоими способами одновременно.
         assert view.select_commit(MERGE)
@@ -1423,7 +1423,8 @@ def test_compare_base_marker_survives_overview_mode(qt_app) -> None:
     qt_app.processEvents()
 
     assert view._overview_item is not None
-    assert view._overview_item._compare_base_position == QPointF(0.0, 3 * 40.0)
+    assert view._node_items[target].is_compare_base
+    assert view._node_items[target].scenePos() == QPointF(0.0, 3 * 40.0)
 
     while view._overview_active:
         view.zoom_in()

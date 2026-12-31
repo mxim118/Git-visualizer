@@ -18,7 +18,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from time import perf_counter
 
-from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QBrush,
@@ -63,11 +63,9 @@ SCENE_MARGIN = 80.0
 MIN_ZOOM = 0.001
 MAX_ZOOM = 4.0
 ZOOM_STEP = 1.2
-# Метка точки сравнения A: отдельное кольцо вокруг узла. Цвет и радиус не
-# совпадают с обычным выделением, поэтому оба выделения видны одновременно.
-COMPARE_BASE_COLOR = "#7c3aed"
-COMPARE_BASE_RING_OFFSET = 8.0
-COMPARE_BASE_RING_WIDTH = 2.2
+# Separate screen-space comparison anchor. It never scales like a node ring.
+COMPARE_BADGE_SIZE = 18
+COMPARE_BADGE_LEADER = 5
 # Минимальная доля окна, которую по каждой оси занимает граф при перетаскивании.
 # Граф меньше этой доли остаётся виден целиком.
 MIN_VISIBLE_SHARE = 2.0 / 3.0
@@ -209,6 +207,7 @@ class GraphView(QGraphicsView):
         # Выбранная точка сравнения A: нужна только для доступности действия
         # «Сравнить с A» в контекстном меню. Само состояние ведёт MainWindow.
         self._compare_base_hash: str | None = None
+        self._compare_badge = _CompareAnchorBadge(self.viewport())
         self._amend_head: str | None = None
         self._amend_enabled = False
         self._revert_disabled_reason = "Обновите состояние репозитория."
@@ -330,6 +329,7 @@ class GraphView(QGraphicsView):
         if self._overview_item is not None:
             self._overview_item.refresh_appearance()
         self.viewport().update()
+        self._compare_badge.update()
         self.mini_map.update()
 
     def drawBackground(self, painter, rect):  # noqa: N802
@@ -548,19 +548,6 @@ class GraphView(QGraphicsView):
         item.setVisible(False)
         item.sync(self.zoom_factor, self._selected_position(), self._selected_lane_color())
         self._overview_item = item
-        self._sync_overview_compare_base()
-
-    def _sync_overview_compare_base(self) -> None:
-        """Переносит метку A в обзорный режим по положению её узла."""
-        item = self._overview_item
-        if item is None:
-            return
-        node = (
-            self._node_items.get(self._compare_base_hash)
-            if self._compare_base_hash is not None
-            else None
-        )
-        item.set_compare_base(None if node is None else node.scenePos())
 
     def _finish_build(self) -> None:
         """Завершает сборку: считает границы, вписывает граф и сообщает готовность."""
@@ -834,17 +821,23 @@ class GraphView(QGraphicsView):
     def set_compare_base(self, commit_hash: str | None) -> None:
         """Запоминает точку A, помечает её узел и обновляет контекстное меню.
 
-        Метка A — отдельное выделение фиолетовым кольцом: оно не заменяет и не
-        снимает обычный выбор коммита, поэтому один узел может быть выделен
-        обоими сразу. Метка сохраняется при перестройке графа (refresh и догрузка
+        Метка A — отдельный экранный значок у реального узла, не заменяющий
+        обычный выбор коммита. Метка сохраняется при перестройке графа (refresh и догрузка
         истории), пока её не сбросят через ``None``. Граф не хранит результатов
         сравнения и не запускает Git: значение нужно ещё и для доступности
         действия «Сравнить с A» на другом узле (ТЗ §39.3).
         """
+        old = self._node_items.get(self._compare_base_hash)
         self._compare_base_hash = commit_hash
-        for node_hash, item in self._node_items.items():
-            item.set_compare_base(node_hash == commit_hash)
-        self._sync_overview_compare_base()
+        node = self._node_items.get(commit_hash)
+        if old is not None and old is not node:
+            old.set_compare_base(False)
+        if node is not None:
+            node.set_compare_base(True)
+        self._position_compare_badge()
+        self._overview_refs_key = None
+        self._overview_ref_pixmap_key = None
+        self.viewport().update()
 
     @property
     def compare_base_hash(self) -> str | None:
@@ -1165,6 +1158,7 @@ class GraphView(QGraphicsView):
 
     def paintEvent(self, event) -> None:  # noqa: N802 (Qt API)
         super().paintEvent(event)
+        self._position_compare_badge()
         if hasattr(self, "mini_map"):
             self._position_graph_controls()
             percent = f"{self.zoom_factor:.0%}"
@@ -1189,6 +1183,43 @@ class GraphView(QGraphicsView):
         )
         painter.end()
 
+    def _compare_badge_geometry(self):
+        node = self._node_items.get(self._compare_base_hash)
+        if node is None:
+            return None
+        view = self.viewport().rect()
+        pos = self.mapFromScene(node.scenePos())
+        if not view.contains(pos):
+            return None
+        radius = (OVERVIEW_MARKER_RADIUS_PX if self._overview_active else
+                  max(3.0,(node._radius+2.5)*self.zoom_factor))
+        size, leader = COMPARE_BADGE_SIZE, COMPARE_BADGE_LEADER
+        distance = ceil(radius)+2
+        # Always prefer the left side, away from detail captions/refs.
+        left = QRect(pos.x()-distance-size-leader,pos.y()-size//2,size+leader,size)
+        if view.contains(left):
+            return left,"left",size//2
+        # At a viewport edge use the nearest vertical side, not a badge over
+        # the node or an unrelated commit caption. The tail follows its x.
+        x = max(view.left(),min(pos.x()-size//2,view.right()-size+1))
+        above = QRect(x,pos.y()-distance-size-leader,size,size+leader)
+        if view.contains(above):
+            return above,"above",pos.x()-x
+        below = QRect(x,pos.y()+distance,size,size+leader)
+        if view.contains(below):
+            return below,"below",pos.x()-x
+        return None
+
+    def _position_compare_badge(self):
+        if not hasattr(self,"_compare_badge"):
+            return
+        placement = self._compare_badge_geometry()
+        if placement is None:
+            self._compare_badge.hide()
+            return
+        rect, side, offset = placement
+        self._compare_badge.place(rect,side,offset)
+
     def _layout_overview_refs(self, metrics, font_key):
         """Pack only viewport refs, at their real node rows, into screen-space lanes.
 
@@ -1203,7 +1234,7 @@ class GraphView(QGraphicsView):
         transform = self.viewportTransform()
         sx, sy = transform.m11(), transform.m22()
         dx, dy = transform.dx(), transform.dy()
-        key = (width, height, sx, sy, dx, dy, font_key)
+        key = (width, height, sx, sy, dx, dy, font_key,self._compare_base_hash)
         if key == self._overview_refs_key:
             return self._overview_ref_boxes
         self._overview_refs_key = key
@@ -1237,6 +1268,10 @@ class GraphView(QGraphicsView):
             l, t, r, b = box.left()-4, box.top()-2, box.right()+4, box.bottom()+2
             for band in range(floor(t / band_height), floor(b / band_height) + 1):
                 occupied.setdefault(band, []).append((l, t, r, b))
+
+        marker = self._compare_badge_geometry()
+        if marker is not None:
+            reserve(QRectF(marker[0]))
 
         def pack(group):
             # Zoom is uniform and translation-only; integer pixel coordinates
@@ -1362,6 +1397,7 @@ class GraphView(QGraphicsView):
 
     def scrollContentsBy(self, dx, dy):  # noqa: N802 (Qt API)
         super().scrollContentsBy(dx, dy)
+        self._position_compare_badge()
         if (getattr(self, "_ref_ys", None) and not self._building
                 and self.zoom_factor < LABEL_MIN_ZOOM):
             # The screen-size overlay is repacked on pan. Invalidate the
@@ -1407,6 +1443,7 @@ class GraphView(QGraphicsView):
         self._edge_items_by_key.clear()
         self._ref_items.clear()
         self._node_items.clear()
+        self._compare_badge.hide()
         self._edge_items.clear()
         self._label_items.clear()
         self._content_rect = QRectF()
@@ -1974,6 +2011,49 @@ def _dim_ref_color(color, amount=.18):
     )
 
 
+class _CompareAnchorBadge(QWidget):
+    """One mouse-transparent, DPI-logical marker; no scene or layout mutation."""
+    def __init__(self,parent):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setObjectName("compare_anchor_badge")
+        self.setAccessibleName("Точка A сравнения")
+        self._side,self._offset = "left",COMPARE_BADGE_SIZE//2
+        self.hide()
+
+    def place(self,rect,side,offset):
+        if self.geometry()!=rect:
+            self.setGeometry(rect)
+        if (side,offset)!=(self._side,self._offset):
+            self._side,self._offset=side,offset
+            self.update()
+        if self.isHidden():
+            self.show()
+            self.raise_()
+
+    def paintEvent(self,event):
+        size,leader=COMPARE_BADGE_SIZE,COMPARE_BADGE_LEADER
+        c=colors()
+        badge=QRectF(0,leader if self._side=="below" else 0,size,size)
+        p=QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(QColor(c["accent"]),1.2,Qt.PenStyle.SolidLine,Qt.PenCapStyle.RoundCap))
+        if self._side=="left":
+            p.drawLine(QPointF(size-1,self._offset),QPointF(size+leader-1,self._offset))
+        elif self._side=="above":
+            p.drawLine(QPointF(self._offset,size-1),QPointF(self._offset,size+leader-1))
+        else:
+            p.drawLine(QPointF(self._offset,0),QPointF(self._offset,leader+1))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(c["selected"]))
+        p.drawRoundedRect(badge,4,4)
+        p.setPen(QColor(c["text"]))
+        p.setFont(mono_font(points=9))
+        p.drawText(badge,Qt.AlignmentFlag.AlignCenter,"A")
+        p.end()
+
+
 class _CommitNodeItem(QGraphicsItem):
     """Узел коммита: круг с признаками merge/текущего HEAD и выделением."""
 
@@ -2001,9 +2081,6 @@ class _CommitNodeItem(QGraphicsItem):
         # Перья и кисти не меняются за время жизни элемента: создавать их на
         # каждый кадр дорого, когда элементов тысячи.
         self._selection_pen = QPen(QColor("#ffffff"),1.4)
-        self._compare_base_pen = QPen(
-            QColor(COMPARE_BASE_COLOR), COMPARE_BASE_RING_WIDTH
-        )
         self._head_pen = QPen(color.lighter(140), 2.0)
         self._body_brush = QBrush(color)
         self._body_pen = QPen(color.darker(140), 1.2)
@@ -2059,16 +2136,6 @@ class _CommitNodeItem(QGraphicsItem):
             painter.setOpacity(opacity*TRACE_DIM_OPACITY)
         if selected:
             _selection_glow(painter,QPointF(),self._radius+8.5,self._body_brush.color())
-
-        if self._is_compare_base:
-            # Кольцо A снаружи кольца выделения: обычный выбор и метка A видны
-            # одновременно и не перекрывают друг друга.
-            painter.setPen(self._compare_base_pen)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            offset = COMPARE_BASE_RING_OFFSET
-            painter.drawEllipse(
-                QPointF(0.0, 0.0), self._radius + offset, self._radius + offset
-            )
 
         if self._is_head and not selected:
             painter.setPen(self._head_pen)
@@ -2279,15 +2346,12 @@ class _GraphOverviewItem(QGraphicsItem):
         self._trace_active = False
         self._trace_edges = []
         self._trace_nodes = []
-        self._compare_base_position: QPointF | None = None
         self._zoom = 1.0
 
         self._head_pen = QPen(QColor("#ffffff"), 2.0)
         self._head_pen.setCosmetic(True)
         self._selection_pen = QPen(QColor("#ffffff"),1.3)
         self._selection_pen.setCosmetic(True)
-        self._compare_base_pen = QPen(QColor(COMPARE_BASE_COLOR), 2.0)
-        self._compare_base_pen.setCosmetic(True)
 
         self.setZValue(-1.0)
         self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
@@ -2336,11 +2400,6 @@ class _GraphOverviewItem(QGraphicsItem):
             self._selection_color = QColor(color)
         self.update()
 
-    def set_compare_base(self, position: QPointF | None) -> None:
-        """Показывает метку A отдельным кольцом; с обычным выделением совместима."""
-        self._compare_base_position = position
-        self.update()
-
     def boundingRect(self) -> QRectF:
         pad = OVERVIEW_MARKER_RADIUS_PX * 2.0 / max(self._zoom, MIN_ZOOM) + 2.0
         return self._rect.adjusted(-pad, -pad, pad, pad)
@@ -2377,13 +2436,6 @@ class _GraphOverviewItem(QGraphicsItem):
         if self._head_position is not None:
             painter.setPen(self._head_pen)
             painter.drawEllipse(self._head_position, radius, radius)
-        if self._compare_base_position is not None:
-            # Кольцо A больше кольца выделения: на одном узле видны оба.
-            compare_radius = radius * 1.8
-            painter.setPen(self._compare_base_pen)
-            painter.drawEllipse(
-                self._compare_base_position, compare_radius, compare_radius
-            )
         if self._selection_position is not None:
             _selection_glow(painter,self._selection_position,radius*2,self._selection_color)
             painter.setPen(Qt.PenStyle.NoPen)

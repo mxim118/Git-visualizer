@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from git_visualizer.presentation.theme import colors, toned_style
-from git_visualizer.presentation.widgets.action_menu import ActionMenu
+from git_visualizer.presentation.widgets.action_menu import ActionMenu, command_icon
 from git_visualizer.presentation.widgets.shimmer_label import ShimmerLabel
 
 from collections.abc import Iterable
@@ -313,23 +313,22 @@ class TopBar(QFrame):
         # Компактная метка точки A: короткий hash и кнопка сброса. Метка не
         # содержит длинных подписей, чтобы не расширять верхнюю панель без
         # необходимости; полный hash — в подсказке (ТЗ §40.3, §40.9).
-        self.compare_base_indicator = QWidget(self)
+        self.compare_base_indicator = QFrame(self)
         self.compare_base_indicator.setObjectName("compare_base_indicator")
+        self.compare_base_indicator.setFrameShape(QFrame.Shape.NoFrame)
         indicator_layout = QHBoxLayout(self.compare_base_indicator)
-        indicator_layout.setContentsMargins(0, 0, 0, 0)
-        indicator_layout.setSpacing(4)
+        indicator_layout.setContentsMargins(6, 0, 2, 0)
+        indicator_layout.setSpacing(2)
         self.compare_base_label = QLabel(self.compare_base_indicator)
         self.compare_base_label.setObjectName("compare_base_label")
         self.compare_base_label.setProperty("typographyRole", "hash")
-        toned_style(self.compare_base_label,
-            "color: #92400e; background: #fef3c7; border-radius: 4px;"
-            " padding: 1px 4px; font-size: 12px;"
-        )
-        self.compare_base_reset_button = QPushButton(
-            "✕", self.compare_base_indicator
-        )
+        self.compare_base_reset_button = QToolButton(self.compare_base_indicator)
         self.compare_base_reset_button.setObjectName("compare_base_reset_button")
-        self.compare_base_reset_button.setFixedSize(18, 18)
+        self.compare_base_reset_button.setFixedSize(26,26)
+        self.compare_base_reset_button.setIconSize(QSize(20,20))
+        self.compare_base_reset_button.setIcon(command_icon("close"))
+        self.compare_base_reset_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.compare_base_reset_button.setAccessibleName("Сбросить точку A сравнения")
         self.compare_base_reset_button.setToolTip("Сбросить точку A сравнения")
         self.compare_base_reset_button.clicked.connect(
             self.compare_base_reset_requested
@@ -509,6 +508,7 @@ class TopBar(QFrame):
         if commit_hash is None:
             self.compare_base_label.clear()
             self.compare_base_label.setToolTip("")
+            self.compare_base_indicator.setToolTip("")
             self.compare_base_indicator.hide()
             return
         short = commit_hash[:7]
@@ -517,7 +517,11 @@ class TopBar(QFrame):
             f"Точка A: {commit_hash}\n"
             "Сравнение выполняется от A к выбранному коммиту B."
         )
+        self.compare_base_indicator.setToolTip(self.compare_base_label.toolTip())
         self.compare_base_indicator.show()
+
+    def refresh_appearance(self):
+        self.compare_base_reset_button.setIcon(command_icon("close"))
 
     def clear_compare_base(self) -> None:
         """Убирает метку A (сброс выбора или закрытие репозитория)."""
