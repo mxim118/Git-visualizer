@@ -14,7 +14,7 @@ from git_visualizer.presentation.settings import normalize_path_key
 from git_visualizer.presentation.theme import toned_style
 from git_visualizer.presentation.widgets.action_menu import command_icon
 from git_visualizer.presentation.widgets.start_screen import RepositoryList, style_repository_history_tabs
-from git_visualizer.presentation.widgets.window_style import large_dialog_layout
+from git_visualizer.presentation.widgets.window_style import style_dialog_button, large_dialog_layout
 
 
 class RepositoryChooser(QDialog):
@@ -38,7 +38,7 @@ class RepositoryChooser(QDialog):
 
         self.browse_button = QPushButton("Открыть папку…",self)
         self.browse_button.setObjectName("repository_chooser_browse")
-        self.browse_button.setProperty("primary",True)
+        style_dialog_button(self.browse_button, role="primary")
         self.browse_button.setIcon(command_icon("open"))
         self.browse_button.setAutoDefault(False)
         self.browse_button.clicked.connect(self._browse)

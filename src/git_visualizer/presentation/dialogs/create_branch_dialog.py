@@ -10,13 +10,15 @@ from __future__ import annotations
 
 from git_visualizer.presentation.theme import toned_style
 
+from git_visualizer.presentation.widgets.window_style import style_dialog_button, dialog_layout
+
+from git_visualizer.presentation.widgets.quiet_inputs import QuietCheckBox
+
 from PySide6.QtWidgets import (
-    QCheckBox,
     QDialog,
     QDialogButtonBox,
     QLabel,
     QLineEdit,
-    QVBoxLayout,
     QWidget,
 )
 
@@ -41,7 +43,7 @@ class CreateBranchDialog(QDialog):
         self.setModal(True)
         self.setMinimumWidth(480)
 
-        title = QLabel("Новая ветка", self)
+        title = QLabel("Имя новой ветки", self)
         title.setObjectName("create_branch_title")
         title.setProperty("typographyRole", "heading")
         title.setStyleSheet("font-size: 16px; font-weight: 600;")
@@ -52,7 +54,7 @@ class CreateBranchDialog(QDialog):
         self.name_edit.setAccessibleName("Имя новой ветки")
         self.name_edit.setMaxLength(255)
 
-        self.from_commit_checkbox = QCheckBox(
+        self.from_commit_checkbox = QuietCheckBox(
             "Создать от выбранного коммита", self
         )
         self.from_commit_checkbox.setObjectName("create_branch_from_commit")
@@ -83,6 +85,7 @@ class CreateBranchDialog(QDialog):
         self.create_button = self.buttons.button(
             QDialogButtonBox.StandardButton.Save
         )
+        style_dialog_button(self.create_button, role="primary")
         self.create_button.setText("Создать")
         self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(
             "Отмена"
@@ -90,9 +93,7 @@ class CreateBranchDialog(QDialog):
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 20, 20, 20)
-        layout.setSpacing(12)
+        layout = dialog_layout(self)
         layout.addWidget(title)
         layout.addWidget(self.name_edit)
         layout.addWidget(self.from_commit_checkbox)

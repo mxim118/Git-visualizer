@@ -1,8 +1,10 @@
 """Native, owner-bound view for the bounded shared worktree registry."""
 from git_visualizer.presentation.typography import mono_font
 from PySide6.QtCore import QTimer, Qt
+from git_visualizer.presentation.widgets.quiet_inputs import QuietComboBox
+
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDialog, QFormLayout, QHBoxLayout,
+    QAbstractItemView, QDialog, QFormLayout, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton, QTableWidget,
     QTableWidgetItem,
 )
@@ -11,7 +13,7 @@ from git_visualizer.domain.models.worktree import WorktreeAddPlan, WorktreeRemov
 from git_visualizer.application.errors import ManualActionCancelled
 from git_visualizer.infrastructure.git.git_errors import GitReadLimitError, GitTimeoutError
 from git_visualizer.presentation.controllers.manual_action import dispatch_dialog_action
-from git_visualizer.presentation.widgets.window_style import large_dialog_layout
+from git_visualizer.presentation.widgets.window_style import style_dialog_button, large_dialog_layout
 
 PAGE = 100
 
@@ -43,6 +45,8 @@ class WorktreesDialog(QDialog):
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.status)
         self.table = QTableWidget(0, 4, self)
+        self.table.verticalHeader().hide()
+        self.table.setShowGrid(False)
         self.table.setObjectName("worktree_table")
         self.table.setHorizontalHeaderLabels(("Путь", "Ветка", "Коммит", "Состояние"))
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -68,7 +72,7 @@ class WorktreesDialog(QDialog):
         layout.addLayout(navigation)
 
         form = QFormLayout()
-        self.branch = QComboBox(self)
+        self.branch = QuietComboBox(self)
         self.branch.setObjectName("worktree_branch")
         self.oid = QLineEdit(self)
         self.oid.setObjectName("worktree_oid")
@@ -87,6 +91,7 @@ class WorktreesDialog(QDialog):
         self.add_button = QPushButton("Добавить рабочее дерево", self)
         self.add_button.setObjectName("worktree_add")
         self.remove_button = QPushButton("Удалить выбранное дерево", self)
+        style_dialog_button(self.remove_button, role="danger")
         self.remove_button.setObjectName("worktree_remove")
         self.open_button.setDefault(True)
         for button in (self.prev, self.more, self.reload, self.add_button, self.remove_button):

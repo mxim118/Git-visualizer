@@ -26,6 +26,7 @@ TITLE_STYLE = "font-weight: 600; font-size: 14px;"
 
 
 def style_card(card):
+    card.setProperty("gitDialogCard", True)
     name = card.objectName()
     card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
     toned_style(card,
@@ -75,19 +76,34 @@ def fit_overlay(overlay, card, *, preferred_width, preferred_min_height):
     card.setMinimumHeight(max(0, min(preferred_min_height, parent.height() - vertical)))
 
 
+def style_dialog_button(button, *, role):
+    """Mark an explicit visual role, including already-polished ButtonBox buttons."""
+    button.setProperty(role, True)
+    style = button.style()
+    style.unpolish(button)
+    style.polish(button)
+    button.update()
+
+
+def dialog_layout(dialog):
+    """Common native dialog surface, margins, and screen-fit behavior."""
+    dialog.setProperty("gitDialog", True)
+    layout = QVBoxLayout(dialog)
+    layout.setContentsMargins(*CARD_MARGINS)
+    layout.setSpacing(CARD_SPACING)
+    _DialogScreenFit(dialog)
+    return layout
+
+
 def large_dialog_layout(dialog, *, scrollable=False, footer=None):
     """Use one native content surface and the OS title bar.
 
     No duplicate heading, nested decorative frame, or forced white card on a
     separate background. Keep existing scroll/fit, native X/Esc and guarded
-    Apply/Cancel behavior. Small dialogs do not use this helper.
+    Apply/Cancel behavior. Small forms share the same content styling.
     """
     dialog.setProperty("largeWindow", True)
-    layout = QVBoxLayout(dialog)
-    layout.setContentsMargins(*CARD_MARGINS)
-    layout.setSpacing(CARD_SPACING)
-    # Own the timer/filter with the dialog. No work occurs on hidden windows.
-    _DialogScreenFit(dialog)
+    layout = dialog_layout(dialog)
     if not scrollable:
         return layout
     scroll = QScrollArea(dialog)

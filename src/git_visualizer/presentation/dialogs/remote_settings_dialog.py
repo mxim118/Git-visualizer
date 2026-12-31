@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from git_visualizer.presentation.theme import toned_style
 
-from git_visualizer.presentation.widgets.window_style import BusyGuardedDialog, action_row, large_dialog_layout
+from git_visualizer.presentation.widgets.window_style import style_dialog_button, BusyGuardedDialog, action_row, large_dialog_layout
 
 from collections.abc import Iterable
 
@@ -83,6 +83,7 @@ class RemoteSettingsDialog(BusyGuardedDialog):
         self.table.setObjectName("remote_settings_table")
         self.table.setHorizontalHeaderLabels(["Имя remote", "URL"])
         self.table.verticalHeader().setVisible(False)
+        self.table.setShowGrid(False)
         self.table.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows
         )
@@ -111,6 +112,7 @@ class RemoteSettingsDialog(BusyGuardedDialog):
         self.add_button = self._make_button("Добавить", "remote_add_button")
         self.edit_button = self._make_button("Изменить", "remote_edit_button")
         self.remove_button = self._make_button("Удалить", "remote_delete_button")
+        style_dialog_button(self.remove_button, role="danger")
 
         self.add_button.clicked.connect(self._open_add_dialog)
         self.edit_button.clicked.connect(self._open_edit_dialog)
@@ -248,6 +250,7 @@ class RemoteSettingsDialog(BusyGuardedDialog):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
         )
         # По умолчанию — «Нет»: случайный Enter не должен удалять remote.
+        style_dialog_button(box.button(QMessageBox.StandardButton.Yes), role="danger")
         box.setDefaultButton(QMessageBox.StandardButton.No)
         if box.exec() != QMessageBox.StandardButton.Yes:
             return

@@ -14,8 +14,12 @@ class ActionFeedback(QFrame):
         self.setAccessibleName("Уведомление о действии")
         toned_style(self,
             "QFrame#action_feedback {background:#fff4dd;color:#382900;"
-            "border:1px solid #976718;border-radius:5px;}"
+            "border:none;border-radius:7px;}"
             "QFrame#action_feedback QLabel {color:#382900;}"
+            "QToolButton#dismiss_action_feedback {background:transparent;color:#382900;"
+            "border:none;padding:4px;}"
+            "QToolButton#dismiss_action_feedback:enabled:hover,"
+            "QToolButton#dismiss_action_feedback:enabled:focus {background:#e2e8f0;}"
         )
         self.heading = QLabel(self)
         self.heading.setTextFormat(Qt.TextFormat.PlainText)

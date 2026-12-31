@@ -119,6 +119,7 @@ class SnapshotFileDialog(QDialog):
         self.table.setAlternatingRowColors(True)
         self.table.setTextElideMode(Qt.TextElideMode.ElideNone)
         self.table.verticalHeader().hide()
+        self.table.setShowGrid(False)
         font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         self.table.setFont(font)
         self.table.verticalHeader().setDefaultSectionSize(self.table.fontMetrics().height()+6)

@@ -8,7 +8,7 @@ from git_visualizer.domain.models.worktree_file import ProtectedFileError
 from git_visualizer.presentation.controllers.ignore_flow import IgnorePermit
 from git_visualizer.presentation.controllers.manual_action import dispatch_dialog_action
 from git_visualizer.presentation.widgets.lossless_text import display_text, source_text
-from git_visualizer.presentation.widgets.window_style import action_row, large_dialog_layout
+from git_visualizer.presentation.widgets.window_style import style_dialog_button, action_row, large_dialog_layout
 
 
 class RootIgnoreDialog(QDialog):
@@ -142,6 +142,7 @@ class RootIgnoreDialog(QDialog):
                           "Что сделать с черновиком?", parent=self)
         save = box.addButton("Сохранить", QMessageBox.ButtonRole.AcceptRole)
         discard = box.addButton("Отбросить", QMessageBox.ButtonRole.DestructiveRole)
+        style_dialog_button(discard, role="danger")
         stay = box.addButton("Остаться", QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(stay)
         box.exec()

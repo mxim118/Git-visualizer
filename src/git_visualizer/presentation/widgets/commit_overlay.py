@@ -15,6 +15,7 @@ Application Services.
 from __future__ import annotations
 
 from git_visualizer.presentation.theme import toned_style
+from git_visualizer.presentation.widgets.window_style import style_card, style_backdrop, card_layout
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
@@ -44,8 +45,7 @@ class CommitOverlay(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("commit_overlay")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        toned_style(self, "#commit_overlay { background: rgba(15, 23, 42, 110); }")
+        style_backdrop(self)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         self._staged_count = 0
@@ -56,13 +56,7 @@ class CommitOverlay(QWidget):
 
         self.card = QFrame(self)
         self.card.setObjectName("commit_overlay_card")
-        toned_style(self.card,
-            "#commit_overlay_card {"
-            "  background: #ffffff;"
-            "  border: 1px solid #94a3b8;"
-            "  border-radius: 8px;"
-            "}"
-        )
+        style_card(self.card)
         self.card.setFixedWidth(_CARD_WIDTH)
         self.card.setMinimumHeight(_CARD_MIN_HEIGHT)
 
@@ -99,6 +93,7 @@ class CommitOverlay(QWidget):
 
         self.commit_button = QPushButton("Commit", self.card)
         self.commit_button.setObjectName("commit_overlay_commit")
+        self.commit_button.setProperty("primary", True)
         self.commit_button.setAutoDefault(False)
         self.commit_button.clicked.connect(self._submit)
 
@@ -109,14 +104,12 @@ class CommitOverlay(QWidget):
         buttons.addWidget(self.cancel_button)
         buttons.addWidget(self.commit_button)
 
-        card_layout = QVBoxLayout(self.card)
-        card_layout.setContentsMargins(16, 14, 16, 14)
-        card_layout.setSpacing(10)
-        card_layout.addWidget(self.title_label)
-        card_layout.addWidget(self.warning_label)
-        card_layout.addWidget(self.hint_label)
-        card_layout.addWidget(self.message_edit, 1)
-        card_layout.addLayout(buttons)
+        contents = card_layout(self.card)
+        contents.addWidget(self.title_label)
+        contents.addWidget(self.warning_label)
+        contents.addWidget(self.hint_label)
+        contents.addWidget(self.message_edit, 1)
+        contents.addLayout(buttons)
 
         # Карточка по центру затемнённой области поверх всего главного окна.
         centered = QHBoxLayout()

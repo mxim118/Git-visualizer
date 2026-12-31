@@ -13,7 +13,7 @@ from git_visualizer.domain.models.interactive_rebase import (
 from git_visualizer.domain.models.operation import GitOperationKind
 from git_visualizer.presentation.controllers.manual_action import dispatch_dialog_action
 from git_visualizer.presentation.widgets.action_feedback import show_action_feedback
-from git_visualizer.presentation.widgets.window_style import large_dialog_layout, ResponsiveActions
+from git_visualizer.presentation.widgets.window_style import style_dialog_button, large_dialog_layout, ResponsiveActions
 from git_visualizer.infrastructure.git.git_errors import GitLocalReadUnavailable
 from .reset_dialog import message
 from .replay_group_message_dialog import GroupMessageDialog, TAIL_WARNING
@@ -60,6 +60,7 @@ class InteractiveRebaseDialog(QDialog):
         self.setWindowTitle("Интерактивный Rebase")
         self.resize(930, 565)
         self.apply, self.retry, self.cancel = QPushButton("Переписать"), QPushButton("Обновить"), QPushButton("Отмена")
+        style_dialog_button(self.apply, role="danger")
         footer = ResponsiveActions((self.apply, self.retry, self.cancel))
         self.cancel.setDefault(True)
         layout = large_dialog_layout(self, scrollable=True, footer=footer)
@@ -69,6 +70,8 @@ class InteractiveRebaseDialog(QDialog):
         self.details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.details)
         self.table = QTableWidget(0, 5)
+        self.table.verticalHeader().hide()
+        self.table.setShowGrid(False)
         self.table.setObjectName("interactive_rebase_plan")
         self.table.setHorizontalHeaderLabels(("Исходный №", "Группа", "Действие", "OID", "Сообщение"))
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)

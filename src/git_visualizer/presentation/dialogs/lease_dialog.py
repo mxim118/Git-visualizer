@@ -4,7 +4,9 @@ from git_visualizer.presentation.controllers.manual_action import dispatch_dialo
 from git_visualizer.presentation.widgets.action_feedback import show_action_feedback
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialog,QHBoxLayout,QLabel,QLineEdit,QPushButton,QVBoxLayout
+from git_visualizer.presentation.widgets.window_style import style_dialog_button, dialog_layout
+
+from PySide6.QtWidgets import QDialog,QHBoxLayout,QLabel,QLineEdit,QPushButton
 
 from git_visualizer.domain.models.lease import LeasePushOutcome
 from git_visualizer.infrastructure.git.git_errors import GitCommandError,GitErrorKind,GitOutputParseError,GitTimeoutError
@@ -33,7 +35,7 @@ class LeaseDialog(QDialog):
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowTitle("Принудительно отправить с проверкой")
         self.resize(650,300)
-        layout=QVBoxLayout(self)
+        layout = dialog_layout(self)
         self.details=QLabel()
         self.status=QLabel()
         self.word=QLineEdit()
@@ -46,6 +48,7 @@ class LeaseDialog(QDialog):
         layout.addWidget(self.status)
         row=QHBoxLayout()
         self.apply,self.retry,self.cancel=QPushButton("Отправить с проверкой"),QPushButton("Обновить предпросмотр"),QPushButton("Отмена")
+        style_dialog_button(self.apply, role="danger")
         for b in (self.apply,self.retry,self.cancel):
             b.setAutoDefault(False)
             row.addWidget(b)

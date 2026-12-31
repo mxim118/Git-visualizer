@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QDialog, QLabel, QMessageBox, QPlainTextEdit, QPu
 
 from git_visualizer.domain.models.conflict_editor import contains_markers
 from git_visualizer.domain.models.operation import GitOperationKind
-from git_visualizer.presentation.widgets.window_style import action_row, large_dialog_layout
+from git_visualizer.presentation.widgets.window_style import style_dialog_button, action_row, large_dialog_layout
 
 
 from git_visualizer.presentation.widgets.lossless_text import display_text as _display, source_text as _source
@@ -80,10 +80,12 @@ class ConflictEditorDialog(QDialog):
         split = QSplitter(Qt.Orientation.Horizontal, self)
         source_area = QWidget(split)
         source_layout = QVBoxLayout(source_area)
+        source_layout.setContentsMargins(0, 0, 4, 0)
         self.source_format = QLabel("Источники из индекса · только чтение", source_area)
         self.source_format.setWordWrap(True)
         source_layout.addWidget(self.source_format)
         self.sources = QTabWidget(source_area)
+        self.sources.tabBar().setDrawBase(False)
         source_layout.addWidget(self.sources)
         self.views = []
         for label in ("Общий предок (1)", "Текущий индекс, стадия 2", "Применяемая сторона, стадия 3"):
@@ -92,6 +94,7 @@ class ConflictEditorDialog(QDialog):
             self.views.append(edit)
         result_area = QWidget(split)
         r = QVBoxLayout(result_area)
+        r.setContentsMargins(4, 0, 0, 0)
         self.format = QLabel("Результат из рабочего файла", self)
         self.format.setWordWrap(True)
         r.addWidget(self.format)
@@ -112,6 +115,7 @@ class ConflictEditorDialog(QDialog):
         self.undo = QPushButton("Отменить правку", self)
         self.reload = QPushButton("Перечитать", self)
         self.save = QPushButton("Сохранить файл", self)
+        style_dialog_button(self.save, role="primary")
         for button in (self.use, self.undo, self.reload, self.save):
             row.addWidget(button)
             button.setAutoDefault(False)

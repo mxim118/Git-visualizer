@@ -4,7 +4,9 @@ from git_visualizer.presentation.controllers.manual_action import dispatch_dialo
 from git_visualizer.presentation.widgets.action_feedback import show_action_feedback
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+from git_visualizer.presentation.widgets.window_style import style_dialog_button, dialog_layout
+
+from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton
 
 from git_visualizer.domain.models.operation import GitOperationKind
 from .reset_dialog import message
@@ -22,7 +24,7 @@ class RebaseDialog(QDialog):
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowTitle("Перебазировать текущую ветку")
         self.resize(620, 250)
-        layout = QVBoxLayout(self)
+        layout = dialog_layout(self)
         self.details, self.status = QLabel(), QLabel()
         for label in (self.details, self.status):
             label.setWordWrap(True)
@@ -30,6 +32,7 @@ class RebaseDialog(QDialog):
             layout.addWidget(label)
         actions = QHBoxLayout()
         self.apply, self.retry, self.cancel = QPushButton("Перебазировать"), QPushButton("Обновить"), QPushButton("Отмена")
+        style_dialog_button(self.apply, role="danger")
         for button in (self.apply, self.retry, self.cancel):
             actions.addWidget(button)
             button.setAutoDefault(False)

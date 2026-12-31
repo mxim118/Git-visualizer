@@ -12,14 +12,16 @@ from __future__ import annotations
 
 from git_visualizer.presentation.theme import toned_style
 
+from git_visualizer.presentation.widgets.window_style import style_dialog_button, dialog_layout
+
+from git_visualizer.presentation.widgets.quiet_inputs import QuietCheckBox
+
 from PySide6.QtWidgets import (
-    QCheckBox,
     QDialog,
     QDialogButtonBox,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
-    QVBoxLayout,
     QWidget,
 )
 
@@ -44,7 +46,7 @@ class CreateTagDialog(QDialog):
         self.setModal(True)
         self.setMinimumWidth(520)
 
-        title = QLabel("Новый тег", self)
+        title = QLabel("Имя тега", self)
         title.setObjectName("create_tag_title")
         title.setProperty("typographyRole", "heading")
         title.setStyleSheet("font-size: 16px; font-weight: 600;")
@@ -64,7 +66,7 @@ class CreateTagDialog(QDialog):
         self.name_edit.setAccessibleName("Имя нового тега")
         self.name_edit.setMaxLength(255)
 
-        self.annotated_checkbox = QCheckBox(
+        self.annotated_checkbox = QuietCheckBox(
             "Annotated-тег с сообщением", self
         )
         self.annotated_checkbox.setObjectName("create_tag_annotated_checkbox")
@@ -98,6 +100,7 @@ class CreateTagDialog(QDialog):
         self.create_button = self.buttons.button(
             QDialogButtonBox.StandardButton.Save
         )
+        style_dialog_button(self.create_button, role="primary")
         self.create_button.setText("Создать")
         self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(
             "Отмена"
@@ -105,11 +108,9 @@ class CreateTagDialog(QDialog):
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 20, 20, 20)
-        layout.setSpacing(12)
-        layout.addWidget(title)
+        layout = dialog_layout(self)
         layout.addWidget(target)
+        layout.addWidget(title)
         layout.addWidget(self.name_edit)
         layout.addWidget(self.annotated_checkbox)
         layout.addWidget(self.message_label)

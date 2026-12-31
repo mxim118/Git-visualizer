@@ -1,7 +1,9 @@
 """Two and only two Git settings; local and effective provenance stay separate."""
 from PySide6.QtCore import Qt
+from git_visualizer.presentation.widgets.quiet_inputs import QuietComboBox
+
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDialog, QHBoxLayout, QHeaderView, QLabel,
+    QAbstractItemView, QDialog, QHBoxLayout, QHeaderView, QLabel,
     QMessageBox, QPushButton, QTableWidget, QTableWidgetItem,
 )
 
@@ -62,6 +64,8 @@ class GitConfigDialog(QDialog):
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self.table = QTableWidget(0, 4, self)
+        self.table.verticalHeader().hide()
+        self.table.setShowGrid(False)
         self.table.setObjectName("git_config_table")
         self.table.setHorizontalHeaderLabels(("Ключ", "Local (общий)", "Effective (последнее)", "Состояние / область"))
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -74,7 +78,7 @@ class GitConfigDialog(QDialog):
         self.table.setColumnWidth(2, 200)
         layout.addWidget(self.table, 1)
         choice = QHBoxLayout()
-        self.value = QComboBox(self)
+        self.value = QuietComboBox(self)
         self.value.setObjectName("git_config_value")
         choice.addWidget(QLabel("Новое локальное значение:", self))
         choice.addWidget(self.value, 1)

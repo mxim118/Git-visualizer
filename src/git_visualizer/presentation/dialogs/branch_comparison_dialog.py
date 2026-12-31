@@ -1,7 +1,11 @@
 """Choose the directed pair of named branch refs; no Git access."""
+from git_visualizer.presentation.widgets.window_style import dialog_layout
+
+from git_visualizer.presentation.widgets.quiet_inputs import QuietComboBox
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QPushButton, QVBoxLayout,
+    QDialog, QDialogButtonBox, QFormLayout, QLabel, QPushButton,
 )
 
 from git_visualizer.domain.models.branch import is_comparable_branch_ref, validate_branch_pair
@@ -20,7 +24,7 @@ class BranchComparisonDialog(QDialog):
         self.base_label.setObjectName("branch_comparison_base")
         self.base_label.setTextFormat(Qt.TextFormat.PlainText)
         self.base_label.setWordWrap(True)
-        self.target_combo = QComboBox()
+        self.target_combo = QuietComboBox()
         self.target_combo.setObjectName("branch_comparison_target")
         self.swap_button = QPushButton("Поменять A и B")
         self.swap_button.setObjectName("branch_comparison_swap")
@@ -40,7 +44,7 @@ class BranchComparisonDialog(QDialog):
         form.addRow("A (база):",self.base_label)
         form.addRow("B (результат):",self.target_combo)
         form.addRow(self.swap_button)
-        layout = QVBoxLayout(self)
+        layout = dialog_layout(self)
         layout.addWidget(message)
         layout.addLayout(form)
         layout.addWidget(self.buttons)

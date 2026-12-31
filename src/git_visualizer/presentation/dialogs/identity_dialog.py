@@ -127,7 +127,7 @@ class IdentityDialog(BusyGuardedDialog):
             edit.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             edit.setText(_EMPTY_VALUE)
         effective_form = QFormLayout(self.effective_group)
-        effective_form.setContentsMargins(12, 18, 12, 12)
+        effective_form.setContentsMargins(0, 8, 0, 4)
         effective_form.setSpacing(8)
         effective_form.addRow("Имя (user.name):", self.effective_name_edit)
         effective_form.addRow("Email (user.email):", self.effective_email_edit)
@@ -325,7 +325,7 @@ def _fill_identity_group(
 ) -> None:
     """Создаёт форму группы Local/Global: поля, подсказку и кнопку сохранения."""
     layout = QVBoxLayout(group)
-    layout.setContentsMargins(12, 18, 12, 12)
+    layout.setContentsMargins(0, 8, 0, 4)
     layout.setSpacing(8)
 
     hint_label = QLabel(hint, group)

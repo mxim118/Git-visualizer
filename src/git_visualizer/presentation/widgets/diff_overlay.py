@@ -62,9 +62,7 @@ class DiffOverlay(QWidget):
         self.worktree_host = None
         # Embedded detail pane, not a centered workspace overlay.
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        toned_style(self,
-            "#diff_overlay { background: palette(base); border: 1px solid palette(mid); }"
-        )
+        toned_style(self, "#diff_overlay { background: palette(base); border: none; }")
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         title = self.section_title = QLabel("Diff файла")

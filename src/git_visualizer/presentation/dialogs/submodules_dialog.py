@@ -35,6 +35,8 @@ class SubmodulesDialog(QDialog):
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self.table = QTableWidget(0, 5, self)
+        self.table.verticalHeader().hide()
+        self.table.setShowGrid(False)
         self.table.setObjectName("submodule_table")
         self.table.setHorizontalHeaderLabels(("Путь", "OID в HEAD", "OID индекса", "HEAD подмодуля", "Состояние"))
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)

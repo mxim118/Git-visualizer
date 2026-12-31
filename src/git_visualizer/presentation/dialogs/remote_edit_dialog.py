@@ -9,13 +9,14 @@ from __future__ import annotations
 
 from git_visualizer.presentation.theme import toned_style
 
+from git_visualizer.presentation.widgets.window_style import dialog_layout
+
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFormLayout,
     QLabel,
     QLineEdit,
-    QVBoxLayout,
     QWidget,
 )
 
@@ -98,9 +99,7 @@ class RemoteEditDialog(QDialog):
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 20, 20, 20)
-        layout.setSpacing(12)
+        layout = dialog_layout(self)
         layout.addWidget(title)
         layout.addWidget(hint)
         layout.addLayout(form)

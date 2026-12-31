@@ -126,6 +126,7 @@ class GitJournalDialog(QDialog):
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().hide()
+        self.table.setShowGrid(False)
         header = self.table.horizontalHeader()
         # Interactive widths avoid measuring every record to paint one viewport.
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)

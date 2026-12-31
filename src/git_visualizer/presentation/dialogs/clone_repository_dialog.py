@@ -3,13 +3,16 @@
 from pathlib import Path
 
 from git_visualizer.presentation.widgets.action_feedback import show_action_feedback
+from git_visualizer.presentation.widgets.action_menu import command_icon
+
+from git_visualizer.presentation.widgets.window_style import style_dialog_button, dialog_layout
+
+from git_visualizer.presentation.widgets.quiet_inputs import QuietComboBox, QuietSpinBox
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
-    QComboBox,
-    QSpinBox,
     QToolButton,
     QFileDialog,
     QFormLayout,
@@ -18,7 +21,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QProgressBar,
     QPushButton,
-    QVBoxLayout,
     QWidget,
 )
 
@@ -68,26 +70,27 @@ class CloneRepositoryDialog(QDialog):
         buttons = QDialogButtonBox(self)
         self.clone_button = buttons.addButton("Клонировать", QDialogButtonBox.ButtonRole.AcceptRole)
         self.cancel_button = buttons.addButton("Отмена", QDialogButtonBox.ButtonRole.RejectRole)
+        style_dialog_button(self.clone_button, role="primary")
         self.clone_button.setDefault(True)
         buttons.accepted.connect(self._request_clone)
         buttons.rejected.connect(self.reject)
 
-        layout = QVBoxLayout(self)
+        layout = dialog_layout(self)
         layout.addLayout(form)
         self.options_toggle = QToolButton(self)
         self.options_toggle.setText("Параметры")
         self.options_toggle.setCheckable(True)
         self.options_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.options_toggle.setArrowType(Qt.ArrowType.RightArrow)
+        self.refresh_appearance()
         layout.addWidget(self.options_toggle)
         self.options_panel = QWidget(self)
         option_form = QFormLayout(self.options_panel)
         self.branch_edit = QLineEdit(self)
         self.branch_edit.setPlaceholderText("HEAD источника")
-        self.depth_spin = QSpinBox(self)
+        self.depth_spin = QuietSpinBox(self)
         self.depth_spin.setRange(0, 10000)
         self.depth_spin.setSpecialValueText("Полная история")
-        self.scope_combo = QComboBox(self)
+        self.scope_combo = QuietComboBox(self)
         self.scope_combo.addItem("По умолчанию Git", CloneScope.DEFAULT)
         self.scope_combo.addItem("Только одна ветка", CloneScope.SINGLE)
         self.scope_combo.addItem("Все ветки", CloneScope.ALL)
@@ -187,7 +190,11 @@ class CloneRepositoryDialog(QDialog):
 
     def _toggle_options(self, opened):
         self.options_panel.setVisible(opened)
-        self.options_toggle.setArrowType(Qt.ArrowType.DownArrow if opened else Qt.ArrowType.RightArrow)
+        self.refresh_appearance()
+
+    def refresh_appearance(self):
+        glyph = "chevron-down" if self.options_toggle.isChecked() else "chevron-right"
+        self.options_toggle.setIcon(command_icon(glyph))
 
     def options(self):
         return CloneOptions(branch=self.branch_edit.text() or None,

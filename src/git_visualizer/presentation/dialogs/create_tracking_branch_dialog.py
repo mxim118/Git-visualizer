@@ -11,12 +11,13 @@ from __future__ import annotations
 
 from git_visualizer.presentation.theme import toned_style
 
+from git_visualizer.presentation.widgets.window_style import style_dialog_button, dialog_layout
+
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QLabel,
     QLineEdit,
-    QVBoxLayout,
     QWidget,
 )
 
@@ -86,6 +87,7 @@ class CreateTrackingBranchDialog(QDialog):
         self.create_button = self.buttons.button(
             QDialogButtonBox.StandardButton.Save
         )
+        style_dialog_button(self.create_button, role="primary")
         self.create_button.setText("Создать и переключиться")
         self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(
             "Отмена"
@@ -93,9 +95,7 @@ class CreateTrackingBranchDialog(QDialog):
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 20, 20, 20)
-        layout.setSpacing(12)
+        layout = dialog_layout(self)
         layout.addWidget(title)
         layout.addWidget(self.remote_label)
         layout.addWidget(name_label)

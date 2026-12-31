@@ -4,8 +4,12 @@ from git_visualizer.presentation.controllers.manual_action import dispatch_dialo
 from git_visualizer.presentation.widgets.action_feedback import show_action_feedback
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit,
-                               QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout)
+from git_visualizer.presentation.widgets.window_style import style_dialog_button, dialog_layout
+
+from git_visualizer.presentation.widgets.quiet_inputs import QuietComboBox
+
+from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QLineEdit,
+                               QMessageBox, QPlainTextEdit, QPushButton)
 
 from git_visualizer.domain.models.reset import ResetMode
 from git_visualizer.infrastructure.git.git_errors import GitTimeoutError
@@ -28,8 +32,8 @@ class ResetDialog(QDialog):
         self.preview = None
         self.writing = False
         self.notice = ""
-        layout = QVBoxLayout(self)
-        self.mode = QComboBox()
+        layout = dialog_layout(self)
+        self.mode = QuietComboBox()
         for title, mode in (("Выберите режим…", None), ("Soft", ResetMode.SOFT),
                             ("Mixed", ResetMode.MIXED), ("Hard", ResetMode.HARD)):
             self.mode.addItem(title, mode)
@@ -49,6 +53,7 @@ class ResetDialog(QDialog):
         buttons = QHBoxLayout()
         self.retry = QPushButton("Обновить")
         self.apply = QPushButton("Подтвердить…")
+        style_dialog_button(self.apply, role="danger")
         self.cancel = QPushButton("Закрыть")
         for button in (self.retry, self.apply, self.cancel):
             buttons.addWidget(button)
@@ -120,6 +125,7 @@ class ResetDialog(QDialog):
                           f"Режим: {p.mode.value.upper()}. Reflog не восстановит незакоммиченные данные.",
                           QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel, self)
         box.setTextFormat(Qt.TextFormat.PlainText)
+        style_dialog_button(box.button(QMessageBox.StandardButton.Ok), role="danger")
         box.setDefaultButton(QMessageBox.StandardButton.Cancel)
         box.setEscapeButton(QMessageBox.StandardButton.Cancel)
         return box.exec() == QMessageBox.StandardButton.Ok

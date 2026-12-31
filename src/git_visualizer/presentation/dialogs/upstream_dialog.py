@@ -10,13 +10,15 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from git_visualizer.presentation.widgets.window_style import dialog_layout
+
+from git_visualizer.presentation.widgets.quiet_inputs import QuietComboBox
+
 from PySide6.QtWidgets import (
-    QComboBox,
     QDialog,
     QHBoxLayout,
     QLabel,
     QPushButton,
-    QVBoxLayout,
     QWidget,
 )
 
@@ -55,7 +57,7 @@ class UpstreamDialog(QDialog):
         self.current_label = QLabel(f"Текущий upstream: {current}", self)
         self.current_label.setObjectName("upstream_current_label")
 
-        self.upstream_combo = QComboBox(self)
+        self.upstream_combo = QuietComboBox(self)
         self.upstream_combo.setObjectName("upstream_branch_combo")
         self.upstream_combo.addItems(
             remote.name for remote in self._remote_branches
@@ -89,7 +91,7 @@ class UpstreamDialog(QDialog):
         buttons.addStretch(1)
         buttons.addWidget(self.cancel_button)
 
-        layout = QVBoxLayout(self)
+        layout = dialog_layout(self)
         layout.addWidget(title)
         layout.addWidget(self.current_label)
         layout.addWidget(QLabel("Remote-tracking ветка:", self))

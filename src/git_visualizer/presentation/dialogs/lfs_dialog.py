@@ -34,6 +34,8 @@ class LFSDialog(QDialog):
         self.message.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.message)
         self.table=QTableWidget(0,4,self)
+        self.table.verticalHeader().hide()
+        self.table.setShowGrid(False)
         self.table.setHorizontalHeaderLabels(["Путь","SHA-256","Байты","Состояние"])
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)

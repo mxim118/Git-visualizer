@@ -412,6 +412,156 @@ def apply_theme(name, accent=None, *, schedule_refresh=None, on_finished=None, o
         QPushButton[settingsSection="true"]:checked:enabled:hover, QPushButton[settingsSection="true"]:checked:enabled:focus {
             background: %(selected_focus)s; }
         QPushButton[settingsSection="true"]:enabled:pressed { background: %(selected)s; }
+        /* ButtonBox buttons can be polished while the dialog is still being built. */
+        QDialog QDialogButtonBox QPushButton { background: %(raised)s; color: %(text)s;
+            border: none; border-radius: 5px; padding: 5px 8px; }
+        QDialog QDialogButtonBox QPushButton:enabled:hover,
+        QDialog QDialogButtonBox QPushButton:enabled:focus { background: %(hover)s; }
+        QDialog QDialogButtonBox QPushButton[primary="true"],
+        QDialog QDialogButtonBox QPushButton:enabled:pressed { background: %(selected)s; }
+        QDialog QDialogButtonBox QPushButton[primary="true"]:enabled:hover,
+        QDialog QDialogButtonBox QPushButton[primary="true"]:enabled:focus { background: %(selected_focus)s; }
+        QDialog QDialogButtonBox QPushButton:disabled { background: %(raised)s; color: %(disabled)s; }
+        QDialog QDialogButtonBox QPushButton[danger="true"] { color: %(danger)s; }
+        QDialog QDialogButtonBox QPushButton[danger="true"]:disabled { color: %(danger_disabled)s; }
+        QMessageBox QTextEdit, QMessageBox QTextEdit:focus { background: %(surface)s; border: none; }
+        /* Native dialogs and workspace cards share a single, calm content surface.
+           No native white corners, grid of outlines, or focus rings on every control. */
+        QDialog[gitDialog="true"] QPushButton,
+        QDialog[gitDialog="true"] QToolButton,
+        QWidget[gitDialogCard="true"] QPushButton,
+        QWidget[gitDialogCard="true"] QToolButton,
+        QMessageBox QPushButton,
+        QMessageBox QToolButton { background: %(raised)s; color: %(text)s; border: none; border-radius: 5px; padding: 5px 8px; }
+        QDialog[gitDialog="true"] QPushButton:enabled:hover,
+        QDialog[gitDialog="true"] QPushButton:enabled:focus,
+        QDialog[gitDialog="true"] QToolButton:enabled:hover,
+        QDialog[gitDialog="true"] QToolButton:enabled:focus,
+        QWidget[gitDialogCard="true"] QPushButton:enabled:hover,
+        QWidget[gitDialogCard="true"] QPushButton:enabled:focus,
+        QWidget[gitDialogCard="true"] QToolButton:enabled:hover,
+        QWidget[gitDialogCard="true"] QToolButton:enabled:focus,
+        QMessageBox QPushButton:enabled:hover,
+        QMessageBox QPushButton:enabled:focus,
+        QMessageBox QToolButton:enabled:hover,
+        QMessageBox QToolButton:enabled:focus { background: %(hover)s; }
+        QDialog[gitDialog="true"] QPushButton:checked,
+        QDialog[gitDialog="true"] QToolButton:checked,
+        QDialog[gitDialog="true"] QPushButton[primary="true"],
+        QDialog[gitDialog="true"] QPushButton:enabled:pressed,
+        QDialog[gitDialog="true"] QToolButton:enabled:pressed,
+        QWidget[gitDialogCard="true"] QPushButton:checked,
+        QWidget[gitDialogCard="true"] QToolButton:checked,
+        QWidget[gitDialogCard="true"] QPushButton[primary="true"],
+        QWidget[gitDialogCard="true"] QPushButton:enabled:pressed,
+        QWidget[gitDialogCard="true"] QToolButton:enabled:pressed,
+        QMessageBox QPushButton:checked,
+        QMessageBox QToolButton:checked,
+        QMessageBox QPushButton[primary="true"],
+        QMessageBox QPushButton:enabled:pressed,
+        QMessageBox QToolButton:enabled:pressed { background: %(selected)s; }
+        QDialog[gitDialog="true"] QPushButton:checked:enabled:hover,
+        QDialog[gitDialog="true"] QPushButton:checked:enabled:focus,
+        QDialog[gitDialog="true"] QToolButton:checked:enabled:hover,
+        QDialog[gitDialog="true"] QToolButton:checked:enabled:focus,
+        QDialog[gitDialog="true"] QPushButton[primary="true"]:enabled:hover,
+        QDialog[gitDialog="true"] QPushButton[primary="true"]:enabled:focus,
+        QWidget[gitDialogCard="true"] QPushButton:checked:enabled:hover,
+        QWidget[gitDialogCard="true"] QPushButton:checked:enabled:focus,
+        QWidget[gitDialogCard="true"] QToolButton:checked:enabled:hover,
+        QWidget[gitDialogCard="true"] QToolButton:checked:enabled:focus,
+        QWidget[gitDialogCard="true"] QPushButton[primary="true"]:enabled:hover,
+        QWidget[gitDialogCard="true"] QPushButton[primary="true"]:enabled:focus,
+        QMessageBox QPushButton:checked:enabled:hover,
+        QMessageBox QPushButton:checked:enabled:focus,
+        QMessageBox QToolButton:checked:enabled:hover,
+        QMessageBox QToolButton:checked:enabled:focus,
+        QMessageBox QPushButton[primary="true"]:enabled:hover,
+        QMessageBox QPushButton[primary="true"]:enabled:focus { background: %(selected_focus)s; }
+        QDialog[gitDialog="true"] QPushButton:disabled,
+        QDialog[gitDialog="true"] QToolButton:disabled,
+        QWidget[gitDialogCard="true"] QPushButton:disabled,
+        QWidget[gitDialogCard="true"] QToolButton:disabled,
+        QMessageBox QPushButton:disabled,
+        QMessageBox QToolButton:disabled { color: %(disabled)s; background: %(raised)s; }
+        QDialog[gitDialog="true"] QPushButton[danger="true"],
+        QWidget[gitDialogCard="true"] QPushButton[danger="true"],
+        QMessageBox QPushButton[danger="true"] { color: %(danger)s; }
+        QDialog[gitDialog="true"] QPushButton[danger="true"]:disabled,
+        QWidget[gitDialogCard="true"] QPushButton[danger="true"]:disabled,
+        QMessageBox QPushButton[danger="true"]:disabled { color: %(danger_disabled)s; }
+        QDialog[gitDialog="true"] QLineEdit,
+        QDialog[gitDialog="true"] QComboBox,
+        QDialog[gitDialog="true"] QSpinBox,
+        QDialog[gitDialog="true"] QPlainTextEdit,
+        QDialog[gitDialog="true"] QTextEdit,
+        QWidget[gitDialogCard="true"] QLineEdit,
+        QWidget[gitDialogCard="true"] QComboBox,
+        QWidget[gitDialogCard="true"] QSpinBox,
+        QWidget[gitDialogCard="true"] QPlainTextEdit,
+        QWidget[gitDialogCard="true"] QTextEdit { background: %(raised)s; color: %(text)s; border: none; border-radius: 5px; padding: 5px 7px; }
+        QDialog[gitDialog="true"] QLineEdit:focus,
+        QDialog[gitDialog="true"] QComboBox:focus,
+        QDialog[gitDialog="true"] QSpinBox:focus,
+        QDialog[gitDialog="true"] QPlainTextEdit:focus,
+        QDialog[gitDialog="true"] QTextEdit:focus,
+        QWidget[gitDialogCard="true"] QLineEdit:focus,
+        QWidget[gitDialogCard="true"] QComboBox:focus,
+        QWidget[gitDialogCard="true"] QSpinBox:focus,
+        QWidget[gitDialogCard="true"] QPlainTextEdit:focus,
+        QWidget[gitDialogCard="true"] QTextEdit:focus { background: %(hover)s; border: none; }
+        QDialog[gitDialog="true"] QLineEdit:disabled,
+        QDialog[gitDialog="true"] QComboBox:disabled,
+        QDialog[gitDialog="true"] QSpinBox:disabled,
+        QDialog[gitDialog="true"] QPlainTextEdit:disabled,
+        QWidget[gitDialogCard="true"] QLineEdit:disabled,
+        QWidget[gitDialogCard="true"] QComboBox:disabled,
+        QWidget[gitDialogCard="true"] QSpinBox:disabled,
+        QWidget[gitDialogCard="true"] QPlainTextEdit:disabled { background: %(surface)s; color: %(disabled)s; }
+        QDialog[gitDialog="true"] QComboBox[quietArrow="true"],
+        QDialog[gitDialog="true"] QSpinBox[quietArrow="true"],
+        QWidget[gitDialogCard="true"] QComboBox[quietArrow="true"],
+        QWidget[gitDialogCard="true"] QSpinBox[quietArrow="true"] { padding-right: 26px; }
+        QDialog[gitDialog="true"] QSpinBox QLineEdit,
+        QDialog[gitDialog="true"] QSpinBox QLineEdit:focus,
+        QWidget[gitDialogCard="true"] QSpinBox QLineEdit,
+        QWidget[gitDialogCard="true"] QSpinBox QLineEdit:focus { background: transparent; padding: 0; border: none; }
+        QDialog[gitDialog="true"] QTextEdit#window_metadata,
+        QDialog[gitDialog="true"] QTextEdit#window_metadata:focus,
+        QWidget[gitDialogCard="true"] QTextEdit#window_metadata,
+        QWidget[gitDialogCard="true"] QTextEdit#window_metadata:focus { background: %(canvas)s; border: none; padding: 0; }
+        QDialog[gitDialog="true"] QTableView,
+        QDialog[gitDialog="true"] QTreeView,
+        QDialog[gitDialog="true"] QListView,
+        QDialog[gitDialog="true"] QTableView:focus,
+        QDialog[gitDialog="true"] QTreeView:focus,
+        QDialog[gitDialog="true"] QListView:focus,
+        QWidget[gitDialogCard="true"] QTableView,
+        QWidget[gitDialogCard="true"] QTreeView,
+        QWidget[gitDialogCard="true"] QListView,
+        QWidget[gitDialogCard="true"] QTableView:focus,
+        QWidget[gitDialogCard="true"] QTreeView:focus,
+        QWidget[gitDialogCard="true"] QListView:focus { background: %(surface)s; border: none; outline: none; border-radius: 0; gridline-color: transparent; }
+        QDialog[gitDialog="true"] QHeaderView,
+        QWidget[gitDialogCard="true"] QHeaderView { background: %(raised)s; border: none; }
+        QDialog[gitDialog="true"] QHeaderView::section,
+        QWidget[gitDialogCard="true"] QHeaderView::section { background: %(raised)s; color: %(muted)s; border: none; padding: 5px; }
+        QDialog[gitDialog="true"] QTableCornerButton::section,
+        QWidget[gitDialogCard="true"] QTableCornerButton::section { background: %(raised)s; border: none; }
+        QDialog[gitDialog="true"] QGroupBox { border: none; margin-top: 20px; padding-top: 4px; background: transparent; }
+        QDialog[gitDialog="true"] QGroupBox::title { subcontrol-origin: margin; left: 0; color: %(text)s; font-family: "%(mono_family)s"; font-weight: 600; }
+        QDialog[gitDialog="true"] QTabWidget::pane,
+        QDialog[gitDialog="true"] QTabBar { background: %(canvas)s; border: none; outline: none; }
+        QDialog[gitDialog="true"] QTabBar::tab { background: transparent; border: none; border-radius: 5px; padding: 5px 7px; }
+        QDialog[gitDialog="true"] QTabBar::tab:selected { background: %(selected)s; color: %(text)s; }
+        QDialog[gitDialog="true"] QTabBar::tab:hover,
+        QDialog[gitDialog="true"] QTabBar::tab:focus { background: %(hover)s; }
+        QDialog[gitDialog="true"] QTabBar::tab:selected:hover,
+        QDialog[gitDialog="true"] QTabBar::tab:selected:focus { background: %(selected_focus)s; }
+        #diff_overlay QPushButton#diff_overlay_close { background: transparent; border: none; padding: 3px; }
+        #diff_overlay QPushButton#diff_overlay_close:enabled:hover,
+        #diff_overlay QPushButton#diff_overlay_close:enabled:focus { background: %(hover)s; }
+        #diff_overlay QPushButton#diff_overlay_close:enabled:pressed { background: %(selected)s; }
         #last_project { background: %(raised)s; border: 1px solid %(line)s; padding: 12px;
             border-radius: 8px; text-align: left; font-size: 15px; font-weight: 600; }
     """ % c)

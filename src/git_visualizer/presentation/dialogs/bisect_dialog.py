@@ -1,5 +1,7 @@
 """Choose known good/bad from the already loaded graph; no Git in widgets."""
 from PySide6.QtCore import Qt, Signal
+from git_visualizer.presentation.widgets.quiet_inputs import QuietComboBox
+
 from PySide6.QtWidgets import QComboBox, QDialog, QLabel, QMessageBox, QPushButton
 
 from git_visualizer.infrastructure.git.git_errors import GitLocalReadUnavailable
@@ -38,8 +40,8 @@ class BisectDialog(QDialog):
         self.setWindowTitle("Поиск проблемного коммита (Bisect)")
         self.resize(800, 420)
         layout = large_dialog_layout(self)
-        self.good = QComboBox(self)
-        self.bad = QComboBox(self)
+        self.good = QuietComboBox(self)
+        self.bad = QuietComboBox(self)
         for label, combo in (("Известный good (работает)", self.good),
                              ("Известный bad (не работает)", self.bad)):
             layout.addWidget(QLabel(label, self))

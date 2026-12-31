@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from git_visualizer.presentation.widgets.window_style import style_dialog_button
 from git_visualizer.presentation.widgets.action_feedback import ActionFeedback, show_action_feedback
 from git_visualizer.presentation.widgets.workspace_status_bar import WorkspaceStatusBar
 from git_visualizer.application.errors import (
@@ -3982,6 +3983,7 @@ class MainWindow(QMainWindow):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
         )
         # По умолчанию — отмена: потерять изменения случайным Enter нельзя.
+        style_dialog_button(box.button(QMessageBox.StandardButton.Yes), role="danger")
         box.setDefaultButton(QMessageBox.StandardButton.No)
         return box.exec() == QMessageBox.StandardButton.Yes
 
@@ -4162,6 +4164,7 @@ class MainWindow(QMainWindow):
         box.setStandardButtons(
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
         )
+        style_dialog_button(box.button(QMessageBox.StandardButton.Yes), role="danger")
         box.setDefaultButton(QMessageBox.StandardButton.No)
         return box.exec() == QMessageBox.StandardButton.Yes
 
@@ -4841,6 +4844,7 @@ class MainWindow(QMainWindow):
         box.setStandardButtons(
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
         )
+        style_dialog_button(box.button(QMessageBox.StandardButton.Yes), role="danger")
         box.setDefaultButton(QMessageBox.StandardButton.No)
         return box.exec() == QMessageBox.StandardButton.Yes
 
@@ -4875,6 +4879,7 @@ class MainWindow(QMainWindow):
         box.setStandardButtons(
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
         )
+        style_dialog_button(box.button(QMessageBox.StandardButton.Yes), role="danger")
         box.setDefaultButton(QMessageBox.StandardButton.No)
         return box.exec() == QMessageBox.StandardButton.Yes
 
@@ -5536,6 +5541,7 @@ class MainWindow(QMainWindow):
         box.setStandardButtons(
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
         )
+        style_dialog_button(box.button(QMessageBox.StandardButton.Yes), role="danger")
         box.setDefaultButton(QMessageBox.StandardButton.No)
         return box.exec() == QMessageBox.StandardButton.Yes
 
@@ -5556,6 +5562,7 @@ class MainWindow(QMainWindow):
         box.setStandardButtons(
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
         )
+        style_dialog_button(box.button(QMessageBox.StandardButton.Yes), role="danger")
         box.setDefaultButton(QMessageBox.StandardButton.No)
         return box.exec() == QMessageBox.StandardButton.Yes
 

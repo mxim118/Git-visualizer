@@ -31,7 +31,7 @@ from git_visualizer.presentation.theme import toned_style
 from git_visualizer.presentation.widgets.setting_switch import SettingSwitch
 from git_visualizer.presentation.widgets.shimmer_label import ShimmerLabel
 from git_visualizer.presentation.widgets.quiet_inputs import QuietComboBox, QuietSpinBox
-from git_visualizer.presentation.widgets.window_style import large_dialog_layout, style_title
+from git_visualizer.presentation.widgets.window_style import style_dialog_button, large_dialog_layout, style_title
 
 
 def _accent_swatch(accent, theme):
@@ -284,7 +284,7 @@ class SettingsDialog(QDialog):
         save = self.save_button = buttons.button(QDialogButtonBox.StandardButton.Save)
         cancel = self.cancel_button = buttons.button(QDialogButtonBox.StandardButton.Cancel)
         save.setText("Сохранить")
-        save.setProperty("primary", True)
+        style_dialog_button(save, role="primary")
         cancel.setText("Отмена")
         cancel.setToolTip("Закрыть окно, не сохраняя последующие изменения.")
         buttons.accepted.connect(self.request_save)
@@ -301,6 +301,8 @@ class SettingsDialog(QDialog):
         footer.addWidget(buttons)
 
         layout = large_dialog_layout(self)
+        # The settings sidebar and inputs already have their own approved styling.
+        self.setProperty("gitDialog", False)
         sections = QHBoxLayout()
         sections.setSpacing(14)
         sections.addWidget(sidebar)
