@@ -1787,10 +1787,6 @@ class GraphView(QGraphicsView):
             item = item.parentItem()
         return None
 
-    def _tag_label_at(self, position: QPoint) -> _RefLabelItem | None:
-        ref = self._ref_at(position)
-        return self._ref_items.get(ref[0].full_name) if ref is not None and ref[0].is_tag else None
-
     def _node_at(self, position: QPoint) -> _CommitNodeItem | None:
         """Узел под точкой окна с учётом текущего режима отрисовки."""
         if self._overview_active:

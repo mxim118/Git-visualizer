@@ -1,5 +1,5 @@
 """A small cached rendering of the loaded topology, not a second Git query/scene."""
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen, QPixmap, QPolygonF, QTransform
 from PySide6.QtWidgets import QFrame
 from git_visualizer.presentation.theme import colors
