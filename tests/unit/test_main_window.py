@@ -6110,7 +6110,7 @@ def test_comparison_failure_shows_error_state(
         assert not overlay.isHidden()
         assert overlay.files_tree.topLevelItemCount() == 0
         from git_visualizer.presentation.theme import colors
-    assert colors()["delete_text"] in overlay.status_label.styleSheet()
+        assert colors()["delete_text"] in overlay.status_label.styleSheet()
     finally:
         window.close()
 
@@ -6418,7 +6418,7 @@ def test_file_history_error_shows_error_state(
         assert not overlay.isHidden()
         assert overlay.entries_tree.topLevelItemCount() == 0
         from git_visualizer.presentation.theme import colors
-    assert colors()["delete_text"] in overlay.status_label.styleSheet()
+        assert colors()["delete_text"] in overlay.status_label.styleSheet()
     finally:
         window.close()
 
